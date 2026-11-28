@@ -32,6 +32,8 @@ site/public/
 /specs/
 /.specify/
 /.claude/
+/.agents/skills/speckit-*/
+/FEEDBACK_*.md
 
 # `scripts/verify_quotes.py` is run, not imported — its bytecode cache is a
 # build artefact of whichever Python happened to run it, and one was committed.

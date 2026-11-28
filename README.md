@@ -6,14 +6,10 @@
 [![MSRV](https://img.shields.io/badge/MSRV-1.88-blue.svg)](#install)
 [![License](https://img.shields.io/crates/l/metering.svg)](#contributing-and-license)
 
-**The open, checkable reference for German energy-metering quantities, in Rust.**
-Every number traces to a published clause — MsbG, EnWG, EEG, HeizkostenV, the
-BNetzA Festlegungen, the EDI@Energy documents — and every quoted passage is
-checked against the PDF it comes from.
-
-A pure library — no I/O, no async, no clock. Quantities are exact `Decimal`s,
-every rounding names its places and mode, and time is Europe/Berlin: a day of
-23, 24 or 25 hours, a Gastag from 06:00. It computes kWh, m³ and kW, not money.
+Rust types and calculations for German energy metering. Validate meter
+readings, fill gaps with Ersatzwerte, allocate generation, and compute billing
+quantities in kWh, m³ and kW. The crate uses decimal arithmetic and the
+Europe/Berlin market calendar, including the 06:00 Gastag boundary.
 
 [Guides](https://hupe1980.github.io/metering) · [API reference](https://docs.rs/metering) · [Changelog](CHANGELOG.md)
 
@@ -87,7 +83,7 @@ day: `cargo run --example pipeline`.
 | Gas | `gas` — m³ → kWh_Hs, Zustandszahl (DVGW G 685) | [Gas and units](https://hupe1980.github.io/metering/docs/gas-and-units/) |
 | Heat | `heat` — HeizkostenV § 6a, § 9, § 9a | [Heat](https://hupe1980.github.io/metering/docs/heat/) |
 | Grid | `grid` — § 14a EnWG, Redispatch Ausfallarbeit, EN 50160, rollout | [Grid](https://hupe1980.github.io/metering/docs/grid/) · [Power quality](https://hupe1980.github.io/metering/docs/power-quality/) |
-| Allocation | `allocation` — UTILTS Berechnungsformel, § 42b community, § 42c sharing, sessions | [Allocation](https://hupe1980.github.io/metering/docs/allocation/) |
+| Allocation | `allocation` — UTILTS Berechnungsformel, § 42b quarter-hour community settlement, § 42c sharing, sessions | [Allocation](https://hupe1980.github.io/metering/docs/allocation/) |
 | EEG | `eeg` — MiSpeL (in effect from 21.10.2026), EEG § 51/§ 51a, EnFG § 46 | [EEG and EnFG](https://hupe1980.github.io/metering/docs/eeg/) |
 
 ## Scope

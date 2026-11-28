@@ -6,6 +6,7 @@
 
 use std::marker::PhantomData;
 
+use metering::allocation::community::ShareRounding;
 use metering::billing::reactive::ReactiveLimit;
 use metering::eeg::mispel::geltung::Umstaende;
 use metering::gas::conversion::{G685Rounding, GasConversionParams, ZustandszahlParams};
@@ -46,6 +47,7 @@ fn parameter_types_have_no_default() {
             implements_default!(GasConversionParams),
         ),
         ("G685Rounding", implements_default!(G685Rounding)),
+        ("ShareRounding", implements_default!(ShareRounding)),
         (
             "ZustandszahlParams",
             implements_default!(ZustandszahlParams),

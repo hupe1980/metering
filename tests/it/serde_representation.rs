@@ -599,7 +599,7 @@ fn an_allocation_key_carries_one_discriminator() {
 /// carries is part of the wire format.
 #[test]
 fn community_allocation_field_names_are_stable() {
-    use metering::allocation::community::{AllocationKey, allocate};
+    use metering::allocation::community::{AllocationKey, ShareRounding, allocate};
     use metering::{DayBoundary, MeloId, Resolution, Series};
 
     let one = |kwh| {
@@ -619,7 +619,14 @@ fn community_allocation_field_names_are_stable() {
     };
     let t1: MeloId = "DE0001234567890000000000000000001".parse().unwrap();
     let (plant, tenant) = (one(dec!(10)), one(dec!(1)));
-    let out = allocate(&plant, &[(t1, &tenant)], &AllocationKey::Proportional).unwrap();
+    let out = allocate(
+        plant.span().unwrap(),
+        &plant,
+        &[(t1, &tenant)],
+        &AllocationKey::Proportional,
+        ShareRounding::Fraction,
+    )
+    .unwrap();
     let value: serde_json::Value = serde_json::from_str(&json(&out[0])).unwrap();
 
     assert_eq!(value["from"], "2026-06-01T12:00:00Z");

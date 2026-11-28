@@ -41,8 +41,8 @@ kaufmännisch wherever no source states one:
 | half away from zero | `DYNAMIZATION_DP` 4, `DYNAMIZED_VALUE_DP` 3 | BDEW AWH SLP Strom 2025 states the places, not a mode |
 | half away from zero | `G685_ZUSTANDSZAHL_DP` 4, `G685_BRENNWERT_DP` 3 | published Netzbetreiber G 685 Merkblätter |
 | **half to even** (*mathematisch*) | `KUNDENWERT_DP` 4, `ALLOCATION_TEMPERATURE_WEIGHT_DP` 4 | Leitfaden SLP Gas, Anlage 5, defines *mathematisch* as half to even |
-| **toward zero** | `FORMULA_QUOTIENT_DP` 6 | a Berechnungsformel quotient — and the § 42b share — so the shares of one denominator sum to at most 1 |
-| **toward zero** | `ALLOCATION_DP` 6 | a session's pro-rata cumulative, so no slot comes back negative |
+| **toward zero** | `FORMULA_QUOTIENT_DP` 6 | a Berechnungsformel quotient or a community’s fraction-first allocation |
+| **toward zero** | `ALLOCATION_DP` 6 | a session’s pro-rata cumulative or a community’s final-quantity allocation |
 
 The SLP-Gas h-value is not rounded (Anlage 5: no rounding after the
 computation). Where the rounding is the market's choice — the G 685 final

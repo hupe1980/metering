@@ -2,28 +2,22 @@
 //! divided across the participants, per interval, with the rest reported.
 //!
 //! Start at [`allocate`]; a tenant's view is [`AllocationRow::share`], and its
-//! [`net_grid_draw`](Share::net_grid_draw) equals the Berechnungsformel of
+//! [`net_grid_draw`](Share::net_grid_draw) under [`ShareRounding::Fraction`] follows
 //! [`Formula::constant_share`](crate::allocation::formula::Formula::constant_share)
-//! and [`Formula::proportional_share`](crate::allocation::formula::Formula::proportional_share).
+//! or [`Formula::proportional_share`](crate::allocation::formula::Formula::proportional_share).
 //!
 //! ```text
 //! pool          = max(0, generation)
-//! share_i       = q_i × pool                       q_i from the key
-//! allocated_i   = min(max(0, consumption_i), share_i)   the Pos() cap
-//! residual      = pool − Σ allocated_i             exactly
+//! allocated_i   = min(max(0, consumption_i), nominal_share_i)
+//! residual      = pool − Σ allocated_i
 //! ```
 //!
-//! | [`AllocationKey`] | `q_i` | Source |
-//! |---|---|---|
-//! | [`Constant`](AllocationKey::Constant) | the agreed [`SplitFactor`] | UTILTS ZG6, AWH Beispiel 1 |
-//! | [`Proportional`](AllocationKey::Proportional) | `cut(c_i ÷ Σ c)` | AWH Beispiel 3 |
-//! | [`EqualShares`](AllocationKey::EqualShares) | `cut(1 ÷ n)` | § 42b Abs. 5 Satz 3 EnWG |
-//! | [`Cascading`](AllocationKey::Cascading) | relative weights, re-offered | no source; contractual arithmetic |
-//!
-//! `cut` is [`FORMULA_QUOTIENT_DP`](crate::precision::FORMULA_QUOTIENT_DP)
-//! places toward zero, so the `q_i` sum to at most 1 and `Σ allocated ≤ pool`.
-//! The residual is the generation that fed the public grid; nothing
-//! redistributes it.
+//! A constant key uses the agreed [`SplitFactor`] (UTILTS ZG6, AWH Beispiel 1).
+//! For a proportional key (AWH Beispiel 3) the weight is positive consumption,
+//! and for equal shares (§ 42b Abs. 5 Satz 3 EnWG) every weight is one.
+//! [`ShareRounding::Fraction`] cuts the fraction to six places before multiplying
+//! by the pool. [`ShareRounding::Quantity`] cuts the nominal kWh after division.
+//! A cascading key re-offers unused energy according to the contracted weights.
 //!
 //! § 42b Abs. 5 caps the pool, verbatim: *"wobei die rechnerisch aufteilbare
 //! Strommenge begrenzt ist auf die Strommenge, die innerhalb eines
@@ -32,9 +26,8 @@
 //! Strommengen geringer ist."* The per-participant `Pos()` cap implies it:
 //! `Σ min(cᵢ, shareᵢ) ≤ min(Σ cᵢ, pool)`.
 //!
-//! A negative consumption or generation is clamped to zero for that interval
-//! and reported by [`Share::clamped`] / [`AllocationRow::clamped`]; it never
-//! aborts the run.
+//! Negative consumption or generation is clamped to zero for that quarter.
+//! [`Share::clamped`] and [`AllocationRow::clamped`] report the adjustment.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,10 +37,10 @@ use time::OffsetDateTime;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use crate::allocation::formula::{SplitFactor, quotient, same_grid};
+use crate::allocation::formula::SplitFactor;
 use crate::ids::MeloId;
-use crate::series::Series;
 use crate::series::interval::{MeterInterval, QualityFlag};
+use crate::series::{QuarterError, Series};
 
 // ── the key ───────────────────────────────────────────────────────────────────
 
@@ -169,7 +162,7 @@ impl AllocationRow {
     /// The energy credited across every participant.
     #[must_use]
     pub fn allocated(&self) -> Decimal {
-        self.shares.iter().map(|s| s.allocated).sum()
+        self.pool() - self.residual
     }
 
     /// One participant's share — the single-tenant view of this row.
@@ -180,6 +173,24 @@ impl AllocationRow {
 }
 
 // ── errors ────────────────────────────────────────────────────────────────────
+
+/// The generation or consumption profile responsible for a settlement refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AllocationSource {
+    /// Shared generation.
+    Plant,
+    /// Consumption at the named Messlokation.
+    Participant(MeloId),
+}
+
+impl std::fmt::Display for AllocationSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Plant => f.write_str("plant"),
+            Self::Participant(id) => write!(f, "participant {id}"),
+        }
+    }
+}
 
 /// Why an allocation could not be run.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -218,16 +229,16 @@ pub enum AllocationError {
         /// The weight.
         weight: Decimal,
     },
-    /// A participant's series is not on the plant's grid.
-    #[error("the series of {participant} is not on the plant's grid (first difference at {at:?})")]
-    Misaligned {
-        /// The participant.
-        participant: MeloId,
-        /// The first differing instant; `None` when only the resolution or
-        /// day boundary differs.
-        at: Option<OffsetDateTime>,
+    /// A source could not supply the requested settlement window.
+    #[error("{meter}: {reason}")]
+    Unavailable {
+        /// Plant generation or participant consumption.
+        meter: AllocationSource,
+        /// The offending instant and why it cannot be settled.
+        #[source]
+        reason: QuarterError,
     },
-    /// A value exceeded `Decimal`'s range.
+    /// A required value cannot be represented exactly as a decimal.
     #[error("the allocation overflows at {at}")]
     Overflow {
         /// The interval start.
@@ -237,18 +248,19 @@ pub enum AllocationError {
 
 // ── allocate ──────────────────────────────────────────────────────────────────
 
-/// Allocate `plant`'s generation across `participants` under `key`, one row
-/// per interval (arithmetic in the [module docs](self)). Every series must be
-/// on the plant's grid: same resolution, day boundary and intervals.
+/// Allocate a complete electricity `window` (inclusive start, exclusive end).
+/// Supply the plant's export and each named participant's import in kWh under
+/// one agreement valid throughout the window. [`Series::billable_quarters`]
+/// selects the observations to settle. Extra history outside the window is ignored.
 ///
 /// # Errors
 ///
-/// An [`AllocationError`] for an unusable key or a misaligned series, before
-/// any interval is computed; [`Overflow`](AllocationError::Overflow) naming the
-/// instant. A negative value is never an error.
+/// An invalid key refuses the request. For invalid meter evidence the earliest
+/// failing instant wins, then the plant, then the lowest participant ID.
+/// Arithmetic outside the representable range returns [`AllocationError::Overflow`].
 ///
 /// ```rust
-/// use metering::allocation::community::{AllocationKey, allocate};
+/// use metering::allocation::community::{AllocationKey, ShareRounding, allocate};
 /// use metering::{DayBoundary, MeloId, MeterInterval, QualityFlag, Resolution, Series};
 /// use rust_decimal::dec;
 /// use time::macros::datetime;
@@ -261,7 +273,8 @@ pub enum AllocationError {
 /// let t2: MeloId = "DE0001234567890000000000000000002".parse()?;
 /// let (plant, a, b) = (one(dec!(10))?, one(dec!(1))?, one(dec!(3))?);
 ///
-/// let rows = allocate(&plant, &[(t1, &a), (t2, &b)], &AllocationKey::Proportional)?;
+/// let window = (datetime!(2026-06-01 12:00 UTC), datetime!(2026-06-01 12:15 UTC));
+/// let rows = allocate(window, &plant, &[(t1, &a), (t2, &b)], &AllocationKey::Proportional, ShareRounding::Quantity)?;
 /// let row = &rows[0];
 /// assert_eq!(row.allocated(), dec!(4));        // both capped by their own draw
 /// assert_eq!(row.residual, dec!(6));           // fed the grid
@@ -270,33 +283,53 @@ pub enum AllocationError {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn allocate(
+    window: (OffsetDateTime, OffsetDateTime),
     plant: &Series,
     participants: &[(MeloId, &Series)],
     key: &AllocationKey,
+    rounding: ShareRounding,
 ) -> Result<Vec<AllocationRow>, AllocationError> {
     let ids = check_key(participants, key)?;
-    for (participant, series) in participants {
-        same_grid(plant, series).map_err(|at| AllocationError::Misaligned {
-            participant: *participant,
-            at,
-        })?;
+    let sources = std::iter::once((AllocationSource::Plant, plant)).chain(
+        participants
+            .iter()
+            .map(|(id, series)| (AllocationSource::Participant(*id), *series)),
+    );
+    let mut generation_slots = &[][..];
+    let mut profiles = Vec::with_capacity(participants.len());
+    let mut failure: Option<(AllocationSource, QuarterError)> = None;
+    for (meter, series) in sources {
+        match series.billable_quarters(window) {
+            Ok(slots) if meter == AllocationSource::Plant => generation_slots = slots,
+            Ok(slots) => profiles.push(slots),
+            Err(reason) => {
+                if failure
+                    .as_ref()
+                    .is_none_or(|(previous, why)| (reason.at(), meter) < (why.at(), *previous))
+                {
+                    failure = Some((meter, reason));
+                }
+            }
+        }
+    }
+    if let Some((meter, reason)) = failure {
+        return Err(AllocationError::Unavailable { meter, reason });
     }
 
-    let mut rows = Vec::with_capacity(plant.len());
-    for (k, generation) in plant.iter().enumerate() {
+    let mut rows = Vec::with_capacity(generation_slots.len());
+    for (k, generation) in generation_slots.iter().enumerate() {
         let at = generation.from();
-        let metered: Vec<&MeterInterval> = participants
-            .iter()
-            .filter_map(|(_, s)| s.as_slice().get(k))
-            .collect();
-        let consumption: Vec<Decimal> = metered.iter().map(|iv| iv.value()).collect();
+        // All profiles cover exactly the same requested quarters.
+        let metered = profiles.iter().map(|slots| &slots[k]);
+        let quality = metered
+            .clone()
+            .fold(generation.quality(), |q, iv| q.worse_of(iv.quality()));
+        let consumption: Vec<Decimal> = metered.map(MeterInterval::value).collect();
         let pool = generation.value().max(Decimal::ZERO);
-        let (shares, allocated) =
-            divide(pool, &ids, &consumption, key).ok_or(AllocationError::Overflow { at })?;
-        let taken = allocated
-            .iter()
-            .try_fold(Decimal::ZERO, |acc, a| acc.checked_add(*a))
+        let (shares, allocated) = divide(pool, &ids, &consumption, key, rounding)
             .ok_or(AllocationError::Overflow { at })?;
+        let residual =
+            arithmetic::residual(pool, &allocated).ok_or(AllocationError::Overflow { at })?;
         rows.push(AllocationRow {
             from: at,
             to: generation.to(),
@@ -312,10 +345,8 @@ pub fn allocate(
                     allocated,
                 })
                 .collect(),
-            residual: pool - taken,
-            quality: metered
-                .iter()
-                .fold(generation.quality(), |q, iv| q.worse_of(iv.quality())),
+            residual,
+            quality,
         });
     }
     Ok(rows)
@@ -343,7 +374,10 @@ fn check_key(
         if let Some(stray) = named.iter().find(|m| !seen.contains(m)) {
             return Err(AllocationError::NotAParticipant { melo: *stray });
         }
-        if let Some((missing, _)) = participants.iter().find(|(p, _)| !named.contains(p)) {
+        if let Some((missing, _)) = participants
+            .iter()
+            .find(|(p, _)| named.binary_search(p).is_err())
+        {
             return Err(AllocationError::NotInKey {
                 participant: *missing,
             });
@@ -369,114 +403,59 @@ fn check_key(
     Ok(participants.iter().map(|(p, _)| *p).collect())
 }
 
+mod arithmetic;
+
+/// Where a derived equal or proportional share is truncated toward zero.
+/// A fixed key supplies its fraction. A cascade truncates each quantity offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "SCREAMING_SNAKE_CASE"))]
+pub enum ShareRounding {
+    /// Cut the fraction to six places, then multiply by the pool, as in a
+    /// consumption-proportional Berechnungsformel.
+    Fraction,
+    /// Multiply the pool by the weight, divide by total weight and cut the
+    /// nominal energy to six decimal places before capping it at consumption.
+    Quantity,
+}
+
 /// One interval: the nominal shares and what was allocated, per participant.
-/// `None` on overflow.
+/// `None` when the exact output is outside Decimal's representation.
 fn divide(
     pool: Decimal,
     ids: &[MeloId],
     consumption: &[Decimal],
     key: &AllocationKey,
+    rounding: ShareRounding,
 ) -> Option<(Vec<Decimal>, Vec<Decimal>)> {
     let caps: Vec<Decimal> = consumption
         .iter()
         .map(|c| (*c).max(Decimal::ZERO))
         .collect();
-    let fractions: Vec<Decimal> = match key {
+    let cap_shares = |shares: Vec<Decimal>| {
+        let allocated = shares.iter().zip(&caps).map(|(s, c)| *s.min(c)).collect();
+        (shares, allocated)
+    };
+    let (shares, allocated) = match key {
         AllocationKey::Cascading { weights } => {
             let weights: Vec<Decimal> = ids
                 .iter()
-                .map(|id| weights.get(id).copied().unwrap_or(Decimal::ZERO))
-                .collect();
-            return cascade(pool, &weights, &caps);
+                .map(|id| weights.get(id).copied())
+                .collect::<Option<_>>()?;
+            arithmetic::cascade(pool, &weights, &caps)?
         }
-        AllocationKey::Constant { fractions } => ids
-            .iter()
-            .map(|id| fractions.get(id).map_or(Decimal::ZERO, |f| f.get()))
-            .collect(),
-        AllocationKey::Proportional => {
-            let total = caps
-                .iter()
-                .try_fold(Decimal::ZERO, |acc, c| acc.checked_add(*c))?;
-            caps.iter()
-                .map(|c| {
-                    if total.is_zero() {
-                        Some(Decimal::ZERO)
-                    } else {
-                        quotient(*c, total)
-                    }
-                })
-                .collect::<Option<_>>()?
-        }
-        AllocationKey::EqualShares => {
-            let q = quotient(Decimal::ONE, Decimal::from(ids.len().max(1)))?;
-            vec![q; ids.len()]
-        }
+        AllocationKey::Constant { fractions } => cap_shares(
+            ids.iter()
+                .map(|id| arithmetic::product(pool, fractions.get(id)?.get()))
+                .collect::<Option<_>>()?,
+        ),
+        AllocationKey::Proportional => cap_shares(arithmetic::proportional(pool, &caps, rounding)?),
+        AllocationKey::EqualShares => cap_shares(arithmetic::equal(pool, ids.len(), rounding)?),
     };
-    let shares: Vec<Decimal> = fractions
-        .iter()
-        .map(|q| q.checked_mul(pool))
-        .collect::<Option<_>>()?;
-    let allocated = shares.iter().zip(&caps).map(|(s, c)| *s.min(c)).collect();
-    Some((shares, allocated))
-}
-
-/// The cascading key: offer `cut(wᵢ × remaining ÷ Σ w_open)` to every open
-/// participant, close those their cap stops, and repeat until nothing moves.
-fn cascade(
-    pool: Decimal,
-    weights: &[Decimal],
-    caps: &[Decimal],
-) -> Option<(Vec<Decimal>, Vec<Decimal>)> {
-    let n = weights.len();
-    let mut allocated = vec![Decimal::ZERO; n];
-    let mut nominal = vec![Decimal::ZERO; n];
-    let mut open = vec![true; n];
-    let mut remaining = pool;
-    let mut first = true;
-    loop {
-        let total = weights
-            .iter()
-            .zip(&open)
-            .filter(|(_, o)| **o)
-            .try_fold(Decimal::ZERO, |acc, (w, _)| acc.checked_add(*w))?;
-        if remaining <= Decimal::ZERO || total <= Decimal::ZERO {
-            break;
-        }
-        let mut moved = Decimal::ZERO;
-        for i in 0..n {
-            let (Some(w), Some(cap), Some(is_open)) =
-                (weights.get(i), caps.get(i), open.get_mut(i))
-            else {
-                continue;
-            };
-            let offered = if *is_open {
-                quotient(w.checked_mul(remaining)?, total)?
-            } else {
-                Decimal::ZERO
-            };
-            if first && let Some(slot) = nominal.get_mut(i) {
-                *slot = offered;
-            }
-            let Some(taken) = allocated.get_mut(i) else {
-                continue;
-            };
-            if !*is_open {
-                continue;
-            }
-            let give = offered.min((*cap - *taken).max(Decimal::ZERO));
-            if give < offered {
-                *is_open = false;
-            }
-            *taken += give;
-            moved += give;
-        }
-        first = false;
-        if moved <= Decimal::ZERO {
-            break;
-        }
-        remaining -= moved;
+    for (cap, credit) in caps.iter().zip(&allocated) {
+        arithmetic::check_net_draw(*cap, *credit)?;
     }
-    Some((nominal, allocated))
+    Some((shares, allocated))
 }
 
 #[cfg(test)]
@@ -525,7 +504,14 @@ mod tests {
                 (melo(2), fraction(dec!(0.9))),
             ]),
         };
-        let row = &allocate(&plant, &[(melo(1), &a), (melo(2), &b)], &key).unwrap()[0];
+        let row = &allocate(
+            plant.span().unwrap(),
+            &plant,
+            &[(melo(1), &a), (melo(2), &b)],
+            &key,
+            ShareRounding::Fraction,
+        )
+        .unwrap()[0];
         let (s1, s2) = (row.share(&melo(1)).unwrap(), row.share(&melo(2)).unwrap());
         assert_eq!(
             (s1.share, s1.allocated, s1.net_grid_draw()),
@@ -552,9 +538,11 @@ mod tests {
             qh(&[dec!(10)]),
         );
         let rows = allocate(
+            plant.span().unwrap(),
             &plant,
             &[(melo(1), &a), (melo(2), &b), (melo(3), &c)],
             &AllocationKey::EqualShares,
+            ShareRounding::Fraction,
         )
         .unwrap();
         let row = &rows[0];
@@ -575,8 +563,14 @@ mod tests {
         let key = AllocationKey::Cascading {
             weights: BTreeMap::from([(melo(1), dec!(1)), (melo(2), dec!(1)), (melo(3), dec!(1))]),
         };
-        let row =
-            &allocate(&plant, &[(melo(1), &a), (melo(2), &b), (melo(3), &c)], &key).unwrap()[0];
+        let row = &allocate(
+            plant.span().unwrap(),
+            &plant,
+            &[(melo(1), &a), (melo(2), &b), (melo(3), &c)],
+            &key,
+            ShareRounding::Fraction,
+        )
+        .unwrap()[0];
         assert_eq!(row.share(&melo(1)).unwrap().allocated, dec!(1));
         assert_eq!(row.share(&melo(2)).unwrap().allocated, dec!(4));
         assert_eq!(row.share(&melo(3)).unwrap().allocated, dec!(4));
@@ -586,7 +580,14 @@ mod tests {
     #[test]
     fn nobody_consuming_leaves_everything_residual() {
         let (plant, a) = (qh(&[dec!(3.5)]), qh(&[dec!(0)]));
-        let row = &allocate(&plant, &[(melo(1), &a)], &AllocationKey::Proportional).unwrap()[0];
+        let row = &allocate(
+            plant.span().unwrap(),
+            &plant,
+            &[(melo(1), &a)],
+            &AllocationKey::Proportional,
+            ShareRounding::Fraction,
+        )
+        .unwrap()[0];
         assert_eq!((row.allocated(), row.residual), (dec!(0), dec!(3.5)));
     }
 
@@ -596,7 +597,14 @@ mod tests {
         let mut values = vec![dec!(1); 96];
         values[40] = dec!(-0.001);
         let (plant, tenant) = (qh(&[dec!(2); 96]), qh(&values));
-        let rows = allocate(&plant, &[(melo(1), &tenant)], &AllocationKey::Proportional).unwrap();
+        let rows = allocate(
+            plant.span().unwrap(),
+            &plant,
+            &[(melo(1), &tenant)],
+            &AllocationKey::Proportional,
+            ShareRounding::Fraction,
+        )
+        .unwrap();
         assert_eq!(rows.len(), 96);
         let bad = &rows[40].shares[0];
         assert!(bad.clamped());
@@ -608,7 +616,14 @@ mod tests {
     #[test]
     fn a_negative_generation_is_an_empty_pool() {
         let (plant, a) = (qh(&[dec!(-0.2)]), qh(&[dec!(1)]));
-        let row = &allocate(&plant, &[(melo(1), &a)], &AllocationKey::EqualShares).unwrap()[0];
+        let row = &allocate(
+            plant.span().unwrap(),
+            &plant,
+            &[(melo(1), &a)],
+            &AllocationKey::EqualShares,
+            ShareRounding::Fraction,
+        )
+        .unwrap()[0];
         assert!(row.clamped());
         assert_eq!(
             (row.pool(), row.allocated(), row.residual),
@@ -627,18 +642,36 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            allocate(&plant, &[(melo(1), &hourly)], &AllocationKey::Proportional),
-            Err(AllocationError::Misaligned {
-                participant: melo(1),
-                at: Some(T0)
+            allocate(
+                plant.span().unwrap(),
+                &plant,
+                &[(melo(1), &hourly)],
+                &AllocationKey::Proportional,
+                ShareRounding::Fraction
+            ),
+            Err(AllocationError::Unavailable {
+                meter: AllocationSource::Participant(melo(1)),
+                reason: QuarterError::WrongGrid {
+                    at: T0,
+                    resolution: Resolution::Hour,
+                    boundary: DayBoundary::Strom
+                }
             })
         );
         let short = qh(&[dec!(1); 3]);
         assert_eq!(
-            allocate(&plant, &[(melo(1), &short)], &AllocationKey::Proportional),
-            Err(AllocationError::Misaligned {
-                participant: melo(1),
-                at: Some(T0 + Duration::minutes(45))
+            allocate(
+                plant.span().unwrap(),
+                &plant,
+                &[(melo(1), &short)],
+                &AllocationKey::Proportional,
+                ShareRounding::Fraction
+            ),
+            Err(AllocationError::Unavailable {
+                meter: AllocationSource::Participant(melo(1)),
+                reason: QuarterError::Missing {
+                    at: T0 + Duration::minutes(45)
+                }
             })
         );
     }
@@ -650,20 +683,34 @@ mod tests {
             fractions: BTreeMap::from([(melo(1), fraction(dec!(0.5)))]),
         };
         assert_eq!(
-            allocate(&plant, &[(melo(1), &a), (melo(2), &b)], &only_one),
+            allocate(
+                plant.span().unwrap(),
+                &plant,
+                &[(melo(1), &a), (melo(2), &b)],
+                &only_one,
+                ShareRounding::Fraction
+            ),
             Err(AllocationError::NotInKey {
                 participant: melo(2)
             })
         );
         assert_eq!(
-            allocate(&plant, &[(melo(2), &b)], &only_one),
+            allocate(
+                plant.span().unwrap(),
+                &plant,
+                &[(melo(2), &b)],
+                &only_one,
+                ShareRounding::Fraction
+            ),
             Err(AllocationError::NotAParticipant { melo: melo(1) })
         );
         assert_eq!(
             allocate(
+                plant.span().unwrap(),
                 &plant,
                 &[(melo(1), &a), (melo(1), &b)],
-                &AllocationKey::Proportional
+                &AllocationKey::Proportional,
+                ShareRounding::Fraction
             ),
             Err(AllocationError::DuplicateParticipant {
                 participant: melo(1)
@@ -681,14 +728,26 @@ mod tests {
             ]),
         };
         assert_eq!(
-            allocate(&plant, &[(melo(1), &a), (melo(2), &b)], &over),
+            allocate(
+                plant.span().unwrap(),
+                &plant,
+                &[(melo(1), &a), (melo(2), &b)],
+                &over,
+                ShareRounding::Fraction
+            ),
             Err(AllocationError::FractionsExceedOne { sum: dec!(1.1) })
         );
         let negative = AllocationKey::Cascading {
             weights: BTreeMap::from([(melo(1), dec!(-1))]),
         };
         assert_eq!(
-            allocate(&plant, &[(melo(1), &a)], &negative),
+            allocate(
+                plant.span().unwrap(),
+                &plant,
+                &[(melo(1), &a)],
+                &negative,
+                ShareRounding::Fraction
+            ),
             Err(AllocationError::NegativeWeight {
                 participant: melo(1),
                 weight: dec!(-1)
@@ -706,9 +765,11 @@ mod tests {
         )
         .unwrap();
         let rows = allocate(
+            plant.span().unwrap(),
             &plant,
             &[(melo(1), &estimated)],
             &AllocationKey::Proportional,
+            ShareRounding::Fraction,
         )
         .unwrap();
         assert_eq!(rows[0].quality, QualityFlag::Estimated);

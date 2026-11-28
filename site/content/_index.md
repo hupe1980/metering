@@ -1,6 +1,6 @@
 +++
-title = "metering — German energy-metering quantities for Rust"
-description = "The open, checkable reference for German energy-metering quantities: exact decimals, Europe/Berlin and Gastag calendar arithmetic, the market's own code lists, and every quoted clause checked against the published PDF."
+title = "German energy metering for Rust"
+description = "Validate meter profiles, allocate community generation and calculate billing quantities on the German market calendar."
 template = "index.html"
 +++
 
@@ -8,9 +8,9 @@ template = "index.html"
 use metering::prelude::*;
 use time::{Duration, macros::date};
 
-// The autumn Liefertag is 25 hours: 100 quarter-hours, not 96.
+// This autumn Liefertag spans 100 quarters.
 let day = DayBoundary::Strom.day(date!(2026 - 10 - 25)).unwrap();
-let slots = (0..100)
+let slots = (0..i64::from(day.count(Resolution::QUARTER_HOUR).unwrap()))
     .map(|i| MeterInterval::quarter_hour(day.start() + Duration::minutes(15 * i), dec!(0.25), QualityFlag::Measured))
     .collect::<Result<Vec<_>, _>>()
     .unwrap();

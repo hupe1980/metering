@@ -204,7 +204,8 @@ impl DayBoundary {
     /// ```
     #[must_use]
     pub fn day_of(self, instant: OffsetDateTime) -> Option<Date> {
-        let local = to_berlin(instant);
+        let offset = berlin().get_offset_utc(&instant).to_utc();
+        let local = instant.checked_to_offset(offset)?;
         let date = if local.time() < self.local_start() {
             local.date().previous_day()?
         } else {
@@ -624,6 +625,7 @@ mod tests {
     fn unsupported_years_answer_none_rather_than_a_substitute() {
         assert!(STROM.day(date!(1899 - 12 - 31)).is_none());
         assert!(STROM.day(date!(9999 - 01 - 01)).is_none());
+        assert!(STROM.day_of(datetime!(9999-12-31 23:59 UTC)).is_none());
         assert!(STROM.year(9998).is_some());
         assert!(STROM.year(9999).is_none());
         assert!(STROM.month(1899, Month::December).is_none());

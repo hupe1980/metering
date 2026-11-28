@@ -4,6 +4,29 @@ All notable changes to `metering` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the crate follows
 semver, with the `serde` representation explicitly in scope (see the crate docs).
 
+## [0.27.0] — 2026-11-28
+
+### Changed — breaking
+
+- `community::allocate` takes an explicit electricity window and a
+  `ShareRounding` policy. Pass `period.range()` for a Berlin day or month.
+  For three uncapped shares of 10 kWh, `Quantity` credits 3.333333 kWh each
+  and `Fraction` credits 3.333330 kWh each.
+- `AllocationError::Unavailable` replaces `Misaligned` and identifies the
+  source, instant and cause of the earliest unavailable quarter.
+
+### Added
+
+- `Series::billable_quarters` borrows the billable intervals in a complete
+  electricity window.
+
+### Fixed
+
+- Community credits, residuals and net grid draws use exact intermediates.
+  Unrepresentable results return `AllocationError::Overflow`.
+- `DayBoundary::day_of` returns `None` when conversion to Berlin time would
+  exceed the calendar range.
+
 ## [0.26.0] — 2026-11-20
 
 MiSpeL applicability moves into the crate, and its effect date is corrected.

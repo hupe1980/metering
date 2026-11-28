@@ -131,3 +131,13 @@ the worse of its two readings.
 | `Lastgang::to_series(resolution, boundary)` | the result as a `Series` |
 | `consumption_between(start, end, &config)` | two readings far apart (an annual read); refuses reversed arguments and mismatched registers |
 | `detect_reading_cadence` | the cadence of the readings, for `capacity_kw` |
+
+
+## Require a complete electricity profile
+
+Pass the **requested** period’s bounds to `series.billable_quarters(period.range())`.
+The returned slice borrows the original observations. Use it for a window
+within a longer history. A measured zero and a substituted interval retain
+their value and quality. On failure, `QuarterError::at()` identifies the
+instant to investigate. The variant distinguishes invalid bounds, the wrong
+grid, a missing observation and an unusable value.

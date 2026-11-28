@@ -9,9 +9,9 @@
 //! > verbraucht wird, je nachdem welche dieser Strommengen geringer ist.
 //!
 //! — and the property that makes one engine enough: a tenant's grid draw from
-//! the community rows is the number its own Berechnungsformel computes.
+//! the fraction-first community rows is the number its own Berechnungsformel computes.
 
-use metering::allocation::community::{AllocationKey, allocate};
+use metering::allocation::community::{AllocationKey, ShareRounding, allocate};
 use metering::allocation::formula::{Formula, SplitFactor};
 use metering::{DayBoundary, Direction, MeloId, MeterInterval, QualityFlag, Resolution, Series};
 use proptest::prelude::*;
@@ -103,6 +103,7 @@ proptest! {
     fn the_allocation_identities_hold_for_any_community(
         (plant, tenants) in arb_community(arb_signed_kwh()),
         key in 0usize..4,
+        quantity in any::<bool>(),
         weights in prop::collection::vec(1i64..100, 1..6),
     ) {
         let parts = participants(&tenants);
@@ -114,7 +115,8 @@ proptest! {
                 weights: (0..parts.len()).map(|i| (melo(i), Decimal::from(weights[i % weights.len()]))).collect(),
             },
         };
-        let rows = allocate(&plant, &parts, &key).expect("a valid key never fails");
+        let rounding = if quantity { ShareRounding::Quantity } else { ShareRounding::Fraction };
+        let rows = allocate(plant.span().unwrap(), &plant, &parts, &key, rounding).expect("a valid key never fails");
         prop_assert_eq!(rows.len(), plant.len());
 
         for row in &rows {
@@ -151,7 +153,7 @@ proptest! {
         } else {
             AllocationKey::Constant { fractions: fractions.clone() }
         };
-        let rows = allocate(&plant, &parts, &key).unwrap();
+        let rows = allocate(plant.span().unwrap(), &plant, &parts, &key, ShareRounding::Fraction).unwrap();
 
         let sources = |m: &MeloId, d: Direction| match d {
             Direction::Export => (*m == melo(PLANT)).then_some(&plant),
@@ -180,8 +182,8 @@ proptest! {
         let forward = participants(&tenants);
         let mut backward = forward.clone();
         backward.reverse();
-        let a = allocate(&plant, &forward, &AllocationKey::Proportional).unwrap();
-        let b = allocate(&plant, &backward, &AllocationKey::Proportional).unwrap();
+        let a = allocate(plant.span().unwrap(), &plant, &forward, &AllocationKey::Proportional, ShareRounding::Fraction).unwrap();
+        let b = allocate(plant.span().unwrap(), &plant, &backward, &AllocationKey::Proportional, ShareRounding::Fraction).unwrap();
         for (x, y) in a.iter().zip(&b) {
             prop_assert_eq!(x.residual, y.residual);
             for s in &x.shares {
@@ -202,13 +204,164 @@ proptest! {
         let key = AllocationKey::Cascading {
             weights: (0..parts.len()).map(|i| (melo(i), Decimal::ONE)).collect(),
         };
-        for row in allocate(&plant, &parts, &key).unwrap() {
+        for row in allocate(plant.span().unwrap(), &plant, &parts, &key, ShareRounding::Fraction).unwrap() {
             for s in &row.shares {
                 prop_assert!(s.allocated >= s.share.min(s.consumption), "{}", s.participant);
             }
             let demand: Decimal = row.shares.iter().map(|x| x.consumption).sum();
             let slack = Decimal::new(i64::try_from(parts.len()).unwrap(), 6);
             prop_assert!(row.allocated() + slack >= row.pool().min(demand));
+        }
+    }
+}
+
+#[test]
+fn the_first_unavailable_quarter_names_its_source() {
+    use metering::allocation::community::{AllocationError, AllocationSource};
+    use metering::series::QuarterError;
+
+    let window = (BASE, BASE + Duration::minutes(45));
+    let profile = |minutes: &[i64], quality| {
+        Series::new(
+            Resolution::QUARTER_HOUR,
+            DayBoundary::Strom,
+            minutes
+                .iter()
+                .map(|&m| {
+                    MeterInterval::quarter_hour(BASE + Duration::minutes(m), Decimal::ONE, quality)
+                        .unwrap()
+                })
+                .collect(),
+        )
+        .unwrap()
+    };
+    let late = profile(&[0, 15], QualityFlag::Measured);
+    let early = profile(&[0, 30], QualityFlag::Substituted);
+    let bad = profile(&[0, 15, 30], QualityFlag::Unknown);
+    let settle = |plant: &Series, participants: &[(MeloId, &Series)]| {
+        allocate(
+            window,
+            plant,
+            participants,
+            &AllocationKey::EqualShares,
+            ShareRounding::Quantity,
+        )
+    };
+    let missing = QuarterError::Missing {
+        at: BASE + Duration::minutes(15),
+    };
+    // A global omission used to pass the matching-grid check.
+    assert_eq!(
+        settle(&early, &[(melo(1), &early)]),
+        Err(AllocationError::Unavailable {
+            meter: AllocationSource::Plant,
+            reason: missing,
+        })
+    );
+    for order in [[2, 1], [1, 2]] {
+        let tenants = order.map(|id| (melo(id), &early));
+        assert_eq!(
+            settle(&late, &tenants),
+            Err(AllocationError::Unavailable {
+                meter: AllocationSource::Participant(melo(1)),
+                reason: missing,
+            })
+        );
+    }
+    assert_eq!(
+        settle(&late, &[(melo(2), &early), (melo(3), &bad)]),
+        Err(AllocationError::Unavailable {
+            meter: AllocationSource::Participant(melo(3)),
+            reason: QuarterError::Unusable {
+                at: BASE,
+                quality: QualityFlag::Unknown
+            },
+        })
+    );
+    let hourly = Series::new(
+        Resolution::Hour,
+        DayBoundary::Strom,
+        vec![MeterInterval::hour(BASE, Decimal::ZERO, QualityFlag::Measured).unwrap()],
+    )
+    .unwrap();
+    assert!(matches!(
+        settle(&hourly, &[(melo(1), &hourly)]),
+        Err(AllocationError::Unavailable {
+            meter: AllocationSource::Plant,
+            reason: QuarterError::WrongGrid { at, .. }
+        }) if at == BASE
+    ));
+}
+
+#[test]
+fn settlement_covers_only_the_requested_berlin_day() {
+    use time::macros::date;
+    for (date, quarters) in [(date!(2026 - 03 - 29), 92), (date!(2026 - 10 - 25), 100)] {
+        let day = DayBoundary::Strom.day(date).unwrap();
+        let profile = |kwh, quality| {
+            Series::new(
+                Resolution::QUARTER_HOUR,
+                DayBoundary::Strom,
+                (-1..=quarters)
+                    .map(|i| {
+                        let at = day.start() + Duration::minutes(i * 15);
+                        let q = if i < 0 || i == quarters {
+                            QualityFlag::Faulty
+                        } else {
+                            quality
+                        };
+                        MeterInterval::quarter_hour(at, kwh, q).unwrap()
+                    })
+                    .collect(),
+            )
+            .unwrap()
+        };
+        let plant = profile(Decimal::ONE, QualityFlag::Substituted);
+        let tenant = profile(Decimal::ZERO, QualityFlag::Measured);
+        let rows = allocate(
+            day.range(),
+            &plant,
+            &[(melo(0), &tenant)],
+            &AllocationKey::Proportional,
+            ShareRounding::Quantity,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), quarters as usize);
+        assert_eq!(
+            (rows.first().unwrap().from, rows.last().unwrap().to),
+            day.range()
+        );
+        assert!(rows.iter().all(|row| row.residual == Decimal::ONE
+            && row.allocated().is_zero()
+            && row.quality == QualityFlag::Substituted));
+    }
+}
+
+#[test]
+fn the_selected_convention_reaches_each_credit_and_the_residual() {
+    let (plant, tenant) = (series(&[Decimal::TEN]), series(&[Decimal::from(4)]));
+    let members = [1, 2, 3].map(|id| (melo(id), &tenant));
+    for key in [AllocationKey::EqualShares, AllocationKey::Proportional] {
+        for (rounding, share, residual) in [
+            (ShareRounding::Quantity, 3_333_333, 1),
+            (ShareRounding::Fraction, 3_333_330, 10),
+        ] {
+            let rows = allocate(
+                (BASE, BASE + Duration::minutes(15)),
+                &plant,
+                &members,
+                &key,
+                rounding,
+            )
+            .unwrap();
+            let row = &rows[0];
+            assert!(
+                row.shares
+                    .iter()
+                    .all(|s| s.allocated == Decimal::new(share, 6))
+            );
+            assert_eq!(row.residual, Decimal::new(residual, 6));
+            assert_eq!(row.allocated() + row.residual, Decimal::TEN);
         }
     }
 }

@@ -15,7 +15,7 @@
 //! | [`FORECAST_ACCURACY_DP`] | 4 | half away from zero | none stated — kaufmännisch |
 //! | [`AUSFALLARBEIT_DP`] | 3 | half away from zero | BilAReM Kap. 3 states none — kaufmännisch |
 //! | [`SUBSTITUTE_DP`] | 6 | half away from zero | none stated — kaufmännisch |
-//! | [`ALLOCATION_DP`] | 6 | **toward zero** | none stated — a session's pro-rata cumulative in [`split_session`](crate::allocation::session::split_session); keeps it monotone, so `Σ slot = last − first` |
+//! | [`ALLOCATION_DP`] | 6 | **toward zero** | none stated — a session cumulative or a community share truncated as a quantity |
 //! | [`FORMULA_QUOTIENT_DP`] | 6 | **toward zero** | none stated (UTILTS AHB 1.1 / MIG 1.1e); a Z81/Z80 quotient |
 //! | [`DYNAMIZATION_DP`] | 4 | half away from zero | BDEW AWH SLP Strom 2025 § 2.1 states the places ("auf vier Nachkommastellen"), not a mode |
 //! | [`DYNAMIZED_VALUE_DP`] | 3 | half away from zero | same sentence: "Das Ergebnis wird auf drei Nachkommastellen gerundet" |
@@ -75,8 +75,8 @@ pub const SUBSTITUTE_DP: u32 = 6;
 /// Mode for [`SUBSTITUTE_DP`].
 pub const SUBSTITUTE_STRATEGY: RoundingStrategy = KAUFMAENNISCH;
 
-/// Decimal places a session's pro-rata cumulative is cut to in
-/// [`split_session`](crate::allocation::session::split_session): **6**.
+/// Decimal places for a session's pro-rata cumulative and a community share
+/// truncated as a quantity: **6**.
 pub const ALLOCATION_DP: u32 = 6;
 /// Mode for [`ALLOCATION_DP`]: **toward zero**, so no slot difference goes
 /// negative.

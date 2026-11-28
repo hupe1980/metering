@@ -1,7 +1,7 @@
 # Zola configuration — https://www.getzola.org/documentation/getting-started/configuration/
 base_url = "https://hupe1980.github.io/metering"
 title = "metering"
-description = "German energy-metering quantities for Rust — DST-correct Europe/Berlin calendar arithmetic, Zählerstandsgang to Lastgang, validation and Ersatzwertbildung, gas m³→kWh_Hs, § 14a Modul 3 tariff registers, EN 50160."
+description = "Meter readings, quarter-hour settlement and billing quantities on the Europe/Berlin energy-market calendar."
 default_language = "en"
 
 compile_sass = true

@@ -4,11 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 
-{%- set page_title = title | default(value=config.title) -%}
-{%- set page_desc = description | default(value=config.description) -%}
-{%- set page_url = permalink | default(value=config.base_url) -%}
+{%- if page -%}
+  {%- set current = page -%}
+{%- else -%}
+  {%- set current = section -%}
+{%- endif -%}
+{%- set page_title = current.title | default(value=config.title) -%}
+{%- set page_desc = current.description | default(value=config.description) -%}
+{%- set page_url = current.permalink -%}
 
-<title>{% if title and title != config.title %}{{ title }} · {{ config.title }}{% else %}{{ config.title }} — German energy metering for Rust{% endif %}</title>
+<title>{{ page_title }} · {{ config.title }}</title>
 <meta name="description" content="{{ page_desc }}">
 <link rel="canonical" href="{{ page_url }}">
 

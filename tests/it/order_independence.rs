@@ -30,10 +30,14 @@ use metering::vee::substitute::{Policy, SubstitutionReason, substitute};
 use metering::vee::validation::{Rules, validate};
 use metering::{
     DayBoundary, MeloId, MeterInterval, QualityFlag, Resolution, Series,
-    allocation::community::AllocationKey, allocation::community::allocate,
-    billing::aggregation::aggregate, billing::aggregation::sum_by_direction,
-    billing::zaehlzeit::Zaehlzeitdefinition, series::reading::LastgangConfig,
-    series::reading::MeterReading, series::reading::to_lastgang, series::resample::resample,
+    allocation::community::{AllocationKey, ShareRounding, allocate},
+    billing::aggregation::aggregate,
+    billing::aggregation::sum_by_direction,
+    billing::zaehlzeit::Zaehlzeitdefinition,
+    series::reading::LastgangConfig,
+    series::reading::MeterReading,
+    series::reading::to_lastgang,
+    series::resample::resample,
 };
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -271,8 +275,8 @@ proptest! {
             _ => AllocationKey::Cascading { weights: forward.iter().map(|(m, _)| (*m, Decimal::ONE)).collect() },
         };
 
-        let a = allocate(&plant, &forward, &key).unwrap();
-        let b = allocate(&plant, &backward, &key).unwrap();
+        let a = allocate(plant.span().unwrap(), &plant, &forward, &key, ShareRounding::Fraction).unwrap();
+        let b = allocate(plant.span().unwrap(), &plant, &backward, &key, ShareRounding::Fraction).unwrap();
         for (x, y) in a.iter().zip(&b) {
             prop_assert_eq!(x.residual, y.residual);
             for share in &x.shares {

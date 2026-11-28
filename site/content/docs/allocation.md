@@ -57,47 +57,56 @@ assert_eq!(out.series.as_slice()[0].value(), dec!(10.0));
 
 ## § 42b — Gemeinschaftliche Gebäudeversorgung
 
-`community::allocate` divides one plant's generation across the participants,
-per interval:
+Supply the requested electricity window, plant export, and each participant’s
+import in kWh to `community::allocate`. Bind each profile to its contracted
+MeLo and direction before calling. Use one recorded agreement covering the
+whole window.
 
-```text
-pool        = max(0, generation)
-share_i     = q_i × pool                          q_i from the key
-allocated_i = min(max(0, consumption_i), share_i)  the Pos() cap
-residual    = pool − Σ allocated_i                exactly
-```
+The allocator checks every elapsed quarter in `[from, to)`. A Berlin clock-change
+day has 92 or 100 quarters. A measured zero and a billable Ersatzwert both
+count. Matching gaps, hourly profiles, and faulty or unknown values refuse the
+allocation. `AllocationError::Unavailable` identifies the plant or participant
+and the earliest failing instant. Ties select the plant first, then the lowest
+participant ID. Observations outside the requested window do not enter the result.
 
-| `AllocationKey` | `q_i` | Source |
-|---|---|---|
-| `Constant` | the agreed `SplitFactor` | UTILTS ZG6, AWH Beispiel 1 |
-| `Proportional` | `c_i ÷ Σ c`, cut | AWH Beispiel 3 |
-| `EqualShares` | `1 ÷ n`, cut | § 42b Abs. 5 Satz 3 EnWG |
-| `Cascading` | relative weights, unused share re-offered | none — contractual arithmetic |
+| Agreement key | Nominal share |
+|---|---|
+| `Constant` | Generation times the agreed factor (UTILTS ZG6, AWH example 1) |
+| `Proportional` | Generation weighted by positive consumption (AWH example 3) |
+| `EqualShares` | Equal weights (§ 42b Abs. 5 Satz 3 EnWG) |
+| `Cascading` | Re-offer unused energy according to the contracted weights |
 
-The cut is the formula quotient's, so shares sum to at most 1 and
-`Σ allocated ≤ pool`. The **residual** is the generation fed to the grid. A
-tenant's figure equals what the Berechnungsformel computes for that tenant. A
-negative consumption is clamped to zero for its interval and reported.
+For proportional and equal keys, choose where to truncate to six places toward
+zero. `ShareRounding::Fraction` cuts the fraction before multiplying by the pool,
+as in the Berechnungsformel. `ShareRounding::Quantity` cuts the nominal kWh.
+Each participant’s consumption caps its credit. Any uncredited generation
+remains in the residual.
 
 ```rust
-use metering::allocation::community::{AllocationKey, allocate};
+use metering::allocation::community::{AllocationKey, ShareRounding, allocate};
 use metering::{DayBoundary, MeloId, MeterInterval, QualityFlag, Resolution, Series};
 use rust_decimal::dec;
 use time::macros::datetime;
 
+let window = (datetime!(2026-06-01 12:00 UTC), datetime!(2026-06-01 12:15 UTC));
 let one = |kwh| {
-    let iv = MeterInterval::quarter_hour(datetime!(2026-06-01 12:00 UTC), kwh, QualityFlag::Measured).unwrap();
-    Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, vec![iv]).unwrap()
+    let iv = MeterInterval::quarter_hour(window.0, kwh, QualityFlag::Measured)?;
+    Ok::<_, Box<dyn std::error::Error>>(Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, vec![iv])?)
 };
-let t1: MeloId = "DE0001234567890000000000000000001".parse().unwrap();
-let t2: MeloId = "DE0001234567890000000000000000002".parse().unwrap();
-let (plant, a, b) = (one(dec!(10)), one(dec!(1)), one(dec!(3)));
-
-let rows = allocate(&plant, &[(t1, &a), (t2, &b)], &AllocationKey::Proportional).unwrap();
+let plant = one(dec!(10))?;
+let imports = [one(dec!(4))?, one(dec!(4))?, one(dec!(4))?];
+let ids: [MeloId; 3] = [
+    "DE0001234567890000000000000000001".parse()?,
+    "DE0001234567890000000000000000002".parse()?,
+    "DE0001234567890000000000000000003".parse()?,
+];
+let participants: Vec<_> = ids.into_iter().zip(&imports).collect();
+let rows = allocate(window, &plant, &participants, &AllocationKey::EqualShares, ShareRounding::Quantity)?;
 let row = &rows[0];
-assert_eq!(row.allocated(), dec!(4)); // both capped by their own draw
-assert_eq!(row.residual, dec!(6)); // fed the grid
+assert_eq!(row.shares[0].allocated, dec!(3.333333));
+assert_eq!(row.residual, dec!(0.000001));
 assert_eq!(row.allocated() + row.residual, row.pool());
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 ## § 42c — Energy Sharing eligibility

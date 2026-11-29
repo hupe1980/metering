@@ -95,10 +95,6 @@ naming the plant or the participant. It is never rounded to fit. With
 `serde`, an `Allocation` stores its window, rounding and rows, and reading it
 back recomputes the totals.
 
-The rules the services in this stack follow around the arithmetic (windows,
-refusal codes, erasure) are the
-[energy-sharing contract](https://github.com/hupe1980/open-utility-stack/blob/main/contracts/common/energy-sharing.md).
-
 ```rust
 use metering::allocation::community::{AllocationKey, ShareRounding, allocate};
 use metering::{DayBoundary, MeloId, MeterInterval, QualityFlag, Resolution, Series};

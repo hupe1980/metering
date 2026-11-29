@@ -14,13 +14,13 @@
 //!
 //! ```rust
 //! use metering::{DayBoundary, Resolution};
-//! use time::macros::date;
+//! use jiff::civil::date;
 //!
 //! assert_eq!(Resolution::QUARTER_HOUR.fixed_seconds(), Some(900));
 //! assert_eq!(Resolution::Day.fixed_seconds(), None);
 //!
-//! let autumn = DayBoundary::Strom.day(date!(2026 - 10 - 25)).unwrap();
-//! assert_eq!(autumn.duration().whole_hours(), 25);
+//! let autumn = DayBoundary::Strom.day(date(2026, 10, 25)).unwrap();
+//! assert_eq!(autumn.duration().as_hours(), 25);
 //! assert_eq!(autumn.count(Resolution::QUARTER_HOUR), Some(100));
 //! ```
 

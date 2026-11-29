@@ -17,8 +17,9 @@
 //! Anlage 2 has no privilegierungsfähige Speicherverluste and no
 //! Fremdtankstrom.
 
+use jiff::Timestamp;
+use jiff::civil::Date;
 use rust_decimal::{Decimal, dec};
-use time::{Date, Month, OffsetDateTime};
 
 use super::{Einspeisung, Gate, Pauschalfall};
 use crate::eeg::{EegError, add, align, mul, share, sub, sum};
@@ -165,19 +166,17 @@ impl Pauschalgrenzen {
         if letzter_tag < erster_tag || letzter_tag.year() != year {
             return Err(EegError::Calendar);
         }
-        let days = |a: Date, b: Date| u16::try_from((b - a).whole_days() + 1).ok();
+        let days = |a: Date, b: Date| u16::try_from(a.until(b).ok()?.get_days() + 1).ok();
         let tr = days(erster_tag, letzter_tag).ok_or(EegError::Calendar)?;
-        let april =
-            Date::from_calendar_date(year, Month::April, 1).map_err(|_| EegError::Calendar)?;
-        let september =
-            Date::from_calendar_date(year, Month::September, 30).map_err(|_| EegError::Calendar)?;
+        let april = Date::new(year, 4, 1).map_err(|_| EegError::Calendar)?;
+        let september = Date::new(year, 9, 30).map_err(|_| EegError::Calendar)?;
         let (lo, hi) = (erster_tag.max(april), letzter_tag.min(september));
         let trs = if lo <= hi {
             days(lo, hi).ok_or(EegError::Calendar)?
         } else {
             0
         };
-        let tk = time::util::days_in_year(year);
+        let tk = u16::try_from(erster_tag.days_in_year()).map_err(|_| EegError::Calendar)?;
         let p1 = share(Decimal::from(trs), self.p1, Decimal::from(SOMMERTAGE))?
             .ok_or(EegError::Overflow)?;
         let p3 = share(
@@ -225,7 +224,7 @@ pub struct Rumpfjahr {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Zeitraum {
     /// A whole Berlin calendar year.
-    Kalenderjahr(i32),
+    Kalenderjahr(i16),
     /// A Rumpfjahr: first and last day, inclusive, in one calendar year.
     Rumpfjahr {
         /// First day.
@@ -244,11 +243,11 @@ impl Zeitraum {
     /// Rumpfjahr from `erster_tag` to 31 December when it falls inside the
     /// year; `None` when it falls after the year.
     #[must_use]
-    pub fn ab(jahr: i32, erster_tag: Date) -> Option<Self> {
-        let letzter_tag = Date::from_calendar_date(jahr, Month::December, 31).ok()?;
+    pub fn ab(jahr: i16, erster_tag: Date) -> Option<Self> {
+        let letzter_tag = Date::new(jahr, 12, 31).ok()?;
         if erster_tag > letzter_tag {
             None
-        } else if erster_tag.year() < jahr || erster_tag.ordinal() == 1 {
+        } else if erster_tag.year() < jahr || erster_tag.day_of_year() == 1 {
             Some(Self::Kalenderjahr(jahr))
         } else {
             Some(Self::Rumpfjahr {
@@ -291,9 +290,9 @@ pub struct Pauschaloption<'a> {
 #[non_exhaustive]
 pub struct PauschalViertelstunde {
     /// Start (UTC).
-    pub from: OffsetDateTime,
+    pub from: Timestamp,
     /// End (UTC, exclusive).
-    pub to: OffsetDateTime,
+    pub to: Timestamp,
     /// Z1NB¼.
     pub z1nb: Decimal,
     /// Z1NE¼ (ZWNE¼ in P5).

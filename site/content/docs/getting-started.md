@@ -14,8 +14,8 @@ cargo add metering --features serde
 ```
 
 MSRV 1.88, edition 2024; [`serde`](@/docs/design.md#serde) is optional. The
-prelude holds the core nouns, the pipeline entry points and `Decimal` with
-`dec!`.
+prelude holds the core nouns, the pipeline entry points, `Decimal` with `dec!`,
+and `jiff`'s `Timestamp`, `SignedDuration`, `Date` and `date`.
 
 **Instants are UTC, periods are local** (Europe/Berlin) — the market's split,
 EDI@Energy *Allgemeine Festlegungen* 6.1d, Kap. 3: *"Die Angabe von Zeiten in
@@ -32,11 +32,11 @@ A `MeterInterval` is one value over `[from, to)` with an explicit
 
 ```rust
 use metering::prelude::*;
-use time::{Duration, macros::date};
 
-let day = DayBoundary::Strom.day(date!(2026 - 06 - 01)).unwrap();
-let slots = (0..96)
-    .map(|i| MeterInterval::quarter_hour(day.start() + Duration::minutes(15 * i), dec!(0.5), QualityFlag::Measured))
+let day = DayBoundary::Strom.day(date(2026, 6, 1)).unwrap();
+let slots = day
+    .intervals(Resolution::QUARTER_HOUR)
+    .map(|slot| MeterInterval::quarter_hour(slot.start(), dec!(0.5), QualityFlag::Measured))
     .collect::<Result<Vec<_>, _>>().unwrap();
 let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots).unwrap();
 assert_eq!(series.billable_total(), Some(dec!(48)));
@@ -58,16 +58,17 @@ use metering::prelude::*;
 use metering::time::holiday::Bundesland;
 use metering::vee::substitute::SubstitutionReason;
 use metering::vee::validation::{Grade, Rule};
-use time::{Duration, macros::{date, datetime}};
 
-let day = DayBoundary::Strom.day(date!(2026 - 06 - 01)).unwrap();
-let slots = (0..96)
-    .filter(|i| !(40..44).contains(i)) // one hour missing
-    .map(|i| MeterInterval::quarter_hour(day.start() + Duration::minutes(15 * i), dec!(1), QualityFlag::Measured))
+let day = DayBoundary::Strom.day(date(2026, 6, 1)).unwrap();
+let slots = day
+    .intervals(Resolution::QUARTER_HOUR)
+    .enumerate()
+    .filter(|(i, _)| !(40..44).contains(i)) // one hour missing
+    .map(|(_, slot)| MeterInterval::quarter_hour(slot.start(), dec!(1), QualityFlag::Measured))
     .collect::<Result<Vec<_>, _>>().unwrap();
 let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots).unwrap();
 
-let rules = Rules::strom(day, datetime!(2026-07-01 0:00 UTC), None);
+let rules = Rules::strom(day, "2026-07-01T00:00Z".parse()?, None);
 let report = validate(&series, &rules);
 assert_eq!(report.grade(), Grade::C);
 assert_eq!(report.by_rule(Rule::Gap).count(), 1);
@@ -78,6 +79,7 @@ assert_eq!(filled.substitutes.len(), 4);
 assert_eq!(filled.substitutes[0].code, Some("Z92")); // interpolation
 assert_eq!(filled.substitutes[0].reason.code(), "Z75"); // STS+Z40
 assert_eq!(filled.series.len(), 96);
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 ## 3. Aggregate, and split into tariff registers
@@ -87,11 +89,11 @@ See [Billing quantities](@/docs/billing-quantities.md).
 ```rust
 use metering::billing::zaehlzeit::{HT, NT, Zaehlzeitdefinition};
 use metering::prelude::*;
-use time::{Duration, macros::date};
 
-let day = DayBoundary::Strom.day(date!(2026 - 06 - 01)).unwrap(); // a Monday
-let slots = (0..96)
-    .map(|i| MeterInterval::quarter_hour(day.start() + Duration::minutes(15 * i), dec!(1), QualityFlag::Measured))
+let day = DayBoundary::Strom.day(date(2026, 6, 1)).unwrap(); // a Monday
+let slots = day
+    .intervals(Resolution::QUARTER_HOUR)
+    .map(|slot| MeterInterval::quarter_hour(slot.start(), dec!(1), QualityFlag::Measured))
     .collect::<Result<Vec<_>, _>>().unwrap();
 let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots).unwrap();
 
@@ -100,7 +102,7 @@ assert_eq!(period.arbeitsmenge, dec!(96));
 assert_eq!(period.spitzenleistung_kw, Some(dec!(4)));
 
 // HT 06:00–22:00 on weekdays, NT for the rest.
-let zzd = Zaehlzeitdefinition::ht_nt("NB-1", date!(2026 - 01 - 01), 6 * 60, 22 * 60).unwrap();
+let zzd = Zaehlzeitdefinition::ht_nt("NB-1", date(2026, 1, 1), 6 * 60, 22 * 60).unwrap();
 let split = zzd.split_energy(series.as_slice()).unwrap();
 assert_eq!(split.per_register[HT], dec!(64));
 assert_eq!(split.per_register[NT], dec!(32));
@@ -114,13 +116,12 @@ See [Series and readings](@/docs/series-and-readings.md).
 
 ```rust
 use metering::prelude::*;
-use time::{Duration, macros::datetime};
 
-let t = datetime!(2026-06-01 0:00 UTC);
+let t: Timestamp = "2026-06-01T00:00Z".parse()?;
 let readings: Vec<MeterReading> = [dec!(1000.0), dec!(1002.5), dec!(1004.8), dec!(1007.0)]
     .into_iter()
-    .enumerate()
-    .map(|(i, v)| MeterReading::measured(t + Duration::minutes(15 * i as i64), v))
+    .zip(0..)
+    .map(|(v, i)| MeterReading::measured(t + SignedDuration::from_mins(15 * i), v))
     .collect();
 
 let lastgang = &to_lastgang(&readings, &LastgangConfig::strom())[0];
@@ -128,6 +129,7 @@ assert!(lastgang.is_clean());
 let series = lastgang.to_series(Resolution::QUARTER_HOUR, DayBoundary::Strom).unwrap();
 assert_eq!(series.len(), 3); // n readings, n − 1 intervals
 assert_eq!(series.billable_total(), Some(dec!(7.0)));
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 ## 5. The Gastag and gas conversion
@@ -138,10 +140,9 @@ See [Gas, units and load profiles](@/docs/gas-and-units.md).
 ```rust
 use metering::gas::conversion::gas_m3_to_kwh_hs;
 use metering::prelude::*;
-use time::macros::{date, datetime};
 
-let gastag = DayBoundary::Gas.day(date!(2026 - 01 - 15)).unwrap();
-assert_eq!(gastag.start(), datetime!(2026-01-15 5:00 UTC)); // 06:00 MEZ
+let gastag = DayBoundary::Gas.day(date(2026, 1, 15)).unwrap();
+assert_eq!(gastag.start().to_string(), "2026-01-15T05:00:00Z"); // 06:00 MEZ
 
 // 100 m³ at a Brennwert of 11.2 kWh/m³ and a Zustandszahl of 0.95.
 assert_eq!(gas_m3_to_kwh_hs(dec!(100), dec!(11.2), dec!(0.95)), Some(dec!(1064.000)));

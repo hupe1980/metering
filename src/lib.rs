@@ -6,9 +6,11 @@
 //! mode ([`precision`]), and every rule cites the clause it implements. It
 //! computes kWh, m³ and kW, not money.
 //!
-//! Time is Europe/Berlin. A [`DayBoundary`] — `Strom` at 00:00, `Gas` at
-//! 06:00 — names days, months and years as UTC [`Period`]s of their real
-//! length (23, 24 or 25 hours a day). Interval data enters as
+//! Time is Europe/Berlin, on [`jiff`] — the same `Timestamp`, `civil::Date`
+//! and `SignedDuration` the rest of the stack uses, with the zone compiled in.
+//! A [`DayBoundary`] — `Strom` at 00:00, `Gas` at 06:00 — names days, months
+//! and years as UTC [`Period`]s of their real length (23, 24 or 25 hours a
+//! day), and [`Period::intervals`] tiles one into its slots. Interval data enters as
 //! [`MeterInterval`]s, validated once into a [`Series`] — sorted, on one grid,
 //! one channel — which the rest of the crate consumes.
 //!
@@ -18,11 +20,11 @@
 //!
 //! ```rust
 //! use metering::prelude::*;
-//! use time::{Duration, macros::date};
 //!
-//! let day = DayBoundary::Strom.day(date!(2026 - 06 - 01)).unwrap();
-//! let slots = (0..96)
-//!     .map(|i| MeterInterval::quarter_hour(day.start() + Duration::minutes(15 * i), dec!(1), QualityFlag::Measured))
+//! let day = DayBoundary::Strom.day(date(2026, 6, 1)).unwrap();
+//! let slots = day
+//!     .intervals(Resolution::QUARTER_HOUR)
+//!     .map(|slot| MeterInterval::quarter_hour(slot.start(), dec!(1), QualityFlag::Measured))
 //!     .collect::<Result<Vec<_>, _>>()?;
 //! let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots)?;
 //!
@@ -41,17 +43,18 @@
 //! use metering::time::holiday::Bundesland;
 //! use metering::vee::substitute::{Method, SubstitutionReason};
 //! use metering::vee::validation::Grade;
-//! use time::{Duration, macros::{date, datetime}};
 //!
-//! let day = DayBoundary::Strom.day(date!(2026 - 06 - 01)).unwrap();
+//! let day = DayBoundary::Strom.day(date(2026, 6, 1)).unwrap();
 //! let kwh = |i: i64| Decimal::new(200 + i, 3); // a ramp, 0.200 … 0.295 kWh
-//! let slots = (0..96)
-//!     .filter(|i| *i != 50) // one quarter-hour never arrived
-//!     .map(|i| MeterInterval::quarter_hour(day.start() + Duration::minutes(15 * i), kwh(i), QualityFlag::Measured))
+//! let slots = day
+//!     .intervals(Resolution::QUARTER_HOUR)
+//!     .zip(0..)
+//!     .filter(|(_, i)| *i != 50) // one quarter-hour never arrived
+//!     .map(|(slot, i)| MeterInterval::quarter_hour(slot.start(), kwh(i), QualityFlag::Measured))
 //!     .collect::<Result<Vec<_>, _>>()?;
 //! let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots)?;
 //!
-//! let rules = Rules::strom(day, datetime!(2026-07-01 0:00 UTC), None);
+//! let rules = Rules::strom(day, "2026-07-01T00:00Z".parse()?, None);
 //! let report = validate(&series, &rules);
 //! assert_eq!(report.grade(), Grade::C);
 //!
@@ -69,12 +72,11 @@
 //! ```rust
 //! use metering::gas::conversion::gas_m3_to_kwh_hs;
 //! use metering::prelude::*;
-//! use time::macros::{date, datetime};
 //!
-//! let gastag = DayBoundary::Gas.day(date!(2026 - 01 - 15)).unwrap();
-//! assert_eq!(gastag.start(), datetime!(2026-01-15 5:00 UTC));
+//! let gastag = DayBoundary::Gas.day(date(2026, 1, 15)).unwrap();
+//! assert_eq!(gastag.start().to_string(), "2026-01-15T05:00:00Z");
 //! // The Gastag across the autumn change is 25 hours long.
-//! assert_eq!(DayBoundary::Gas.day(date!(2026 - 10 - 24)).unwrap().duration().whole_hours(), 25);
+//! assert_eq!(DayBoundary::Gas.day(date(2026, 10, 24)).unwrap().duration().as_hours(), 25);
 //!
 //! // 100 m³ × 11.2 kWh/m³ × 0.95
 //! assert_eq!(gas_m3_to_kwh_hs(dec!(100), dec!(11.2), dec!(0.95)), Some(dec!(1064.000)));
@@ -83,7 +85,7 @@
 //! # Features
 //!
 //! `serde` adds `Serialize`/`Deserialize` to the coded enums, identifiers,
-//! inputs and most results, and enables `time/serde`; the covered types and
+//! inputs and most results; the covered types and
 //! wire representation are under
 //! [Design](https://hupe1980.github.io/metering/docs/design/#serde).
 //!
@@ -111,6 +113,15 @@
 
 mod wire;
 
+/// Instants in unit tests, written as RFC 3339.
+#[cfg(test)]
+pub(crate) mod test_support {
+    /// `ts("2026-01-14T23:00Z")` — panics on a malformed literal.
+    pub(crate) fn ts(rfc3339: &str) -> jiff::Timestamp {
+        rfc3339.parse().expect("an RFC 3339 instant")
+    }
+}
+
 pub mod allocation;
 pub mod billing;
 pub mod eeg;
@@ -125,6 +136,10 @@ pub mod slp;
 pub mod time;
 pub mod vee;
 
+/// The date-time stack of the API, re-exported so a caller names the exact
+/// version the crate was built with.
+pub use jiff;
+
 pub use error::ParseError;
 pub use ids::obis::ObisCode;
 pub use ids::{MaloId, MeloId};
@@ -134,7 +149,8 @@ pub use time::calendar::{DayBoundary, Period};
 pub use time::resolution::Resolution;
 
 /// The common pipeline in one import: the core nouns, the entry points from
-/// readings to a billing period, and `Decimal` with its `dec!` literal.
+/// readings to a billing period, `Decimal` with its `dec!` literal, and the
+/// `jiff` types the API speaks.
 pub mod prelude {
     pub use crate::billing::aggregation::{BillingPeriod, aggregate};
     pub use crate::series::reading::{LastgangConfig, MeterReading, to_lastgang};
@@ -145,6 +161,8 @@ pub mod prelude {
         DayBoundary, Direction, MaloId, MeloId, MeterInterval, ObisCode, ParseError, Period,
         QualityFlag, Resolution, Series, Sparte, Unit,
     };
+    pub use jiff::civil::{Date, date};
+    pub use jiff::{SignedDuration, Timestamp};
     pub use rust_decimal::{Decimal, dec};
 }
 

@@ -26,8 +26,8 @@
 
 use std::collections::BTreeMap;
 
+use jiff::Timestamp;
 use rust_decimal::{Decimal, dec};
-use time::OffsetDateTime;
 
 use crate::precision::{
     DYNAMIZATION_DP, DYNAMIZATION_STRATEGY, DYNAMIZED_VALUE_DP, DYNAMIZED_VALUE_STRATEGY,
@@ -288,7 +288,7 @@ pub const QUARTERS_PER_DAY_TABLE: usize = 96;
 pub enum SlpTableError {
     /// The month is not 1..=12.
     #[error("month {0} is not 1..=12")]
-    Month(u8),
+    Month(i8),
     /// The day table does not hold exactly 96 quarter-hour values.
     #[error("a day table holds 96 quarter-hour values, got {0}")]
     Length(usize),
@@ -311,7 +311,7 @@ pub enum SlpTableError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DynamicSlpProfile {
     profile: LoadProfile,
-    values: BTreeMap<(u8, SlpDayType), Vec<Decimal>>,
+    values: BTreeMap<(i8, SlpDayType), Vec<Decimal>>,
     dynamization: Option<Dynamization>,
 }
 
@@ -347,7 +347,7 @@ impl DynamicSlpProfile {
     /// values long.
     pub fn insert(
         &mut self,
-        month: u8,
+        month: i8,
         day_type: SlpDayType,
         values: Vec<Decimal>,
     ) -> Result<(), SlpTableError> {
@@ -370,7 +370,7 @@ impl DynamicSlpProfile {
     /// `true` when all 12 × 3 day tables are present.
     #[must_use]
     pub fn is_complete(&self) -> bool {
-        (1u8..=12).all(|m| {
+        (1i8..=12).all(|m| {
             SlpDayType::ALL
                 .iter()
                 .all(|dt| self.values.contains_key(&(m, *dt)))
@@ -393,30 +393,31 @@ impl DynamicSlpProfile {
     /// use metering::slp::strom::{DynamicSlpProfile, Dynamization, LoadProfile, SlpDayType};
     /// use metering::time::holiday::{Bundesland, SlpCalendar};
     /// use rust_decimal::dec;
-    /// use time::macros::datetime;
     ///
     /// let mut h25 = DynamicSlpProfile::new(LoadProfile::H25).dynamization(Dynamization::BDEW);
     /// h25.insert(6, SlpDayType::SonnFeiertag, vec![dec!(100); 96])?;
     ///
     /// // Fronleichnam 2026 is a Thursday — but a Sonn-/Feiertag in Bavaria.
-    /// let noon = datetime!(2026-06-04 10:00 UTC);
+    /// let noon = "2026-06-04T10:00Z".parse()?;
     /// assert!(h25.value_at(noon, &SlpCalendar::new(Bundesland::By)).is_some());
     /// // In Berlin the same date is a Werktag, and that table is not loaded.
     /// assert!(h25.value_at(noon, &SlpCalendar::new(Bundesland::Be)).is_none());
-    /// # Ok::<(), metering::slp::strom::SlpTableError>(())
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
-    pub fn value_at(&self, instant: OffsetDateTime, calendar: &SlpCalendar) -> Option<Decimal> {
+    pub fn value_at(&self, instant: Timestamp, calendar: &SlpCalendar) -> Option<Decimal> {
         let date = crate::DayBoundary::Strom.day_of(instant)?;
-        let local = crate::time::calendar::to_berlin(instant);
-        let quarter = usize::from(local.hour()) * 4 + usize::from(local.minute()) / 15;
+        let local = crate::time::calendar::berlin().to_datetime(instant);
+        let quarter =
+            usize::try_from(local.hour()).ok()? * 4 + usize::try_from(local.minute()).ok()? / 15;
         let raw = self
             .values
-            .get(&(u8::from(date.month()), calendar.day_type(date)))?
+            .get(&(date.month(), calendar.day_type(date)))?
             .get(quarter)
             .copied()?;
         if self.profile.requires_dynamization() {
-            self.dynamization?.apply(raw, date.ordinal())
+            self.dynamization?
+                .apply(raw, u16::try_from(date.day_of_year()).ok()?)
         } else {
             Some(raw)
         }
@@ -436,7 +437,7 @@ struct RawProfile {
 #[cfg(feature = "serde")]
 #[derive(Serialize, Deserialize)]
 struct RawDay {
-    month: u8,
+    month: i8,
     day_type: SlpDayType,
     #[serde(with = "crate::wire::decimal_vec")]
     values: Vec<Decimal>,
@@ -482,12 +483,12 @@ impl<'de> Deserialize<'de> for DynamicSlpProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::ts;
     use crate::time::holiday::Bundesland;
-    use time::macros::datetime;
 
     fn flat(
         profile: LoadProfile,
-        month: u8,
+        month: i8,
         day_type: SlpDayType,
         v: Decimal,
     ) -> DynamicSlpProfile {
@@ -572,20 +573,11 @@ mod tests {
         let cal = SlpCalendar::new(Bundesland::Be);
 
         // Tue 2026-01-06 00:00 CET = Mon 23:00 UTC → row 0.
-        assert_eq!(
-            g25.value_at(datetime!(2026-01-05 23:00 UTC), &cal),
-            Some(dec!(0))
-        );
+        assert_eq!(g25.value_at(ts("2026-01-05T23:00Z"), &cal), Some(dec!(0)));
         // 12:14 CET → row 48.
-        assert_eq!(
-            g25.value_at(datetime!(2026-01-06 11:14 UTC), &cal),
-            Some(dec!(48))
-        );
+        assert_eq!(g25.value_at(ts("2026-01-06T11:14Z"), &cal), Some(dec!(48)));
         // Summer: 12:00 CEST = 10:00 UTC → row 48 of the reversed July table.
-        assert_eq!(
-            g25.value_at(datetime!(2026-07-07 10:00 UTC), &cal),
-            Some(dec!(47))
-        );
+        assert_eq!(g25.value_at(ts("2026-07-07T10:00Z"), &cal), Some(dec!(47)));
     }
 
     /// On the 25-hour day both passes through 02:00–02:59 read the same rows;
@@ -600,28 +592,22 @@ mod tests {
         let cal = SlpCalendar::new(Bundesland::Be);
 
         // 25.10.2026: 02:00 CEST = 00:00 UTC, 02:00 CET = 01:00 UTC.
-        let first = g25.value_at(datetime!(2026-10-25 0:00 UTC), &cal);
-        let second = g25.value_at(datetime!(2026-10-25 1:00 UTC), &cal);
+        let first = g25.value_at(ts("2026-10-25T00:00Z"), &cal);
+        let second = g25.value_at(ts("2026-10-25T01:00Z"), &cal);
         assert_eq!(first, Some(dec!(8)));
         assert_eq!(first, second);
 
         // 29.03.2026: 01:45 CET = 00:45 UTC is row 7, the next quarter-hour
         // (01:00 UTC) is 03:00 CEST — row 12. Rows 8–11 do not occur.
-        assert_eq!(
-            g25.value_at(datetime!(2026-03-29 0:45 UTC), &cal),
-            Some(dec!(7))
-        );
-        assert_eq!(
-            g25.value_at(datetime!(2026-03-29 1:00 UTC), &cal),
-            Some(dec!(12))
-        );
+        assert_eq!(g25.value_at(ts("2026-03-29T00:45Z"), &cal), Some(dec!(7)));
+        assert_eq!(g25.value_at(ts("2026-03-29T01:00Z"), &cal), Some(dec!(12)));
     }
 
     /// Fronleichnam is a Feiertag only in some Länder.
     #[test]
     fn the_lookup_uses_the_bundesland_calendar() {
         let h25 = flat(LoadProfile::H25, 6, SlpDayType::SonnFeiertag, dec!(100));
-        let noon = datetime!(2026-06-04 10:00 UTC);
+        let noon = ts("2026-06-04T10:00Z");
         assert!(
             h25.value_at(noon, &SlpCalendar::new(Bundesland::By))
                 .is_some()
@@ -640,7 +626,7 @@ mod tests {
         h25.insert(1, SlpDayType::Werktag, vec![dec!(100); 96])
             .unwrap();
         let cal = SlpCalendar::new(Bundesland::Be);
-        let at = datetime!(2026-01-15 10:00 UTC);
+        let at = ts("2026-01-15T10:00Z");
         assert_eq!(h25.value_at(at, &cal), None);
         let h25 = h25.dynamization(Dynamization::BDEW);
         // 15 January: factor 1,2568 → 125,680.

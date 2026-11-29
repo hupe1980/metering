@@ -32,8 +32,8 @@
 //! [`En50160Limits::LOW_VOLTAGE`] is **low voltage** (`Un = 230 V`
 //! phase-to-neutral); set medium- and high-voltage bands on [`En50160Limits`].
 
+use jiff::Timestamp;
 use rust_decimal::Decimal;
-use time::OffsetDateTime;
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -46,12 +46,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct PowerQualityInterval {
-    /// Interval start — an instant; any offset, compared as UTC.
+    /// Interval start — a UTC instant.
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))]
-    pub from: OffsetDateTime,
-    /// Interval end — an instant; any offset, compared as UTC.
+    pub from: Timestamp,
+    /// Interval end — a UTC instant.
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))]
-    pub to: OffsetDateTime,
+    pub to: Timestamp,
     /// L1 phase voltage in Volt, mean over the interval.
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal_option"))]
     pub voltage_l1_v: Option<Decimal>,
@@ -76,19 +76,19 @@ impl PowerQualityInterval {
     /// ```rust
     /// use metering::grid::power_quality::PowerQualityInterval;
     /// use rust_decimal::dec;
-    /// use time::macros::datetime;
     ///
     /// let iv = PowerQualityInterval {
     ///     voltage_l1_v: Some(dec!(231.4)),
     ///     ..PowerQualityInterval::empty(
-    ///         datetime!(2026-06-01 0:00 UTC),
-    ///         datetime!(2026-06-01 0:10 UTC),
+    ///         "2026-06-01T00:00Z".parse()?,
+    ///         "2026-06-01T00:10Z".parse()?,
     ///     )
     /// };
     /// assert!(!iv.voltage_out_of_range(dec!(230), dec!(10)));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
-    pub const fn empty(from: OffsetDateTime, to: OffsetDateTime) -> Self {
+    pub const fn empty(from: Timestamp, to: Timestamp) -> Self {
         Self {
             from,
             to,
@@ -270,9 +270,9 @@ pub struct PhaseOutcome {
 #[non_exhaustive]
 pub struct WeekOutcome {
     /// ISO week-numbering year.
-    pub iso_year: i32,
+    pub iso_year: i16,
     /// ISO week, 1..=53 — Monday to Sunday, Berlin local time.
-    pub iso_week: u8,
+    pub iso_week: i8,
     /// Seconds of the week the intervals cover.
     pub covered_secs: i64,
     /// Seconds the week lasts (167, 168 or 169 hours).
@@ -358,16 +358,16 @@ impl En50160Report {
 /// ```rust
 /// use metering::grid::power_quality::{En50160Limits, En50160Verdict, PowerQualityInterval, assess_en50160};
 /// use rust_decimal::dec;
-/// use time::{Duration, macros::datetime};
+/// use jiff::{SignedDuration, Timestamp};
 ///
 /// // ISO week 23 of 2026 (Mon 01.06. 00:00 CEST = Sun 31.05. 22:00 UTC).
-/// let start = datetime!(2026-05-31 22:00 UTC);
+/// let start: Timestamp = "2026-05-31T22:00Z".parse()?;
 /// let mut week: Vec<PowerQualityInterval> = (0..1008)
 ///     .map(|i| {
-///         let from = start + Duration::minutes(i * 10);
+///         let from = start + SignedDuration::from_mins(i * 10);
 ///         PowerQualityInterval {
 ///             voltage_l1_v: Some(dec!(231)),
-///             ..PowerQualityInterval::empty(from, from + Duration::minutes(10))
+///             ..PowerQualityInterval::empty(from, from + SignedDuration::from_mins(10))
 ///         }
 ///     })
 ///     .collect();
@@ -378,6 +378,7 @@ impl En50160Report {
 /// assert_eq!(l1.voltage_band.compliant(), Some(true), "one in 1 008 is within 5 %");
 /// assert_eq!(l1.voltage_absolute.compliant(), Some(false), "but +10 % admits none");
 /// assert_eq!(report.verdict(), En50160Verdict::NonCompliant);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[must_use]
 pub fn assess_en50160(intervals: &[PowerQualityInterval], limits: &En50160Limits) -> En50160Report {
@@ -390,17 +391,21 @@ pub fn assess_en50160(intervals: &[PowerQualityInterval], limits: &En50160Limits
     let freq_band = En50160Limits::of(nominal_hz, limits.frequency_band_pct);
     let (freq_lo, freq_hi) = (nominal_hz - freq_band, nominal_hz.saturating_add(freq_band));
 
-    let mut weeks: std::collections::BTreeMap<(i32, u8), WeekTally> =
+    let mut weeks: std::collections::BTreeMap<(i16, i8), WeekTally> =
         std::collections::BTreeMap::new();
     let mut frequency = Tally::new(limits.frequency_share_permille);
     for iv in intervals {
-        let (iso_year, iso_week, _) = crate::time::calendar::to_berlin(iv.from).to_iso_week_date();
+        let iso = crate::time::calendar::berlin()
+            .to_datetime(iv.from)
+            .date()
+            .iso_week_date();
+        let (iso_year, iso_week) = (iso.year(), iso.week());
         let week = weeks
             .entry((iso_year, iso_week))
             .or_insert_with(|| WeekTally::new(limits));
         week.covered_secs = week
             .covered_secs
-            .saturating_add((iv.to - iv.from).whole_seconds().max(0));
+            .saturating_add((iv.to - iv.from).as_secs().max(0));
         for (i, phase) in Phase::ALL.iter().enumerate() {
             if let Some(v) = iv.voltage(*phase) {
                 week.band[i].push(v, band_lo, band_hi);
@@ -447,15 +452,17 @@ pub fn assess_en50160(intervals: &[PowerQualityInterval], limits: &En50160Limits
 
 /// The length of an ISO week on the Berlin clock, in seconds; a full 168 hours
 /// when the week lies outside the supported years.
-fn week_secs(iso_year: i32, iso_week: u8) -> i64 {
+fn week_secs(iso_year: i16, iso_week: i8) -> i64 {
     const NOMINAL: i64 = 7 * 24 * 3600;
-    let monday = time::Date::from_iso_week_date(iso_year, iso_week, time::Weekday::Monday).ok();
-    let next = monday.and_then(|m| m.checked_add(time::Duration::days(7)));
+    let monday = jiff::civil::ISOWeekDate::new(iso_year, iso_week, jiff::civil::Weekday::Monday)
+        .ok()
+        .map(jiff::civil::ISOWeekDate::date);
+    let next = monday.and_then(|m| m.checked_add(jiff::Span::new().days(7)).ok());
     match (
         monday.and_then(|d| crate::DayBoundary::Strom.day(d)),
         next.and_then(|d| crate::DayBoundary::Strom.day(d)),
     ) {
-        (Some(a), Some(b)) => (b.start() - a.start()).whole_seconds(),
+        (Some(a), Some(b)) => (b.start() - a.start()).as_secs(),
         _ => NOMINAL,
     }
 }
@@ -694,19 +701,22 @@ impl PhaseApparentPower {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::ts;
+    use jiff::SignedDuration;
     use rust_decimal::dec;
-    use time::{Duration, macros::datetime};
 
     /// Monday 2026-06-01 00:00 CEST — the start of ISO week 23.
-    const WEEK_23: OffsetDateTime = datetime!(2026-05-31 22:00 UTC);
+    fn week_23() -> Timestamp {
+        ts("2026-05-31T22:00Z")
+    }
 
-    fn at(start: OffsetDateTime, i: i64) -> PowerQualityInterval {
-        let from = start + Duration::minutes(i * 10);
-        PowerQualityInterval::empty(from, from + Duration::minutes(10))
+    fn at(start: Timestamp, i: i64) -> PowerQualityInterval {
+        let from = start + SignedDuration::from_mins(i * 10);
+        PowerQualityInterval::empty(from, from + SignedDuration::from_mins(10))
     }
 
     /// A week of three-phase 10-minute means at nominal-ish voltage.
-    fn week(start: OffsetDateTime) -> Vec<PowerQualityInterval> {
+    fn week(start: Timestamp) -> Vec<PowerQualityInterval> {
         (0..1008)
             .map(|i| PowerQualityInterval {
                 voltage_l1_v: Some(dec!(231)),
@@ -721,7 +731,7 @@ mod tests {
 
     #[test]
     fn a_nominal_week_is_compliant() {
-        let report = assess_en50160(&week(WEEK_23), &LV);
+        let report = assess_en50160(&week(week_23()), &LV);
         assert_eq!(report.weeks.len(), 1);
         let w = &report.weeks[0];
         assert_eq!((w.iso_year, w.iso_week), (2026, 23));
@@ -737,7 +747,7 @@ mod tests {
     /// 96 % and would pass; per phase, L2 and the week fail.
     #[test]
     fn one_phase_out_of_band_fails_that_phase_and_that_week() {
-        let mut series = week(WEEK_23);
+        let mut series = week(week_23());
         // 121 of 1008 outside: 887 inside = 87.996 %.
         for iv in series.iter_mut().take(121) {
             iv.voltage_l2_v = Some(dec!(256));
@@ -762,8 +772,8 @@ mod tests {
     /// A good week does not hide a bad one.
     #[test]
     fn each_iso_week_is_assessed_on_its_own() {
-        let mut series = week(WEEK_23);
-        let mut second = week(WEEK_23 + Duration::days(7));
+        let mut series = week(week_23());
+        let mut second = week(week_23() + SignedDuration::from_hours(24 * 7));
         for iv in second.iter_mut().take(60) {
             iv.voltage_l1_v = Some(dec!(256));
         }
@@ -795,7 +805,7 @@ mod tests {
     #[test]
     fn the_ninety_five_percent_boundary_is_exact() {
         let build = |outside: usize| {
-            let mut s = week(WEEK_23);
+            let mut s = week(week_23());
             for iv in s.iter_mut().take(outside) {
                 iv.voltage_l1_v = Some(dec!(260));
             }
@@ -815,15 +825,15 @@ mod tests {
         let series = [
             PowerQualityInterval {
                 voltage_l1_v: Some(dec!(195.4)),
-                ..at(WEEK_23, 0)
+                ..at(week_23(), 0)
             },
             PowerQualityInterval {
                 voltage_l1_v: Some(dec!(260)),
-                ..at(WEEK_23, 1)
+                ..at(week_23(), 1)
             },
             PowerQualityInterval {
                 voltage_l1_v: Some(dec!(200)),
-                ..at(WEEK_23, 2)
+                ..at(week_23(), 2)
             },
         ];
         let w = &assess_en50160(&series, &LV).weeks[0];
@@ -843,7 +853,7 @@ mod tests {
         assert_eq!(empty.frequency.compliant(), None);
         assert_eq!(empty.verdict(), En50160Verdict::Unknown);
 
-        let day: Vec<_> = week(WEEK_23).into_iter().take(144).collect();
+        let day: Vec<_> = week(week_23()).into_iter().take(144).collect();
         let report = assess_en50160(&day, &LV);
         assert!(!report.weeks[0].is_complete());
         assert_eq!(report.verdict(), En50160Verdict::Unknown);
@@ -855,7 +865,7 @@ mod tests {
         let series: Vec<_> = (0..1008)
             .map(|i| PowerQualityInterval {
                 voltage_l1_v: Some(dec!(231)),
-                ..at(WEEK_23, i)
+                ..at(week_23(), i)
             })
             .collect();
         let report = assess_en50160(&series, &LV);
@@ -870,7 +880,7 @@ mod tests {
     #[test]
     fn a_dst_week_is_measured_on_the_berlin_clock() {
         // ISO week 43 of 2026: Mon 19.10. 00:00 CEST = Sun 18.10. 22:00 UTC.
-        let start = datetime!(2026-10-18 22:00 UTC);
+        let start = ts("2026-10-18T22:00Z");
         let report = assess_en50160(&week(start), &LV);
         let w = &report.weeks[0];
         assert_eq!(w.week_secs, 169 * 3600);
@@ -883,7 +893,7 @@ mod tests {
             .map(|i| PowerQualityInterval {
                 frequency_hz: Some(dec!(50.0)),
                 thd_voltage_pct: Some(dec!(3.0)),
-                ..at(WEEK_23, i)
+                ..at(week_23(), i)
             })
             .collect();
         for iv in series.iter_mut().take(6) {
@@ -901,7 +911,7 @@ mod tests {
     #[test]
     fn limits_are_configurable() {
         let strict = LV.voltage_band(dec!(5), 950);
-        let mut series = week(WEEK_23);
+        let mut series = week(week_23());
         for iv in series.iter_mut().take(200) {
             iv.voltage_l1_v = Some(dec!(245)); // +6,5 %
         }
@@ -918,10 +928,10 @@ mod tests {
     fn the_triage_indicator_flags_single_samples() {
         let iv = PowerQualityInterval {
             voltage_l3_v: Some(dec!(254)),
-            ..at(WEEK_23, 0)
+            ..at(week_23(), 0)
         };
         assert!(iv.voltage_out_of_range(dec!(230), dec!(10)));
-        assert!(!at(WEEK_23, 0).voltage_out_of_range(dec!(230), dec!(10)));
+        assert!(!at(week_23(), 0).voltage_out_of_range(dec!(230), dec!(10)));
         assert!(!iv.voltage_out_of_range(Decimal::ZERO, dec!(10)));
     }
 }

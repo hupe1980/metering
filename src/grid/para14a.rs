@@ -10,7 +10,9 @@
 //! | [`netzwirksamer_leistungsbezug`] | the share of the grid draw the steuVE cause | Anlage 1 Ziff. 2.3 |
 //! | [`mindestleistung_direktansteuerung`] / [`mindestleistung_ems`] | the floor `P_min,14a` below which it may not be pushed | Anlage 1 Ziff. 4.5.1 / 4.5.2, grouped per Ziff. 2.4.2 by [`steuerbare_verbrauchseinrichtungen`] |
 //!
-//! `P_min,14a` follows the Festlegung's formula and table exactly. Ziff. 2.3
+//! `P_min,14a` follows the Festlegung's formula and table exactly and comes
+//! back as a [`Mindestleistung`]: the exact kW figure, and its whole-watt
+//! figure for a consumer that holds power in watts. Ziff. 2.3
 //! only defines the share, not how to apportion it when local generation
 //! covers part of the load, so that is a caller-chosen [`Verursachungsregel`].
 //!
@@ -308,6 +310,63 @@ pub fn steuerbare_verbrauchseinrichtungen(anlagen: &[Anlage]) -> Option<Vec<Steu
     Some(out)
 }
 
+// ── Ziff. 4.5 — the Mindestleistung ──────────────────────────────────────────
+
+/// `P_min,14a` — the netzwirksamer Leistungsbezug a Betreiber keeps under
+/// control: *"einen mindestens zu gewährenden netzwirksamen Leistungsbezug
+/// (Mindestleistung)"* (Ziff. 4.5).
+///
+/// [`kw`](Self::kw) is the exact figure of Ziff. 4.5.1 or 4.5.2.
+/// [`watts`](Self::watts) is that figure in whole watts rounded **up**: a
+/// floor is a guarantee, and a watt figure below it grants less than the
+/// Festlegung does. A scaled connection is not always whole watts — 0,4 ×
+/// 20,001 kW is 8 000,4 W.
+///
+/// ```rust
+/// use metering::grid::para14a::{Anlage, Para14aConfig, SteuVeFallgruppe as F, mindestleistung_direktansteuerung, steuerbare_verbrauchseinrichtungen};
+/// use rust_decimal::dec;
+///
+/// let steuve = steuerbare_verbrauchseinrichtungen(&[Anlage::new(F::Waermepumpe, dec!(20.001))]).unwrap();
+/// let floor = mindestleistung_direktansteuerung(&steuve[0], &Para14aConfig::VERMUTUNG);
+/// assert_eq!(floor.kw(), dec!(8.0004));
+/// assert_eq!(floor.watts(), Some(8_001)); // never 8 000
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(transparent))]
+pub struct Mindestleistung {
+    #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal"))]
+    kw: Decimal,
+}
+
+impl Mindestleistung {
+    /// The floor in kW, exactly as Ziff. 4.5 computes it.
+    #[must_use]
+    pub const fn kw(self) -> Decimal {
+        self.kw
+    }
+
+    /// The floor in whole watts, rounded up
+    /// ([`MINDESTLEISTUNG_W_STRATEGY`](crate::precision::MINDESTLEISTUNG_W_STRATEGY));
+    /// `None` when it exceeds `u64` — never a saturated number.
+    #[must_use]
+    pub fn watts(self) -> Option<u64> {
+        use crate::precision::{MINDESTLEISTUNG_W_DP, MINDESTLEISTUNG_W_STRATEGY};
+        use rust_decimal::prelude::ToPrimitive as _;
+        self.kw
+            .checked_mul(Decimal::ONE_THOUSAND)?
+            .round_dp_with_strategy(MINDESTLEISTUNG_W_DP, MINDESTLEISTUNG_W_STRATEGY)
+            .to_u64()
+    }
+}
+
+impl core::fmt::Display for Mindestleistung {
+    /// `8.0004 kW` — the exact figure with its unit.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{} kW", self.kw)
+    }
+}
+
 // ── Ziff. 4.5.1 — Direktansteuerung ──────────────────────────────────────────
 
 /// `P_min,14a` for **one** directly-controlled steuVE (Ziff. 4.4.a).
@@ -325,17 +384,21 @@ pub fn steuerbare_verbrauchseinrichtungen(anlagen: &[Anlage]) -> Option<Vec<Steu
 ///     Anlage::new(F::Waermepumpe, dec!(20)),
 /// ]).unwrap();
 /// // The heat pump scales: 0,4 × 20 = 8 kW; the wallbox keeps the flat floor.
-/// assert_eq!(mindestleistung_direktansteuerung(&steuve[0], &cfg), dec!(8.0));
-/// assert_eq!(mindestleistung_direktansteuerung(&steuve[1], &cfg), dec!(4.2));
+/// assert_eq!(mindestleistung_direktansteuerung(&steuve[0], &cfg).kw(), dec!(8.0));
+/// assert_eq!(mindestleistung_direktansteuerung(&steuve[1], &cfg).watts(), Some(4_200));
 /// ```
 #[must_use]
-pub fn mindestleistung_direktansteuerung(steuve: &SteuVe, config: &Para14aConfig) -> Decimal {
-    if steuve.is_scaled() {
+pub fn mindestleistung_direktansteuerung(
+    steuve: &SteuVe,
+    config: &Para14aConfig,
+) -> Mindestleistung {
+    let kw = if steuve.is_scaled() {
         // ≤ the connection itself, since 0 < factor ≤ 1: no overflow.
         steuve.netzanschlussleistung_kw * config.skalierungsfaktor
     } else {
         MINDESTLEISTUNG_KW
-    }
+    };
+    Mindestleistung { kw }
 }
 
 // ── Ziff. 4.5.2 — Steuerung mittels EMS ──────────────────────────────────────
@@ -361,15 +424,15 @@ pub fn mindestleistung_direktansteuerung(steuve: &SteuVe, config: &Para14aConfig
 ///
 /// let cfg = Para14aConfig::VERMUTUNG;
 /// let three_heat_pumps = [Anlage::new(F::Waermepumpe, dec!(5)); 3];
-/// assert_eq!(mindestleistung_ems(&three_heat_pumps, &cfg), Some(dec!(6.0)));
+/// assert_eq!(mindestleistung_ems(&three_heat_pumps, &cfg).unwrap().kw(), dec!(6.0));
 ///
 /// let two_small = [Anlage::new(F::Waermepumpe, dec!(3)); 2];
-/// assert_eq!(mindestleistung_ems(&two_small, &cfg), Some(dec!(4.2)));
+/// assert_eq!(mindestleistung_ems(&two_small, &cfg).unwrap().watts(), Some(4_200));
 ///
 /// assert_eq!(mindestleistung_ems(&[], &cfg), None);
 /// ```
 #[must_use]
-pub fn mindestleistung_ems(anlagen: &[Anlage], config: &Para14aConfig) -> Option<Decimal> {
+pub fn mindestleistung_ems(anlagen: &[Anlage], config: &Para14aConfig) -> Option<Mindestleistung> {
     let steuve = steuerbare_verbrauchseinrichtungen(anlagen)?;
     let n = steuve.len();
     if n == 0 {
@@ -398,7 +461,9 @@ pub fn mindestleistung_ems(anlagen: &[Anlage], config: &Para14aConfig) -> Option
         // n == 1: the term is zero and the table has no entry for it.
         None => Decimal::ZERO,
     };
-    base.checked_add(rest)
+    Some(Mindestleistung {
+        kw: base.checked_add(rest)?,
+    })
 }
 
 // ── Ziff. 2.3 — netzwirksamer Leistungsbezug ─────────────────────────────────
@@ -506,6 +571,64 @@ pub fn netzwirksamer_leistungsbezug(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ems_kw(anlagen: &[Anlage], config: &Para14aConfig) -> Option<Decimal> {
+        mindestleistung_ems(anlagen, config).map(Mindestleistung::kw)
+    }
+
+    fn direkt_kw(steuve: &SteuVe, config: &Para14aConfig) -> Decimal {
+        mindestleistung_direktansteuerung(steuve, config).kw()
+    }
+
+    #[test]
+    fn the_floor_in_watts_is_never_below_the_floor_in_kilowatts() {
+        let wp =
+            |kw| steuerbare_verbrauchseinrichtungen(&[Anlage::new(F::Waermepumpe, kw)]).unwrap();
+        // 0,4 × 20,001 kW = 8 000,4 W: truncation would grant 0,4 W too little.
+        let floor = mindestleistung_direktansteuerung(&wp(dec!(20.001))[0], &CFG);
+        assert_eq!(floor.kw(), dec!(8.0004));
+        assert_eq!(floor.watts(), Some(8_001));
+        // Whole watts stay exact.
+        let flat = mindestleistung_direktansteuerung(&wp(dec!(6))[0], &CFG);
+        assert_eq!(flat.watts(), Some(4_200));
+        let scaled = mindestleistung_direktansteuerung(&wp(dec!(20))[0], &CFG);
+        assert_eq!(scaled.watts(), Some(8_000));
+        // A recommended factor with more places still rounds up.
+        let fine = CFG.skalierungsfaktor(dec!(0.4321)).unwrap();
+        let odd = mindestleistung_direktansteuerung(&wp(dec!(12.345))[0], &fine);
+        assert_eq!(odd.kw(), dec!(5.3342745));
+        assert_eq!(odd.watts(), Some(5_335));
+        // EMS: the ceiling of the Ziff. 4.5.2 figure.
+        let ems = mindestleistung_ems(
+            &[
+                Anlage::new(F::Waermepumpe, dec!(20.001)),
+                Anlage::new(F::Ladepunkt, dec!(11)),
+            ],
+            &CFG,
+        )
+        .unwrap();
+        assert_eq!(ems.kw(), dec!(11.3604));
+        assert_eq!(ems.watts(), Some(11_361));
+    }
+
+    #[test]
+    fn a_floor_beyond_the_watt_range_is_none_not_saturated() {
+        let huge = steuerbare_verbrauchseinrichtungen(&[Anlage::new(F::Waermepumpe, Decimal::MAX)])
+            .unwrap();
+        assert_eq!(
+            mindestleistung_direktansteuerung(&huge[0], &CFG).watts(),
+            None
+        );
+        let big = steuerbare_verbrauchseinrichtungen(&[Anlage::new(
+            F::Waermepumpe,
+            dec!(50_000_000_000_000_000),
+        )])
+        .unwrap();
+        assert_eq!(
+            mindestleistung_direktansteuerung(&big[0], &CFG).watts(),
+            None
+        );
+    }
     use SteuVeFallgruppe as F;
     use rust_decimal::dec;
 
@@ -523,8 +646,8 @@ mod tests {
         let s = steuve(&anlagen);
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].netzanschlussleistung_kw(), dec!(15));
-        assert_eq!(mindestleistung_ems(&anlagen, &CFG), Some(dec!(6.0)));
-        assert_ne!(mindestleistung_ems(&anlagen, &CFG), Some(dec!(10.50)));
+        assert_eq!(ems_kw(&anlagen, &CFG), Some(dec!(6.0)));
+        assert_ne!(ems_kw(&anlagen, &CFG), Some(dec!(10.50)));
     }
 
     /// Two 3 kW heat pumps: neither alone is a steuVE, together they are one
@@ -535,8 +658,8 @@ mod tests {
         let s = steuve(&anlagen);
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].netzanschlussleistung_kw(), dec!(6));
-        assert_eq!(mindestleistung_ems(&anlagen, &CFG), Some(dec!(4.2)));
-        assert_eq!(mindestleistung_direktansteuerung(&s[0], &CFG), dec!(4.2));
+        assert_eq!(ems_kw(&anlagen, &CFG), Some(dec!(4.2)));
+        assert_eq!(direkt_kw(&s[0], &CFG), dec!(4.2));
     }
 
     /// Grouping is per Fallgruppe and only for b and c; a Ladepunkt or a
@@ -552,7 +675,7 @@ mod tests {
         ]);
         assert!(s.is_empty(), "no group and no single device exceeds 4,2 kW");
         assert_eq!(
-            mindestleistung_ems(&[Anlage::new(F::Ladepunkt, dec!(4.2))], &CFG),
+            ems_kw(&[Anlage::new(F::Ladepunkt, dec!(4.2))], &CFG),
             None,
             "\"mehr als 4,2 kW\" is strict"
         );
@@ -582,14 +705,14 @@ mod tests {
     fn only_heat_pumps_and_cooling_scale_above_eleven_kilowatts() {
         for gruppe in [F::Ladepunkt, F::Stromspeicher] {
             let s = steuve(&[Anlage::new(gruppe, dec!(50))]);
-            assert_eq!(mindestleistung_direktansteuerung(&s[0], &CFG), dec!(4.2));
+            assert_eq!(direkt_kw(&s[0], &CFG), dec!(4.2));
         }
         for gruppe in [F::Waermepumpe, F::Raumkuehlung] {
             let s = steuve(&[Anlage::new(gruppe, dec!(50))]);
-            assert_eq!(mindestleistung_direktansteuerung(&s[0], &CFG), dec!(20.0));
+            assert_eq!(direkt_kw(&s[0], &CFG), dec!(20.0));
             // Exactly 11 kW is not "über 11 kW".
             let at = steuve(&[Anlage::new(gruppe, dec!(11))]);
-            assert_eq!(mindestleistung_direktansteuerung(&at[0], &CFG), dec!(4.2));
+            assert_eq!(direkt_kw(&at[0], &CFG), dec!(4.2));
         }
     }
 
@@ -603,11 +726,7 @@ mod tests {
             (12, dec!(4.2) + dec!(11) * dec!(0.45) * dec!(4.2)),
         ] {
             let anlagen = vec![Anlage::new(F::Ladepunkt, dec!(11)); n];
-            assert_eq!(
-                mindestleistung_ems(&anlagen, &CFG),
-                Some(expected),
-                "n = {n}"
-            );
+            assert_eq!(ems_kw(&anlagen, &CFG), Some(expected), "n = {n}");
         }
     }
 
@@ -622,7 +741,7 @@ mod tests {
         ];
         // max(8, 6) + 2 × 0,75 × 4,2.
         let expected = dec!(8.0) + dec!(2) * dec!(0.75) * dec!(4.2);
-        assert_eq!(mindestleistung_ems(&anlagen, &CFG), Some(expected));
+        assert_eq!(ems_kw(&anlagen, &CFG), Some(expected));
     }
 
     /// A small heat pump beside a large one is part of the same group.
@@ -632,7 +751,7 @@ mod tests {
             Anlage::new(F::Waermepumpe, dec!(20)),
             Anlage::new(F::Waermepumpe, dec!(5)),
         ];
-        assert_eq!(mindestleistung_ems(&anlagen, &CFG), Some(dec!(10.0)));
+        assert_eq!(ems_kw(&anlagen, &CFG), Some(dec!(10.0)));
     }
 
     #[test]
@@ -659,7 +778,7 @@ mod tests {
     fn the_presumptions_can_be_replaced_within_bounds() {
         let half = CFG.skalierungsfaktor(dec!(0.5)).unwrap();
         let s = steuve(&[Anlage::new(F::Waermepumpe, dec!(20))]);
-        assert_eq!(mindestleistung_direktansteuerung(&s[0], &half), dec!(10.0));
+        assert_eq!(direkt_kw(&s[0], &half), dec!(10.0));
         assert!(CFG.skalierungsfaktor(dec!(0)).is_none());
         assert!(CFG.skalierungsfaktor(dec!(1.1)).is_none());
         assert!(CFG.gleichzeitigkeitsfaktoren([dec!(0.5); 8]).is_some());
@@ -723,7 +842,7 @@ mod tests {
             Anlage::new(F::Ladepunkt, dec!(11)),
             Anlage::new(F::Waermepumpe, dec!(20)),
         ];
-        let floor = mindestleistung_ems(&anlagen, &CFG).unwrap();
+        let floor = ems_kw(&anlagen, &CFG).unwrap();
         // Max(0,4×20; 0) = 8, plus (2−1) × 0,80 × 4,2 = 3,36.
         assert_eq!(floor, dec!(11.360));
         let drawn = netzwirksamer_leistungsbezug(

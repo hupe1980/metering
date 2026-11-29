@@ -21,8 +21,8 @@
 //! the same quarter-hours; otherwise the first instant at which they part is
 //! reported.
 
+use jiff::Timestamp;
 use rust_decimal::Decimal;
-use time::OffsetDateTime;
 
 use crate::series::Series;
 use crate::series::interval::QualityFlag;
@@ -50,7 +50,7 @@ pub enum EegError {
         /// The series that parts from the first.
         series: &'static str,
         /// The first instant at which the grids differ.
-        at: OffsetDateTime,
+        at: Timestamp,
     },
     /// A value is [`Faulty`](QualityFlag::Faulty) or
     /// [`Unknown`](QualityFlag::Unknown) and may not enter a quantity.
@@ -59,7 +59,7 @@ pub enum EegError {
         /// The series.
         series: &'static str,
         /// The interval start.
-        at: OffsetDateTime,
+        at: Timestamp,
     },
     /// A value is negative; inputs are single-direction registers, never net.
     #[error("series {series} holds a negative value at {at}")]
@@ -67,7 +67,7 @@ pub enum EegError {
         /// The series.
         series: &'static str,
         /// The interval start.
-        at: OffsetDateTime,
+        at: Timestamp,
     },
     /// The inputs hold no interval.
     #[error("no interval to evaluate")]
@@ -76,7 +76,7 @@ pub enum EegError {
     #[error("the interval starting {at} lies outside the evaluated period")]
     OutsidePeriod {
         /// The first offending interval start.
-        at: OffsetDateTime,
+        at: Timestamp,
     },
     /// A weight or capacity that divides is zero or negative.
     #[error("{formula} divides by a zero or negative {what}")]
@@ -90,7 +90,7 @@ pub enum EegError {
     #[error("{at} is not the start of a quarter-hour")]
     NotQuarterHour {
         /// The instant.
-        at: OffsetDateTime,
+        at: Timestamp,
     },
     /// A quarter-hour the computation needs is missing from a series.
     #[error("series {series} has no value for the quarter-hour starting {at}")]
@@ -98,7 +98,7 @@ pub enum EegError {
         /// The series.
         series: &'static str,
         /// The quarter-hour start.
-        at: OffsetDateTime,
+        at: Timestamp,
     },
     /// A date or instant lies outside the supported calendar years, or a
     /// date range is reversed or spans two years.
@@ -135,8 +135,8 @@ pub(crate) fn coincident(a: Decimal, b: Decimal) -> Decimal {
 /// One quarter-hour of several aligned series.
 #[derive(Debug, Clone)]
 pub(crate) struct Row {
-    pub(crate) from: OffsetDateTime,
-    pub(crate) to: OffsetDateTime,
+    pub(crate) from: Timestamp,
+    pub(crate) to: Timestamp,
     pub(crate) values: Vec<Decimal>,
     pub(crate) quality: QualityFlag,
 }
@@ -244,18 +244,22 @@ pub(crate) fn mul(a: Decimal, b: Decimal) -> Result<Decimal, EegError> {
 mod tests {
     use super::*;
     use crate::series::interval::MeterInterval;
+    use crate::test_support::ts;
     use crate::time::calendar::DayBoundary;
+    use jiff::SignedDuration;
     use rust_decimal::dec;
-    use time::Duration;
-    use time::macros::datetime;
 
     fn qh(values: &[(i64, Decimal)]) -> Series {
-        let t = datetime!(2026-06-01 0:00 UTC);
+        let t = ts("2026-06-01T00:00Z");
         let ivs = values
             .iter()
             .map(|&(i, v)| {
-                MeterInterval::quarter_hour(t + Duration::minutes(15 * i), v, QualityFlag::Measured)
-                    .unwrap()
+                MeterInterval::quarter_hour(
+                    t + SignedDuration::from_mins(15 * i),
+                    v,
+                    QualityFlag::Measured,
+                )
+                .unwrap()
             })
             .collect();
         Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, ivs).unwrap()
@@ -269,7 +273,7 @@ mod tests {
             align(&[("a", &a), ("b", &b)]).unwrap_err(),
             EegError::Misaligned {
                 series: "b",
-                at: datetime!(2026-06-01 0:15 UTC)
+                at: ts("2026-06-01T00:15Z")
             }
         );
         let short = qh(&[(0, dec!(1))]);
@@ -293,7 +297,7 @@ mod tests {
 
     #[test]
     fn alignment_refuses_other_resolutions_and_faulty_values() {
-        let t = datetime!(2026-06-01 0:00 UTC);
+        let t = ts("2026-06-01T00:00Z");
         let hour = Series::new(
             Resolution::Hour,
             DayBoundary::Strom,

@@ -12,6 +12,7 @@
 //! quotient), and the zero-divisor row follows the AWH business rule: the
 //! quotient is 0, and the evaluation reports the interval.
 
+use jiff::{SignedDuration, Timestamp};
 use metering::allocation::formula::{
     Component, FactorKind, FlowDirection, Formula, FormulaError, LossFactor, MeloOperand, Operand,
     Operator, Sign, SplitFactor, Step, StepId,
@@ -19,10 +20,8 @@ use metering::allocation::formula::{
 use metering::{DayBoundary, Direction, MeloId, MeterInterval, QualityFlag, Resolution, Series};
 use rust_decimal::{Decimal, dec};
 use std::collections::BTreeMap;
-use time::macros::datetime;
-use time::{Duration, OffsetDateTime};
 
-const BASE: OffsetDateTime = datetime!(2026-06-01 10:00 UTC);
+const BASE: Timestamp = crate::support::JUNE_2026_10H;
 
 fn melo(n: u32) -> MeloId {
     format!("DE0001234567890000000000000{n:06}")
@@ -40,7 +39,7 @@ fn qh(values: &[Decimal]) -> Series {
         .enumerate()
         .map(|(i, v)| {
             MeterInterval::quarter_hour(
-                BASE + Duration::minutes(15 * i as i64),
+                BASE + SignedDuration::from_mins(15 * i as i64),
                 *v,
                 QualityFlag::Measured,
             )
@@ -426,7 +425,10 @@ fn b3_proportional_with_the_quotient_cut_and_the_zero_rule() {
     let out = m2.eval(|m, d| r.0.get(&(*m, d))).unwrap();
     assert_eq!(out.zero_divisors.len(), 1);
     assert_eq!(out.zero_divisors[0].step, id(2));
-    assert_eq!(out.zero_divisors[0].at, BASE + Duration::minutes(60));
+    assert_eq!(
+        out.zero_divisors[0].at,
+        BASE + SignedDuration::from_mins(60)
+    );
 }
 
 /// The balance invariant (B1, B2): `M1 + (V2 − M2) + (V3 − M3) = E1`.

@@ -6,6 +6,9 @@
 //! those are in `published_examples`. Each test pins one rule with values
 //! small enough to check by hand.
 
+use crate::support::ts;
+use jiff::civil::date;
+use jiff::{SignedDuration, Timestamp};
 use metering::billing::aggregation::{BillingPeriod, aggregate};
 use metering::billing::imbalance::ImbalanceSaldo;
 use metering::billing::zaehlzeit::{HT, NT, ST, Zaehlzeitdefinition};
@@ -13,7 +16,6 @@ use metering::gas::conversion::{GasConversionParams, gas_m3_to_kwh_hs};
 use metering::vee::classification::Messtyp;
 use metering::{DayBoundary, MeterInterval, QualityFlag, Resolution, Series};
 use rust_decimal::{Decimal, dec};
-use time::macros::{date, datetime};
 
 /// Aggregate `intervals` as one Strom series over the year they fall in.
 fn bill(intervals: &[MeterInterval]) -> BillingPeriod {
@@ -32,7 +34,7 @@ fn bill(intervals: &[MeterInterval]) -> BillingPeriod {
 
 /// Consecutive quarter-hours from `from`, one per value.
 fn quarter_hours(
-    from: time::OffsetDateTime,
+    from: Timestamp,
     values: &[Decimal],
     quality: &[QualityFlag],
 ) -> Vec<MeterInterval> {
@@ -41,8 +43,8 @@ fn quarter_hours(
         .zip(quality)
         .enumerate()
         .map(|(i, (v, q))| {
-            let at = from + time::Duration::minutes(15 * i as i64);
-            MeterInterval::new(at, at + time::Duration::minutes(15), *v, *q).unwrap()
+            let at = from + SignedDuration::from_mins(15 * i as i64);
+            MeterInterval::new(at, at + SignedDuration::from_mins(15), *v, *q).unwrap()
         })
         .collect()
 }
@@ -55,7 +57,7 @@ fn quarter_hours(
 fn the_spitzenleistung_is_the_highest_quarter_hour() {
     let m = QualityFlag::Measured;
     let intervals = quarter_hours(
-        datetime!(2026-07-01 10:00 UTC),
+        ts("2026-07-01T10:00Z"),
         &[dec!(2.5), dec!(5.0), dec!(1.25)],
         &[m, m, m],
     );
@@ -68,7 +70,7 @@ fn the_spitzenleistung_is_the_highest_quarter_hour() {
 /// Spitzenleistung.
 #[test]
 fn a_daily_value_has_no_spitzenleistung() {
-    let day = DayBoundary::Strom.day(date!(2026 - 07 - 01)).unwrap();
+    let day = DayBoundary::Strom.day(date(2026, 7, 1)).unwrap();
     let intervals = vec![
         MeterInterval::new(day.start(), day.end(), dec!(24.0), QualityFlag::Measured).unwrap(),
     ];
@@ -82,7 +84,7 @@ fn a_daily_value_has_no_spitzenleistung() {
 #[test]
 fn a_non_billable_value_enters_neither_total() {
     let intervals = quarter_hours(
-        datetime!(2026-07-01 10:00 UTC),
+        ts("2026-07-01T10:00Z"),
         &[dec!(5.0), dec!(100.0)],
         &[QualityFlag::Measured, QualityFlag::Unknown],
     );
@@ -96,11 +98,11 @@ fn a_non_billable_value_enters_neither_total() {
 /// complete coverage.
 #[test]
 fn a_rlm_month_aggregates_completely() {
-    let june = DayBoundary::Strom.month(2026, time::Month::June).unwrap();
+    let june = DayBoundary::Strom.month(2026, 6).unwrap();
     let intervals: Vec<MeterInterval> = (0..2880_i64)
         .map(|i| {
             MeterInterval::quarter_hour(
-                june.start() + time::Duration::minutes(i * 15),
+                june.start() + SignedDuration::from_mins(i * 15),
                 dec!(2.5),
                 QualityFlag::Measured,
             )
@@ -124,14 +126,14 @@ fn a_rlm_month_aggregates_completely() {
 #[test]
 fn a_gas_day_converts_and_aggregates_exactly() {
     let params = GasConversionParams::new(dec!(10.55), dec!(0.9764));
-    let base = datetime!(2026-06-01 0:00 UTC);
+    let base = ts("2026-06-01T00:00Z");
     let intervals: Vec<MeterInterval> = (0..24)
         .map(|i| {
             let kwh =
                 gas_m3_to_kwh_hs(dec!(10), params.hs_kwh_per_m3(), params.zustandszahl()).unwrap();
             MeterInterval::new(
-                base + time::Duration::hours(i),
-                base + time::Duration::hours(i + 1),
+                base + SignedDuration::from_hours(i),
+                base + SignedDuration::from_hours(i + 1),
                 kwh,
                 QualityFlag::Measured,
             )
@@ -150,8 +152,8 @@ fn a_gas_day_converts_and_aggregates_exactly() {
 #[test]
 fn demand_is_energy_over_the_interval() {
     let iv = MeterInterval::new(
-        datetime!(2026-01-01 0:00 UTC),
-        datetime!(2026-01-01 0:15 UTC),
+        ts("2026-01-01T00:00Z"),
+        ts("2026-01-01T00:15Z"),
         dec!(2.5),
         QualityFlag::Measured,
     )
@@ -163,7 +165,7 @@ fn demand_is_energy_over_the_interval() {
 /// zero.
 #[test]
 fn a_zero_duration_interval_is_refused() {
-    let ts = datetime!(2026-01-01 0:00 UTC);
+    let ts = ts("2026-01-01T00:00Z");
     assert!(MeterInterval::new(ts, ts, dec!(5.0), QualityFlag::Measured).is_err());
 }
 
@@ -231,13 +233,9 @@ fn a_balanced_period_has_no_imbalance() {
 #[test]
 fn ht_nt_splits_a_weekday() {
     let m = QualityFlag::Measured;
-    let mut intervals = quarter_hours(datetime!(2026-01-05 9:00 UTC), &[dec!(4.0)], &[m]);
-    intervals.extend(quarter_hours(
-        datetime!(2026-01-05 23:00 UTC),
-        &[dec!(1.0)],
-        &[m],
-    ));
-    let zzd = Zaehlzeitdefinition::ht_nt("NB-1", date!(2026 - 01 - 01), 6 * 60, 22 * 60).unwrap();
+    let mut intervals = quarter_hours(ts("2026-01-05T09:00Z"), &[dec!(4.0)], &[m]);
+    intervals.extend(quarter_hours(ts("2026-01-05T23:00Z"), &[dec!(1.0)], &[m]));
+    let zzd = Zaehlzeitdefinition::ht_nt("NB-1", date(2026, 1, 1), 6 * 60, 22 * 60).unwrap();
     let split = zzd.split_energy(&intervals).unwrap();
     assert_eq!(split.per_register[HT], dec!(4.0));
     assert_eq!(split.per_register[NT], dec!(1.0));
@@ -251,11 +249,11 @@ fn ht_nt_splits_a_weekday() {
 #[test]
 fn ht_nt_puts_the_weekend_in_nt() {
     let intervals = quarter_hours(
-        datetime!(2026-01-03 10:00 UTC),
+        ts("2026-01-03T10:00Z"),
         &[dec!(3.0)],
         &[QualityFlag::Measured],
     );
-    let zzd = Zaehlzeitdefinition::ht_nt("NB-1", date!(2026 - 01 - 01), 6 * 60, 22 * 60).unwrap();
+    let zzd = Zaehlzeitdefinition::ht_nt("NB-1", date(2026, 1, 1), 6 * 60, 22 * 60).unwrap();
     let split = zzd.split_energy(&intervals).unwrap();
     assert!(!split.per_register.contains_key(HT));
     assert_eq!(split.per_register[NT], dec!(3.0));
@@ -268,7 +266,7 @@ fn ht_nt_puts_the_weekend_in_nt() {
 fn modul_3_splits_a_day_into_three_registers() {
     let zzd = Zaehlzeitdefinition::modul_3(
         "NB-14A-3",
-        date!(2026 - 01 - 01),
+        date(2026, 1, 1),
         (17 * 60, 20 * 60),
         (22 * 60, 6 * 60),
         &metering::billing::zaehlzeit::Quarter::ALL,
@@ -276,10 +274,7 @@ fn modul_3_splits_a_day_into_three_registers() {
     .unwrap();
     assert_eq!(zzd.registers(), vec![HT, NT, ST]);
 
-    let start = DayBoundary::Strom
-        .day(date!(2026 - 01 - 05))
-        .unwrap()
-        .start();
+    let start = DayBoundary::Strom.day(date(2026, 1, 5)).unwrap().start();
     let intervals = quarter_hours(start, &[dec!(1); 96], &[QualityFlag::Measured; 96]);
 
     let split = zzd.split_energy(&intervals).unwrap();

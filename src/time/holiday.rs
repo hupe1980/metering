@@ -34,10 +34,10 @@
 //! ```rust
 //! use metering::time::holiday::{Bundesland, Holiday, SlpCalendar};
 //! use metering::slp::strom::SlpDayType;
-//! use time::macros::date;
+//! use jiff::civil::date;
 //!
 //! // Fronleichnam 2026 — a holiday in Bavaria, an ordinary Thursday in Berlin.
-//! let fronleichnam = date!(2026 - 06 - 04);
+//! let fronleichnam = date(2026, 6, 4);
 //! assert_eq!(Bundesland::By.holiday(fronleichnam), Some(Holiday::Fronleichnam));
 //! assert_eq!(Bundesland::Be.holiday(fronleichnam), None);
 //!
@@ -45,7 +45,8 @@
 //! assert_eq!(SlpCalendar::new(Bundesland::Be).day_type(fronleichnam), SlpDayType::Werktag);
 //! ```
 
-use time::{Date, Month, Weekday};
+use jiff::Span;
+use jiff::civil::{Date, Weekday};
 
 use crate::slp::strom::SlpDayType;
 
@@ -170,7 +171,7 @@ impl Bundesland {
 
     /// Every statutory holiday in this Land in `year`, in date order.
     #[must_use]
-    pub fn holidays_in_year(self, year: i32) -> Vec<(Date, Holiday)> {
+    pub fn holidays_in_year(self, year: i16) -> Vec<(Date, Holiday)> {
         let mut out: Vec<(Date, Holiday)> = Holiday::ALL
             .iter()
             .filter(|h| h.applies_in(self, year))
@@ -341,7 +342,7 @@ impl Holiday {
 
     /// The Länder this holiday is statutory in, in `year`.
     #[must_use]
-    pub fn laender(self, year: i32) -> Vec<Bundesland> {
+    pub fn laender(self, year: i16) -> Vec<Bundesland> {
         Bundesland::ALL
             .into_iter()
             .filter(|land| self.applies_in(*land, year))
@@ -350,7 +351,7 @@ impl Holiday {
 
     /// `true` when this holiday is statutory in every Bundesland in `year`.
     #[must_use]
-    pub fn is_nationwide(self, year: i32) -> bool {
+    pub fn is_nationwide(self, year: i16) -> bool {
         Bundesland::ALL
             .into_iter()
             .all(|land| self.applies_in(land, year))
@@ -359,7 +360,7 @@ impl Holiday {
     /// `true` when this holiday is statutory in `land` in `year` — by a
     /// standing rule valid that year, or by a one-off.
     #[must_use]
-    pub fn applies_in(self, land: Bundesland, year: i32) -> bool {
+    pub fn applies_in(self, land: Bundesland, year: i16) -> bool {
         RULES.iter().any(|r| {
             r.holiday == self
                 && r.laender.contains(&land)
@@ -376,39 +377,42 @@ impl Holiday {
     /// `None` for a one-off holiday in a year it was not declared, and when
     /// the date leaves [`Date`]'s range.
     #[must_use]
-    pub fn date_in(self, year: i32) -> Option<Date> {
-        let fixed = |m: Month, d: u8| Date::from_calendar_date(year, m, d).ok();
-        let one_off = |m: Month, d: u8| {
+    pub fn date_in(self, year: i16) -> Option<Date> {
+        let fixed = |m: i8, d: i8| Date::new(year, m, d).ok();
+        let one_off = |m: i8, d: i8| {
             ONE_OFFS
                 .iter()
                 .any(|o| o.holiday == self && o.year == year)
                 .then(|| fixed(m, d))
                 .flatten()
         };
-        let from_easter =
-            |offset: i64| easter_sunday(year)?.checked_add(time::Duration::days(offset));
+        let from_easter = |offset: i32| {
+            easter_sunday(year)?
+                .checked_add(Span::new().days(offset))
+                .ok()
+        };
         match self {
-            Self::Neujahr => fixed(Month::January, 1),
-            Self::HeiligeDreiKoenige => fixed(Month::January, 6),
-            Self::Frauentag => fixed(Month::March, 8),
+            Self::Neujahr => fixed(1, 1),
+            Self::HeiligeDreiKoenige => fixed(1, 6),
+            Self::Frauentag => fixed(3, 8),
             Self::Karfreitag => from_easter(-2),
             Self::Ostersonntag => easter_sunday(year),
             Self::Ostermontag => from_easter(1),
-            Self::TagDerArbeit => fixed(Month::May, 1),
-            Self::TagDerBefreiung => one_off(Month::May, 8),
-            Self::Volksaufstand => one_off(Month::June, 17),
+            Self::TagDerArbeit => fixed(5, 1),
+            Self::TagDerBefreiung => one_off(5, 8),
+            Self::Volksaufstand => one_off(6, 17),
             Self::ChristiHimmelfahrt => from_easter(39),
             Self::Pfingstsonntag => from_easter(49),
             Self::Pfingstmontag => from_easter(50),
             Self::Fronleichnam => from_easter(60),
-            Self::MariaeHimmelfahrt => fixed(Month::August, 15),
-            Self::Weltkindertag => fixed(Month::September, 20),
-            Self::TagDerDeutschenEinheit => fixed(Month::October, 3),
-            Self::Reformationstag => fixed(Month::October, 31),
-            Self::Allerheiligen => fixed(Month::November, 1),
+            Self::MariaeHimmelfahrt => fixed(8, 15),
+            Self::Weltkindertag => fixed(9, 20),
+            Self::TagDerDeutschenEinheit => fixed(10, 3),
+            Self::Reformationstag => fixed(10, 31),
+            Self::Allerheiligen => fixed(11, 1),
             Self::BussUndBettag => buss_und_bettag(year),
-            Self::ErsterWeihnachtstag => fixed(Month::December, 25),
-            Self::ZweiterWeihnachtstag => fixed(Month::December, 26),
+            Self::ErsterWeihnachtstag => fixed(12, 25),
+            Self::ZweiterWeihnachtstag => fixed(12, 26),
         }
     }
 
@@ -430,22 +434,22 @@ crate::ids::codes::string_codes! {
 struct Rule {
     holiday: Holiday,
     laender: &'static [Bundesland],
-    since: Option<i32>,
-    until: Option<i32>,
+    since: Option<i16>,
+    until: Option<i16>,
 }
 
 /// A holiday declared for one year only.
 struct OneOff {
     holiday: Holiday,
-    year: i32,
+    year: i16,
     laender: &'static [Bundesland],
 }
 
 const fn rule(
     holiday: Holiday,
     laender: &'static [Bundesland],
-    since: Option<i32>,
-    until: Option<i32>,
+    since: Option<i16>,
+    until: Option<i16>,
 ) -> Rule {
     Rule {
         holiday,
@@ -580,7 +584,7 @@ impl SlpCalendar {
     /// Sonn-/Feiertag even when it falls on a Saturday.
     #[must_use]
     pub fn day_type(&self, date: Date) -> SlpDayType {
-        let eve = date.month() == Month::December && matches!(date.day(), 24 | 31);
+        let eve = date.month() == 12 && matches!(date.day(), 24 | 31);
         if date.weekday() == Weekday::Sunday || self.land.is_holiday(date) {
             SlpDayType::SonnFeiertag
         } else if date.weekday() == Weekday::Saturday || (eve && self.eves_as_saturday) {
@@ -594,10 +598,11 @@ impl SlpCalendar {
 /// Easter Sunday in the Gregorian calendar — the Anonymous Gregorian algorithm
 /// (Meeus/Jones/Butcher). `None` only when the result leaves [`Date`]'s range.
 #[must_use]
-pub fn easter_sunday(year: i32) -> Option<Date> {
-    let a = year.rem_euclid(19);
-    let b = year.div_euclid(100);
-    let c = year.rem_euclid(100);
+pub fn easter_sunday(year: i16) -> Option<Date> {
+    let y = i32::from(year);
+    let a = y.rem_euclid(19);
+    let b = y.div_euclid(100);
+    let c = y.rem_euclid(100);
     let d = b.div_euclid(4);
     let e = b.rem_euclid(4);
     let f = (b + 8).div_euclid(25);
@@ -609,13 +614,12 @@ pub fn easter_sunday(year: i32) -> Option<Date> {
     let m = (a + 11 * h + 22 * l).div_euclid(451);
     let month = (h + l - 7 * m + 114).div_euclid(31); // 3 = March, 4 = April
     let day = (h + l - 7 * m + 114).rem_euclid(31) + 1;
-    let month = Month::try_from(u8::try_from(month).ok()?).ok()?;
-    Date::from_calendar_date(year, month, u8::try_from(day).ok()?).ok()
+    Date::new(year, i8::try_from(month).ok()?, i8::try_from(day).ok()?).ok()
 }
 
 /// Buß- und Bettag — the Wednesday **before** 23 November (16–22 November).
-fn buss_und_bettag(year: i32) -> Option<Date> {
-    let reference = Date::from_calendar_date(year, Month::November, 23).ok()?;
+fn buss_und_bettag(year: i16) -> Option<Date> {
+    let reference = Date::new(year, 11, 23).ok()?;
     // A Wednesday 23rd steps back a full week, not zero.
     let back = match reference.weekday() {
         Weekday::Wednesday => 7,
@@ -626,30 +630,30 @@ fn buss_und_bettag(year: i32) -> Option<Date> {
         Weekday::Monday => 5,
         Weekday::Tuesday => 6,
     };
-    reference.checked_sub(time::Duration::days(back))
+    reference.checked_sub(Span::new().days(back)).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use time::macros::date;
+    use jiff::civil::date;
 
     /// Pinned against published dates, including both extremes of the range.
     #[test]
     fn easter_matches_the_published_dates() {
         let cases = [
-            (2020, date!(2020 - 04 - 12)),
-            (2021, date!(2021 - 04 - 04)),
-            (2022, date!(2022 - 04 - 17)),
-            (2023, date!(2023 - 04 - 09)),
-            (2024, date!(2024 - 03 - 31)),
-            (2025, date!(2025 - 04 - 20)),
-            (2026, date!(2026 - 04 - 05)),
-            (2027, date!(2027 - 03 - 28)),
-            (2028, date!(2028 - 04 - 16)),
-            (2030, date!(2030 - 04 - 21)),
-            (2038, date!(2038 - 04 - 25)), // the latest date Easter can take
-            (2285, date!(2285 - 03 - 22)), // the earliest
+            (2020, date(2020, 4, 12)),
+            (2021, date(2021, 4, 4)),
+            (2022, date(2022, 4, 17)),
+            (2023, date(2023, 4, 9)),
+            (2024, date(2024, 3, 31)),
+            (2025, date(2025, 4, 20)),
+            (2026, date(2026, 4, 5)),
+            (2027, date(2027, 3, 28)),
+            (2028, date(2028, 4, 16)),
+            (2030, date(2030, 4, 21)),
+            (2038, date(2038, 4, 25)), // the latest date Easter can take
+            (2285, date(2285, 3, 22)), // the earliest
         ];
         for (year, expected) in cases {
             assert_eq!(easter_sunday(year), Some(expected), "Easter {year}");
@@ -662,8 +666,7 @@ mod tests {
             let e = easter_sunday(year).expect("in range");
             assert_eq!(e.weekday(), Weekday::Sunday, "{year}");
             assert!(
-                e >= Date::from_calendar_date(year, Month::March, 22).unwrap()
-                    && e <= Date::from_calendar_date(year, Month::April, 25).unwrap(),
+                e >= date(year, 3, 22) && e <= date(year, 4, 25),
                 "{year}: {e}"
             );
         }
@@ -671,38 +674,29 @@ mod tests {
 
     #[test]
     fn movable_feasts_2026() {
-        assert_eq!(
-            Holiday::Karfreitag.date_in(2026),
-            Some(date!(2026 - 04 - 03))
-        );
-        assert_eq!(
-            Holiday::Ostermontag.date_in(2026),
-            Some(date!(2026 - 04 - 06))
-        );
+        assert_eq!(Holiday::Karfreitag.date_in(2026), Some(date(2026, 4, 3)));
+        assert_eq!(Holiday::Ostermontag.date_in(2026), Some(date(2026, 4, 6)));
         assert_eq!(
             Holiday::ChristiHimmelfahrt.date_in(2026),
-            Some(date!(2026 - 05 - 14))
+            Some(date(2026, 5, 14))
         );
         assert_eq!(
             Holiday::Pfingstmontag.date_in(2026),
-            Some(date!(2026 - 05 - 25))
+            Some(date(2026, 5, 25))
         );
-        assert_eq!(
-            Holiday::Fronleichnam.date_in(2026),
-            Some(date!(2026 - 06 - 04))
-        );
+        assert_eq!(Holiday::Fronleichnam.date_in(2026), Some(date(2026, 6, 4)));
     }
 
     #[test]
     fn buss_und_bettag_is_the_wednesday_before_the_23rd() {
         let cases = [
-            (2022, date!(2022 - 11 - 16)), // 23 Nov 2022 was a Wednesday
-            (2023, date!(2023 - 11 - 22)),
-            (2024, date!(2024 - 11 - 20)),
-            (2025, date!(2025 - 11 - 19)),
-            (2026, date!(2026 - 11 - 18)),
-            (2027, date!(2027 - 11 - 17)),
-            (2028, date!(2028 - 11 - 22)),
+            (2022, date(2022, 11, 16)), // 23 Nov 2022 was a Wednesday
+            (2023, date(2023, 11, 22)),
+            (2024, date(2024, 11, 20)),
+            (2025, date(2025, 11, 19)),
+            (2026, date(2026, 11, 18)),
+            (2027, date(2027, 11, 17)),
+            (2028, date(2028, 11, 22)),
         ];
         for (year, expected) in cases {
             let d = Holiday::BussUndBettag.date_in(year).expect("in range");
@@ -714,7 +708,7 @@ mod tests {
 
     #[test]
     fn regional_holidays_are_regional() {
-        let fronleichnam = date!(2026 - 06 - 04);
+        let fronleichnam = date(2026, 6, 4);
         for land in [
             Bundesland::Bw,
             Bundesland::By,
@@ -732,7 +726,7 @@ mod tests {
             assert!(!land.is_holiday(fronleichnam), "{land} does not");
         }
 
-        let buss = date!(2026 - 11 - 18);
+        let buss = date(2026, 11, 18);
         assert!(Bundesland::Sn.is_holiday(buss));
         assert_eq!(
             Bundesland::ALL
@@ -742,7 +736,7 @@ mod tests {
             1
         );
 
-        let reformation = date!(2026 - 10 - 31);
+        let reformation = date(2026, 10, 31);
         assert_eq!(
             Bundesland::ALL
                 .iter()
@@ -782,7 +776,7 @@ mod tests {
     #[test]
     fn day_type_ins_follow_the_land_calendar() {
         let day_type_in = |d, land| SlpCalendar::new(land).day_type(d);
-        let fronleichnam = date!(2026 - 06 - 04); // Thursday
+        let fronleichnam = date(2026, 6, 4); // Thursday
         assert_eq!(
             day_type_in(fronleichnam, Bundesland::By),
             SlpDayType::SonnFeiertag
@@ -793,42 +787,42 @@ mod tests {
             "a Berlin Fronleichnam is an ordinary Thursday"
         );
         assert_eq!(
-            day_type_in(date!(2026 - 06 - 06), Bundesland::Be),
+            day_type_in(date(2026, 6, 6), Bundesland::Be),
             SlpDayType::Samstag
         );
         assert_eq!(
-            day_type_in(date!(2026 - 06 - 07), Bundesland::Be),
+            day_type_in(date(2026, 6, 7), Bundesland::Be),
             SlpDayType::SonnFeiertag
         );
         // Mariä Himmelfahrt on a Saturday.
-        assert_eq!(date!(2026 - 08 - 15).weekday(), Weekday::Saturday);
+        assert_eq!(date(2026, 8, 15).weekday(), Weekday::Saturday);
         assert_eq!(
-            day_type_in(date!(2026 - 08 - 15), Bundesland::Sl),
+            day_type_in(date(2026, 8, 15), Bundesland::Sl),
             SlpDayType::SonnFeiertag
         );
         assert_eq!(
-            day_type_in(date!(2026 - 08 - 15), Bundesland::Nw),
+            day_type_in(date(2026, 8, 15), Bundesland::Nw),
             SlpDayType::Samstag
         );
         assert_eq!(
-            day_type_in(date!(2026 - 12 - 24), Bundesland::Be),
+            day_type_in(date(2026, 12, 24), Bundesland::Be),
             SlpDayType::Samstag
         );
         assert_eq!(
-            day_type_in(date!(2023 - 12 - 31), Bundesland::Be),
+            day_type_in(date(2023, 12, 31), Bundesland::Be),
             SlpDayType::SonnFeiertag
         );
         assert_eq!(
             SlpCalendar::new(Bundesland::Be)
                 .eves_as_saturday(false)
-                .day_type(date!(2026 - 12 - 24)),
+                .day_type(date(2026, 12, 24)),
             SlpDayType::Werktag
         );
     }
 
     #[test]
     fn coinciding_holidays_are_both_reported() {
-        let both: Vec<_> = Holiday::on(date!(2008 - 05 - 01)).collect();
+        let both: Vec<_> = Holiday::on(date(2008, 5, 1)).collect();
         assert_eq!(
             both,
             vec![Holiday::TagDerArbeit, Holiday::ChristiHimmelfahrt]
@@ -877,35 +871,35 @@ mod tests {
             assert_eq!(land.is_holiday(d), expected, "{land} {d}");
         };
         // Tag der Deutschen Einheit since 1990.
-        check(B::Nw, date!(1989 - 10 - 03), false);
-        check(B::Nw, date!(1990 - 10 - 03), true);
+        check(B::Nw, date(1989, 10, 3), false);
+        check(B::Nw, date(1990, 10, 3), true);
         // Reformationstag: everywhere in 2017; the north since 2018.
         for land in B::ALL {
-            check(land, date!(2017 - 10 - 31), true);
+            check(land, date(2017, 10, 31), true);
         }
-        check(B::Nw, date!(2018 - 10 - 31), false);
-        check(B::Ni, date!(2016 - 10 - 31), false);
-        check(B::Ni, date!(2018 - 10 - 31), true);
-        check(B::Hb, date!(2018 - 10 - 31), true);
-        check(B::Sn, date!(2016 - 10 - 31), true);
+        check(B::Nw, date(2018, 10, 31), false);
+        check(B::Ni, date(2016, 10, 31), false);
+        check(B::Ni, date(2018, 10, 31), true);
+        check(B::Hb, date(2018, 10, 31), true);
+        check(B::Sn, date(2016, 10, 31), true);
         // Frauentag: BE since 2019, MV since 2023.
-        check(B::Be, date!(2018 - 03 - 08), false);
-        check(B::Be, date!(2019 - 03 - 08), true);
-        check(B::Mv, date!(2022 - 03 - 08), false);
-        check(B::Mv, date!(2023 - 03 - 08), true);
+        check(B::Be, date(2018, 3, 8), false);
+        check(B::Be, date(2019, 3, 8), true);
+        check(B::Mv, date(2022, 3, 8), false);
+        check(B::Mv, date(2023, 3, 8), true);
         // Weltkindertag TH since 2019.
-        check(B::Th, date!(2018 - 09 - 20), false);
-        check(B::Th, date!(2019 - 09 - 20), true);
+        check(B::Th, date(2018, 9, 20), false);
+        check(B::Th, date(2019, 9, 20), true);
         // Berlin one-offs.
-        check(B::Be, date!(2020 - 05 - 08), true);
-        check(B::Be, date!(2025 - 05 - 08), true);
-        check(B::Be, date!(2026 - 05 - 08), false);
-        check(B::Bb, date!(2025 - 05 - 08), false);
-        check(B::Be, date!(2028 - 06 - 17), true);
+        check(B::Be, date(2020, 5, 8), true);
+        check(B::Be, date(2025, 5, 8), true);
+        check(B::Be, date(2026, 5, 8), false);
+        check(B::Bb, date(2025, 5, 8), false);
+        check(B::Be, date(2028, 6, 17), true);
         // Buß- und Bettag nationwide until 1994; Saxony since.
-        check(B::Nw, date!(1994 - 11 - 16), true);
-        check(B::Nw, date!(1995 - 11 - 22), false);
-        check(B::Sn, date!(1995 - 11 - 22), true);
+        check(B::Nw, date(1994, 11, 16), true);
+        check(B::Nw, date(1995, 11, 22), false);
+        check(B::Sn, date(1995, 11, 22), true);
         assert_eq!(Holiday::TagDerBefreiung.date_in(2024), None);
     }
 }

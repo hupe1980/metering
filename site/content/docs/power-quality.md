@@ -25,17 +25,17 @@ are other values of the type. `assess_en50160` reports **per ISO week** (Monday
 
 ```rust
 use metering::grid::power_quality::{En50160Limits, En50160Verdict, PowerQualityInterval, assess_en50160};
+use jiff::{SignedDuration, Timestamp};
 use rust_decimal::dec;
-use time::{Duration, macros::datetime};
 
 // ISO week 23 of 2026: Monday 1 June 00:00 CEST is Sunday 22:00 UTC.
-let start = datetime!(2026-05-31 22:00 UTC);
+let start: Timestamp = "2026-05-31T22:00Z".parse()?;
 let mut week: Vec<PowerQualityInterval> = (0..1008)
     .map(|i| {
-        let from = start + Duration::minutes(i * 10);
+        let from = start + SignedDuration::from_mins(i * 10);
         PowerQualityInterval {
             voltage_l1_v: Some(dec!(231)),
-            ..PowerQualityInterval::empty(from, from + Duration::minutes(10))
+            ..PowerQualityInterval::empty(from, from + SignedDuration::from_mins(10))
         }
     })
     .collect();
@@ -46,6 +46,7 @@ let l1 = &report.weeks[0].phases[0];
 assert_eq!(l1.voltage_band.compliant(), Some(true)); // 1 in 1 008 is within 5 %
 assert_eq!(l1.voltage_absolute.compliant(), Some(false)); // +10 % admits none
 assert_eq!(report.verdict(), En50160Verdict::NonCompliant);
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 - `LimitOutcome::compliant()` is `None` for an unmeasured parameter; the

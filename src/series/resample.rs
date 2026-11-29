@@ -19,11 +19,11 @@
 //!
 //! ```rust
 //! use metering::prelude::*;
-//! use time::{Duration, macros::date};
 //!
-//! let day = DayBoundary::Strom.day(date!(2026 - 10 - 25)).unwrap();
-//! let slots = (0..100)
-//!     .map(|i| MeterInterval::quarter_hour(day.start() + Duration::minutes(15 * i), dec!(0.25), QualityFlag::Measured))
+//! let day = DayBoundary::Strom.day(date(2026, 10, 25)).unwrap();
+//! let slots = day
+//!     .intervals(Resolution::QUARTER_HOUR)
+//!     .map(|slot| MeterInterval::quarter_hour(slot.start(), dec!(0.25), QualityFlag::Measured))
 //!     .collect::<Result<Vec<_>, _>>()?;
 //! let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots)?;
 //! let daily = resample(&series, Resolution::Day)?;
@@ -128,16 +128,17 @@ pub fn resample(series: &Series, target: Resolution) -> Result<Series, ResampleE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::ts;
     use crate::time::calendar::DayBoundary;
+    use jiff::civil::date;
+    use jiff::{SignedDuration, Timestamp};
     use rust_decimal::dec;
-    use time::macros::{date, datetime};
-    use time::{Duration, Month, OffsetDateTime};
 
-    fn qh(start: OffsetDateTime, n: i64, v: Decimal) -> Series {
+    fn qh(start: Timestamp, n: i64, v: Decimal) -> Series {
         let ivs = (0..n)
             .map(|i| {
                 MeterInterval::quarter_hour(
-                    start + Duration::minutes(15 * i),
+                    start + SignedDuration::from_mins(15 * i),
                     v,
                     QualityFlag::Measured,
                 )
@@ -149,7 +150,7 @@ mod tests {
 
     #[test]
     fn four_quarters_make_an_hour() {
-        let s = qh(datetime!(2026-01-01 0:00 UTC), 8, dec!(2.5));
+        let s = qh(ts("2026-01-01T00:00Z"), 8, dec!(2.5));
         let h = resample(&s, Resolution::Hour).unwrap();
         assert_eq!(h.len(), 2);
         assert_eq!(h.as_slice()[0].value(), dec!(10));
@@ -158,7 +159,7 @@ mod tests {
 
     #[test]
     fn the_spring_day_is_92_quarter_hours_and_a_short_one_is_left_out() {
-        let day = DayBoundary::Strom.day(date!(2026 - 03 - 29)).unwrap();
+        let day = DayBoundary::Strom.day(date(2026, 3, 29)).unwrap();
         let full = qh(day.start(), 92, dec!(1));
         assert_eq!(
             resample(&full, Resolution::Day).unwrap().as_slice()[0].value(),
@@ -170,11 +171,11 @@ mod tests {
 
     #[test]
     fn a_gas_series_buckets_on_the_gastag() {
-        let gastag = DayBoundary::Gas.day(date!(2026 - 01 - 15)).unwrap();
+        let gastag = DayBoundary::Gas.day(date(2026, 1, 15)).unwrap();
         let ivs = (0..24)
             .map(|i| {
                 MeterInterval::hour(
-                    gastag.start() + Duration::hours(i),
+                    gastag.start() + SignedDuration::from_hours(i),
                     dec!(1),
                     QualityFlag::Measured,
                 )
@@ -189,12 +190,11 @@ mod tests {
 
     #[test]
     fn days_nest_into_months_and_the_worst_quality_wins() {
-        let march = DayBoundary::Strom.month(2026, Month::March).unwrap();
-        let ivs: Vec<_> = (0..31)
-            .map(|d| {
-                let p = DayBoundary::Strom
-                    .day(date!(2026 - 03 - 01) + Duration::days(d))
-                    .unwrap();
+        let march = DayBoundary::Strom.month(2026, 3).unwrap();
+        let ivs: Vec<_> = march
+            .intervals(Resolution::Day)
+            .enumerate()
+            .map(|(d, p)| {
                 let q = if d == 3 {
                     QualityFlag::Substituted
                 } else {
@@ -212,7 +212,7 @@ mod tests {
 
     #[test]
     fn a_finer_or_non_nesting_target_is_refused() {
-        let s = qh(datetime!(2026-01-01 0:00 UTC), 4, dec!(1));
+        let s = qh(ts("2026-01-01T00:00Z"), 4, dec!(1));
         assert!(matches!(
             resample(&s, Resolution::minutes(5).unwrap()),
             Err(ResampleError::NotCoarser { .. })

@@ -42,8 +42,8 @@
 //! assert!(q > dec!(90), "a 4 °C day draws well above the h = 1 level");
 //! ```
 
+use jiff::civil::{Date, Weekday};
 use rust_decimal::{Decimal, dec};
-use time::{Date, Weekday};
 
 use crate::precision::{KUNDENWERT_DP, KUNDENWERT_STRATEGY};
 
@@ -308,7 +308,7 @@ impl WeekdayFactors {
     /// The factor for a plain weekday, ignoring holidays.
     #[must_use]
     pub fn factor(&self, weekday: Weekday) -> Decimal {
-        self.factors[weekday.number_days_from_monday() as usize]
+        self.factors[usize::from(weekday.to_monday_zero_offset().unsigned_abs())]
     }
 
     /// The factor for a calendar date, with Feiertage taking the Sunday
@@ -376,8 +376,8 @@ pub fn gas_daily_quantity(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::civil::date;
     use rust_decimal::dec;
-    use time::macros::date;
 
     fn h(p: &SigLinDe, theta: f64) -> f64 {
         p.h_f64(theta).expect("inside the fitted range")
@@ -585,14 +585,14 @@ mod tests {
         .unwrap();
 
         // An ordinary Thursday.
-        assert_eq!(factors.for_date(date!(2026 - 06 - 11), None), dec!(1.0253));
+        assert_eq!(factors.for_date(date(2026, 6, 11), None), dec!(1.0253));
 
         // Christi Himmelfahrt 2026 is a Thursday and nationwide.
-        assert_eq!(factors.for_date(date!(2026 - 05 - 14), None), dec!(0.9235));
+        assert_eq!(factors.for_date(date(2026, 5, 14), None), dec!(0.9235));
 
         // Fronleichnam is *not* nationwide: the default calendar leaves it a
         // Thursday, the Bavarian calendar makes it a Sunday.
-        let fronleichnam = date!(2026 - 06 - 04);
+        let fronleichnam = date(2026, 6, 4);
         assert_eq!(factors.for_date(fronleichnam, None), dec!(1.0253));
         assert_eq!(
             factors.for_date(fronleichnam, Some(Bundesland::By)),

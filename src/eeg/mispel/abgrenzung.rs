@@ -16,8 +16,8 @@
 //!
 //! Every numbered intermediate is in the result as `fN` for formula (N).
 
+use jiff::Timestamp;
 use rust_decimal::{Decimal, dec};
-use time::OffsetDateTime;
 
 use super::{Abgrenzungsfall, Einspeisung, Gate};
 use crate::eeg::{EegError, Row, add, align, coincident, mul, share, sub, sum};
@@ -140,9 +140,9 @@ pub struct AnlageViertelstunde {
 #[non_exhaustive]
 pub struct Viertelstunde {
     /// Start (UTC).
-    pub from: OffsetDateTime,
+    pub from: Timestamp,
     /// End (UTC, exclusive).
-    pub to: OffsetDateTime,
+    pub to: Timestamp,
     /// Z1NB¼.
     pub z1nb: Decimal,
     /// Z1NE¼ (ZWNE¼ in A7).
@@ -193,9 +193,9 @@ pub struct Monat {
     /// The Formelsätze applied: the Basisfall, then A5/A6/A7 when present.
     pub faelle: Vec<Abgrenzungsfall>,
     /// First quarter-hour start (UTC).
-    pub from: OffsetDateTime,
+    pub from: Timestamp,
     /// End of the last quarter-hour (UTC, exclusive).
-    pub to: OffsetDateTime,
+    pub to: Timestamp,
     /// (3) = ∑M Z1NB¼ — Netzbezug.
     pub f3: Decimal,
     /// (4) = ∑M Z1NE¼ — Netzeinspeisung.
@@ -257,7 +257,7 @@ impl Monat {
 }
 
 /// The intervals of one quarter-hour series must lie in one calendar month.
-fn one_month(rows: &[Row]) -> Result<(OffsetDateTime, OffsetDateTime), EegError> {
+fn one_month(rows: &[Row]) -> Result<(Timestamp, Timestamp), EegError> {
     let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
         return Err(EegError::Empty);
     };
@@ -584,9 +584,9 @@ pub struct Einzelzaehler<'a> {
 #[non_exhaustive]
 pub struct EinzelViertelstunde {
     /// Start (UTC).
-    pub from: OffsetDateTime,
+    pub from: Timestamp,
     /// End (UTC, exclusive).
-    pub to: OffsetDateTime,
+    pub to: Timestamp,
     /// Z1NB¼.
     pub z1nb: Decimal,
     /// Z1NE¼.
@@ -604,9 +604,9 @@ pub struct EinzelMonat {
     /// A8, A10 or A11.
     pub fall: Abgrenzungsfall,
     /// First quarter-hour start (UTC).
-    pub from: OffsetDateTime,
+    pub from: Timestamp,
     /// End of the last quarter-hour (UTC, exclusive).
-    pub to: OffsetDateTime,
+    pub to: Timestamp,
     /// (3) = ∑M Z1NB¼.
     pub f3: Decimal,
     /// (4) = ∑M Z1NE¼.
@@ -708,7 +708,7 @@ pub struct Jahr {
 }
 
 /// Check that the months lie in one calendar year and do not overlap.
-fn one_year(mut spans: Vec<(OffsetDateTime, OffsetDateTime)>) -> Result<(), EegError> {
+fn one_year(mut spans: Vec<(Timestamp, Timestamp)>) -> Result<(), EegError> {
     spans.sort_unstable();
     let year = |t| DayBoundary::Strom.day_of(t).map(|d| d.year());
     let first = spans.first().ok_or(EegError::Empty)?;

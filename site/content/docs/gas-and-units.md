@@ -92,16 +92,17 @@ when a table is missing.
 ```rust
 use metering::slp::strom::{DynamicSlpProfile, Dynamization, LoadProfile, SlpDayType};
 use metering::time::holiday::{Bundesland, SlpCalendar};
+use jiff::Timestamp;
 use rust_decimal::dec;
-use time::macros::datetime;
 
 let mut h25 = DynamicSlpProfile::new(LoadProfile::H25).dynamization(Dynamization::BDEW);
 h25.insert(6, SlpDayType::SonnFeiertag, vec![dec!(100); 96]).unwrap();
 
 // Fronleichnam 2026 is a holiday in Bavaria, a Werktag in Berlin.
-let noon = datetime!(2026-06-04 10:00 UTC);
+let noon: Timestamp = "2026-06-04T10:00Z".parse()?;
 assert!(h25.value_at(noon, &SlpCalendar::new(Bundesland::By)).is_some());
 assert!(h25.value_at(noon, &SlpCalendar::new(Bundesland::Be)).is_none()); // Werktag table not loaded
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 ## SLP Gas — SigLinDe

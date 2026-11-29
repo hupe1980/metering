@@ -542,9 +542,8 @@ mod tests {
     use super::*;
     use crate::series::interval::{MeterInterval, QualityFlag};
     use crate::time::calendar::DayBoundary;
+    use jiff::civil::date;
     use rust_decimal::dec;
-    use time::Duration;
-    use time::macros::date;
 
     fn cap(
         zt: Option<Zaehlertyp>,
@@ -688,18 +687,13 @@ mod tests {
     }
 
     fn day_series(resolution: Resolution, present: usize) -> (Series, Period) {
-        let day = DayBoundary::Strom.day(date!(2026 - 06 - 01)).unwrap();
-        let step = resolution.fixed_seconds().map(i64::from).unwrap_or(900);
-        let ivs = (0..present)
-            .map(|i| {
-                let from = day.start() + Duration::seconds(step * i as i64);
-                MeterInterval::new(
-                    from,
-                    from + Duration::seconds(step),
-                    dec!(1),
-                    QualityFlag::Measured,
-                )
-                .unwrap()
+        let day = DayBoundary::Strom.day(date(2026, 6, 1)).unwrap();
+        let ivs = day
+            .intervals(resolution)
+            .take(present)
+            .map(|slot| {
+                MeterInterval::new(slot.start(), slot.end(), dec!(1), QualityFlag::Measured)
+                    .unwrap()
             })
             .collect();
         (
@@ -738,7 +732,7 @@ mod tests {
     #[test]
     fn readings_outside_the_window_do_not_count() {
         let (old, _) = day_series(Resolution::QUARTER_HOUR, 1);
-        let later = DayBoundary::Strom.day(date!(2026 - 07 - 01)).unwrap();
+        let later = DayBoundary::Strom.day(date(2026, 7, 1)).unwrap();
         assert_eq!(
             assess_delivery(&old, later, DEFAULT_COVERAGE_THRESHOLD_PCT),
             (Delivery::Absent, vec![Finding::NoReadings])

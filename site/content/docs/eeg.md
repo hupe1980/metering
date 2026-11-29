@@ -55,18 +55,18 @@ day:
 ```rust
 use metering::eeg::mispel::geltung::{geltung, Grund, Optionsart, Umstaende};
 use metering::eeg::mispel::pauschal::Zeitraum;
-use time::macros::date;
+use jiff::civil::date;
 
 let g = geltung(
     Optionsart::Pauschal,
-    Umstaende { einverstaendnis: true, genehmigung: Some(date!(2027 - 01 - 14)) },
+    Umstaende { einverstaendnis: true, genehmigung: Some(date(2027, 1, 14)) },
 )?;
-assert_eq!((g.ab, g.grund), (date!(2027 - 02 - 01), Grund::Genehmigung));
+assert_eq!((g.ab, g.grund), (date(2027, 2, 1), Grund::Genehmigung));
 
 // The first Pauschaloption year is a Rumpfjahr.
 assert_eq!(
     Zeitraum::ab(2027, g.ab),
-    Some(Zeitraum::Rumpfjahr { erster_tag: date!(2027 - 02 - 01), letzter_tag: date!(2027 - 12 - 31) }),
+    Some(Zeitraum::Rumpfjahr { erster_tag: date(2027, 2, 1), letzter_tag: date(2027, 12, 31) }),
 );
 # Ok::<(), metering::eeg::EegError>(())
 ```
@@ -90,15 +90,15 @@ Volllastviertelstunden, spent month by month against the statutory table.
 
 ```rust
 use metering::eeg::negative_prices::{extension_days, solar_extension, volllastviertelstunden};
-use time::macros::date;
+use jiff::civil::date;
 
 assert_eq!(extension_days(97), 2); // up, never to nearest
 assert_eq!(volllastviertelstunden(1001), 501);
 
 // 500 Volllastviertelstunden from an end on 15 April: the rest of April's
 // budget, then May's.
-let e = solar_extension(date!(2045 - 04 - 15), volllastviertelstunden(1000)).unwrap();
-assert_eq!(e.end, date!(2045 - 05 - 31));
+let e = solar_extension(date(2045, 4, 15), volllastviertelstunden(1000)).unwrap();
+assert_eq!(e.end, date(2045, 5, 31));
 ```
 
 `negative_span_energy` gives the § 51 Abs. 3 energy per uninterrupted span (the
@@ -113,14 +113,13 @@ jedes 15-Minuten-Intervall"* — the minimum per quarter-hour, summed after:
 ```rust
 use metering::eeg::zeitgleichheit::{worst_case_estimate, zeitgleichheit};
 use metering::prelude::*;
-use time::{Duration, macros::datetime};
 
-let t = datetime!(2026-06-01 0:00 UTC);
+let t: Timestamp = "2026-06-01T00:00Z".parse()?;
 let series = |values: [Decimal; 2]| {
     let slots = values
-        .iter()
-        .enumerate()
-        .map(|(i, v)| MeterInterval::quarter_hour(t + Duration::minutes(15 * i as i64), *v, QualityFlag::Measured))
+        .into_iter()
+        .zip(0..)
+        .map(|(v, i)| MeterInterval::quarter_hour(t + SignedDuration::from_mins(15 * i), v, QualityFlag::Measured))
         .collect::<Result<Vec<_>, _>>().unwrap();
     Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots).unwrap()
 };
@@ -130,4 +129,5 @@ assert_eq!(z.total, dec!(3)); // min(5, 2) + min(1, 4), not min(6, 6)
 // Abs. 3 Satz 4: maximum draw × the full hours of the Berlin calendar year.
 let e = worst_case_estimate(dec!(2.5), 2028).unwrap();
 assert_eq!(e.hours, 8_784);
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```

@@ -29,12 +29,12 @@ conversion and for Wasser.
 ```rust
 use metering::{MeterInterval, QualityFlag};
 use rust_decimal::dec;
-use time::macros::datetime;
 
-let iv = MeterInterval::new(datetime!(2026-06-01 12:00 UTC), datetime!(2026-06-01 12:15 UTC), dec!(2.5), QualityFlag::Measured)
+let iv = MeterInterval::new("2026-06-01T12:00Z".parse()?, "2026-06-01T12:15Z".parse()?, dec!(2.5), QualityFlag::Measured)
     .unwrap();
 assert_eq!(iv.demand_kw(), Some(dec!(10))); // kWh × 3600 ÷ s
 assert!(MeterInterval::new(iv.to(), iv.from(), dec!(1), QualityFlag::Measured).is_err());
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 ## `Series`: validated once
@@ -51,13 +51,13 @@ the instant: `SeriesError::Duplicate`, `Overlap`, `Misaligned`,
 use metering::series::SeriesError;
 use metering::{DayBoundary, MeterInterval, QualityFlag, Resolution, Series};
 use rust_decimal::dec;
-use time::macros::datetime;
 
 // 12:07 is not on the quarter-hour grid.
-let off = MeterInterval::new(datetime!(2026-06-01 12:07 UTC), datetime!(2026-06-01 12:22 UTC), dec!(1), QualityFlag::Measured)
+let off = MeterInterval::new("2026-06-01T12:07Z".parse()?, "2026-06-01T12:22Z".parse()?, dec!(1), QualityFlag::Measured)
     .unwrap();
 let err = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, vec![off]).unwrap_err();
 assert!(matches!(err, SeriesError::Misaligned { .. }));
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 ## Resampling sums, and never invents
@@ -69,11 +69,11 @@ quality is the worst of its slots.
 
 ```rust
 use metering::prelude::*;
-use time::{Duration, macros::date};
 
-let day = DayBoundary::Strom.day(date!(2026 - 10 - 25)).unwrap();
-let slots = (0..100)
-    .map(|i| MeterInterval::quarter_hour(day.start() + Duration::minutes(15 * i), dec!(0.25), QualityFlag::Measured))
+let day = DayBoundary::Strom.day(date(2026, 10, 25)).unwrap();
+let slots = day
+    .intervals(Resolution::QUARTER_HOUR) // 100 slots
+    .map(|slot| MeterInterval::quarter_hour(slot.start(), dec!(0.25), QualityFlag::Measured))
     .collect::<Result<Vec<_>, _>>().unwrap();
 let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots).unwrap();
 
@@ -97,13 +97,12 @@ register width and a plausibility cap:
 
 ```rust
 use metering::prelude::*;
-use time::{Duration, macros::datetime};
 
-let t = datetime!(2026-06-01 0:00 UTC);
+let t: Timestamp = "2026-06-01T00:00Z".parse()?;
 let readings: Vec<MeterReading> = [dec!(999998), dec!(1), dec!(4)]
     .into_iter()
-    .enumerate()
-    .map(|(i, v)| MeterReading::measured(t + Duration::minutes(15 * i as i64), v))
+    .zip(0..)
+    .map(|(v, i)| MeterReading::measured(t + SignedDuration::from_mins(15 * i), v))
     .collect();
 
 // No width configured: the backwards step is refused, not guessed.
@@ -120,6 +119,7 @@ let lastgang = &to_lastgang(&readings, &config)[0];
 assert_eq!(lastgang.rollovers.len(), 1);
 assert_eq!(lastgang.intervals[0].value(), dec!(3));
 assert_eq!(lastgang.total(), Some(dec!(6)));
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 A difference that cannot be taken emits **no interval** and an `Anomaly`; the

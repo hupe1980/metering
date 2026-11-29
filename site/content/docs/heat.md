@@ -31,19 +31,16 @@ undefined by the Verordnung; supply that figure yourself.
 ```rust
 use metering::heat::heizkosten::{Erfassung, verbrauchsinformation};
 use metering::prelude::*;
-use time::Month;
-use time::macros::date;
 
 // Daily heat-meter values, 10 kWh a day, through February and March 2026.
-let days = (0..59)
-    .map(|i| {
-        let d = DayBoundary::Strom.day(date!(2026 - 02 - 01) + time::Duration::days(i)).unwrap();
-        MeterInterval::new(d.start(), d.end(), dec!(10), QualityFlag::Measured)
-    })
+let days = [2, 3]
+    .into_iter()
+    .flat_map(|month| DayBoundary::Strom.month(2026, month).unwrap().intervals(Resolution::Day))
+    .map(|d| MeterInterval::new(d.start(), d.end(), dec!(10), QualityFlag::Measured))
     .collect::<Result<Vec<_>, _>>().unwrap();
 let series = Series::new(Resolution::Day, DayBoundary::Strom, days).unwrap();
 
-let info = verbrauchsinformation(&series, Erfassung::Waermemenge, 2026, Month::March).unwrap();
+let info = verbrauchsinformation(&series, Erfassung::Waermemenge, 2026, 3).unwrap();
 let march = info.monat.unwrap();
 assert_eq!(march.kwh, dec!(310));
 assert!(march.vollstaendig);

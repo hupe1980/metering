@@ -15,18 +15,18 @@
 //! ```rust
 //! use metering::eeg::mispel::geltung::{geltung, Grund, Optionsart, Umstaende};
 //! use metering::eeg::mispel::pauschal::Zeitraum;
-//! use time::macros::date;
+//! use jiff::civil::date;
 //!
 //! let g = geltung(
 //!     Optionsart::Pauschal,
-//!     Umstaende { einverstaendnis: true, genehmigung: Some(date!(2027 - 01 - 14)) },
+//!     Umstaende { einverstaendnis: true, genehmigung: Some(date(2027, 1, 14)) },
 //! )?;
-//! assert_eq!((g.ab, g.grund), (date!(2027 - 02 - 01), Grund::Genehmigung));
+//! assert_eq!((g.ab, g.grund), (date(2027, 2, 1), Grund::Genehmigung));
 //!
 //! // The first Pauschaloption year is a Rumpfjahr, the next one whole.
 //! assert_eq!(
 //!     Zeitraum::ab(2027, g.ab),
-//!     Some(Zeitraum::Rumpfjahr { erster_tag: date!(2027 - 02 - 01), letzter_tag: date!(2027 - 12 - 31) }),
+//!     Some(Zeitraum::Rumpfjahr { erster_tag: date(2027, 2, 1), letzter_tag: date(2027, 12, 31) }),
 //! );
 //! assert_eq!(Zeitraum::ab(2028, g.ab), Some(Zeitraum::Kalenderjahr(2028)));
 //! # Ok::<(), metering::eeg::EegError>(())
@@ -34,8 +34,7 @@
 
 use std::fmt;
 
-use time::macros::date;
-use time::{Date, Month};
+use jiff::civil::{Date, date};
 
 use crate::eeg::EegError;
 
@@ -47,7 +46,7 @@ use crate::eeg::EegError;
 /// und § 62 Abs. 3 EnFG mit dem Tag als zugestellt, an dem seit dem Tag der
 /// Bekanntmachung im vorliegenden Amtsblatt zwei Wochen verstrichen sind."* The
 /// adoption date, 01.10.2026, is not the effect date.
-pub const WIRKSAM_AB: Date = date!(2026 - 10 - 21);
+pub const WIRKSAM_AB: Date = date(2026, 10, 21);
 
 /// The last day the Festlegung needs the operators' consent: **30.09.2027**.
 ///
@@ -55,13 +54,12 @@ pub const WIRKSAM_AB: Date = date!(2026 - 10 - 21);
 /// anwendbar, wenn die Geltendmachung der Ansprüche nach den Tenorziffern 1 bis
 /// 4 und die Zuordnung nach Tenorziffer 5 im Einverständnis mit dem jeweiligen
 /// Netzbetreiber und Messstellenbetreiber erfolgen."* It binds both options.
-pub const EINVERSTAENDNIS_BIS: Date = date!(2027 - 09 - 30);
+pub const EINVERSTAENDNIS_BIS: Date = date(2027, 9, 30);
 
-/// The first day without the consent condition.
-const OHNE_EINVERSTAENDNIS_AB: Date = match EINVERSTAENDNIS_BIS.next_day() {
-    Some(d) => d,
-    None => unreachable!(),
-};
+/// The first day without the consent condition: the day after
+/// [`EINVERSTAENDNIS_BIS`] (`Date::tomorrow` is not `const`; a test ties the
+/// two).
+const OHNE_EINVERSTAENDNIS_AB: Date = date(2027, 10, 1);
 
 /// Which of the two options the site is settled under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -152,8 +150,21 @@ pub fn geltung(option: Optionsart, umstaende: Umstaende) -> Result<Geltung, EegE
 /// The first day of the month after `tag`'s month.
 fn erster_des_folgemonats(tag: Date) -> Result<Date, EegError> {
     let (year, month) = match tag.month() {
-        Month::December => (tag.year() + 1, Month::January),
-        m => (tag.year(), m.next()),
+        12 => (tag.year() + 1, 1),
+        m => (tag.year(), m + 1),
     };
-    Date::from_calendar_date(year, month, 1).map_err(|_| EegError::Calendar)
+    Date::new(year, month, 1).map_err(|_| EegError::Calendar)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consent_ends_the_day_after_its_last_day() {
+        assert_eq!(
+            EINVERSTAENDNIS_BIS.tomorrow().ok(),
+            Some(OHNE_EINVERSTAENDNIS_AB)
+        );
+    }
 }

@@ -38,8 +38,9 @@
 //! the caller's input; the Wind-Bin-Verfahren for Windenergieanlagen auf See is
 //! not covered. The Pauschal-Abrechnung ends with [`PAUSCHAL_BESTANDSSCHUTZ_ENDE`].
 
+use jiff::civil::{self, Date};
+use jiff::{SignedDuration, Timestamp};
 use rust_decimal::{Decimal, dec};
-use time::{Date, Month, OffsetDateTime, macros::offset};
 
 use crate::precision::{AUSFALLARBEIT_DP, AUSFALLARBEIT_STRATEGY};
 use crate::series::interval::{MeterInterval, QualityFlag};
@@ -156,11 +157,7 @@ crate::ids::codes::string_codes! {
 /// werden diese TR der vereinfachten Spitzabrechnung zugeordnet, wenn nicht der
 /// Anlagenbetreiber spätestens bis zum 30.11.2028 die Spitzabrechnung
 /// festlegt."*
-pub const PAUSCHAL_BESTANDSSCHUTZ_ENDE: Date =
-    match Date::from_calendar_date(2028, Month::December, 31) {
-        Ok(d) => d,
-        Err(_) => unreachable!(),
-    };
+pub const PAUSCHAL_BESTANDSSCHUTZ_ENDE: Date = civil::date(2028, 12, 31);
 
 // ── Kapitel 3.1 — der Wert der Leistungslimitierung ──────────────────────────
 
@@ -224,21 +221,22 @@ pub fn leistungslimitierung_kw(
 
 /// The start of a quarter-hour: UTC minute 0, 15, 30 or 45, no seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Viertelstunde(OffsetDateTime);
+pub struct Viertelstunde(Timestamp);
 
 impl Viertelstunde {
     /// The quarter-hour starting at `start`; `None` when `start` is not on a
     /// quarter-hour boundary.
     #[must_use]
-    pub fn new(start: OffsetDateTime) -> Option<Self> {
-        let utc = start.to_offset(offset!(UTC));
-        (utc.minute().is_multiple_of(15) && utc.second() == 0 && utc.nanosecond() == 0)
+    pub fn new(start: Timestamp) -> Option<Self> {
+        // The Unix epoch is on a UTC hour, so a UTC quarter-hour boundary is
+        // a whole multiple of 900 s since it.
+        (start.as_second().rem_euclid(900) == 0 && start.subsec_nanosecond() == 0)
             .then_some(Self(start))
     }
 
     /// The instant the quarter-hour starts.
     #[must_use]
-    pub const fn start(self) -> OffsetDateTime {
+    pub const fn start(self) -> Timestamp {
         self.0
     }
 }
@@ -267,22 +265,21 @@ impl Viertelstunde {
 /// ```rust
 /// use metering::grid::ausfallarbeit::{Viertelstunde, anlagenfaktor};
 /// use rust_decimal::dec;
-/// use time::macros::datetime;
 ///
-/// let q = |t| Viertelstunde::new(t).unwrap();
+/// let q = |t: &str| Viertelstunde::new(t.parse().unwrap()).unwrap();
 /// // 12:00 UTC+1 on a June day is the middle summer band.
-/// assert_eq!(anlagenfaktor(q(datetime!(2026-06-15 11:00 UTC))), dec!(0.6189));
+/// assert_eq!(anlagenfaktor(q("2026-06-15T11:00Z")), dec!(0.6189));
 /// // 19:30 UTC+1 is outside every summer band.
-/// assert_eq!(anlagenfaktor(q(datetime!(2026-06-15 18:30 UTC))), dec!(0.0000));
+/// assert_eq!(anlagenfaktor(q("2026-06-15T18:30Z")), dec!(0.0000));
 /// // Winter closes at 16:45 UTC+1, not on the hour.
-/// assert_eq!(anlagenfaktor(q(datetime!(2026-01-15 15:30 UTC))), dec!(0.2796));
-/// assert_eq!(anlagenfaktor(q(datetime!(2026-01-15 15:45 UTC))), dec!(0.0000));
+/// assert_eq!(anlagenfaktor(q("2026-01-15T15:30Z")), dec!(0.2796));
+/// assert_eq!(anlagenfaktor(q("2026-01-15T15:45Z")), dec!(0.0000));
 /// ```
 #[must_use]
 pub fn anlagenfaktor(viertelstunde: Viertelstunde) -> Decimal {
-    let mez = viertelstunde.start().to_offset(offset!(+1));
-    let minutes = u16::from(mez.hour()) * 60 + u16::from(mez.minute());
-    if (3..=10).contains(&u8::from(mez.month())) {
+    let mez = jiff::tz::offset(1).to_datetime(viertelstunde.start());
+    let minutes = i16::from(mez.hour()) * 60 + i16::from(mez.minute());
+    if (3..=10).contains(&mez.month()) {
         match minutes {
             m if (6 * 60..9 * 60).contains(&m) => dec!(0.2456),
             m if (9 * 60..15 * 60).contains(&m) => dec!(0.6189),
@@ -548,13 +545,13 @@ pub fn spitz_nicht_fluktuierend_kwh(
 /// the same symbol (Kap. 3.2.2.3's legend prints kWh, which would not make
 /// `[… − P_lim,i] × ¼h` a work).
 #[must_use]
-pub fn p0_kw(series: &[MeterInterval], massnahme_beginn: OffsetDateTime) -> Option<Decimal> {
+pub fn p0_kw(series: &[MeterInterval], massnahme_beginn: Timestamp) -> Option<Decimal> {
     series
         .iter()
         .filter(|iv| {
             iv.to() <= massnahme_beginn
                 && iv.quality() == QualityFlag::Measured
-                && iv.duration() == time::Duration::minutes(15)
+                && iv.duration() == SignedDuration::from_mins(15)
         })
         .max_by_key(|iv| iv.to())?
         .demand_kw()
@@ -563,7 +560,8 @@ pub fn p0_kw(series: &[MeterInterval], massnahme_beginn: OffsetDateTime) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
-    use time::macros::{date, datetime};
+    use crate::test_support::ts;
+    use jiff::civil::date;
 
     #[test]
     fn the_aufforderungsfall_takes_the_min_going_up_and_the_max_coming_down() {
@@ -779,27 +777,21 @@ mod tests {
         );
     }
 
-    fn q(t: OffsetDateTime) -> Viertelstunde {
+    fn q(t: Timestamp) -> Viertelstunde {
         Viertelstunde::new(t).unwrap()
     }
 
     #[test]
     fn the_anlagenfaktor_reproduces_the_published_table() {
-        let sommer = |m: i64| {
-            anlagenfaktor(q(
-                datetime!(2026-06-15 0:00 UTC) + time::Duration::minutes(m)
-            ))
-        };
+        let sommer =
+            |m: i64| anlagenfaktor(q(ts("2026-06-15T00:00Z") + SignedDuration::from_mins(m)));
         assert_eq!(sommer(5 * 60), dec!(0.2456)); //  6:00 MEZ
         assert_eq!(sommer(8 * 60), dec!(0.6189)); //  9:00 MEZ
         assert_eq!(sommer(14 * 60), dec!(0.2456)); // 15:00 MEZ
         assert_eq!(sommer(18 * 60), dec!(0.0000)); // 19:00 MEZ
         assert_eq!(sommer(4 * 60 + 45), dec!(0.0000)); //  5:45 MEZ
-        let winter = |m: i64| {
-            anlagenfaktor(q(
-                datetime!(2026-01-15 0:00 UTC) + time::Duration::minutes(m)
-            ))
-        };
+        let winter =
+            |m: i64| anlagenfaktor(q(ts("2026-01-15T00:00Z") + SignedDuration::from_mins(m)));
         assert_eq!(winter(8 * 60), dec!(0.2796)); //  9:00 MEZ
         assert_eq!(winter(9 * 60), dec!(0.5030)); // 10:00 MEZ
         assert_eq!(winter(13 * 60), dec!(0.2796)); // 14:00 MEZ
@@ -810,47 +802,29 @@ mod tests {
     /// UTC+1 all year: 10:30 CEST (08:30 UTC) is 09:30 MEZ, the middle band.
     #[test]
     fn the_table_is_mez_not_local_time() {
-        assert_eq!(
-            anlagenfaktor(q(datetime!(2026-06-15 6:30 UTC))),
-            dec!(0.2456)
-        );
-        assert_eq!(
-            anlagenfaktor(q(datetime!(2026-06-15 8:30 UTC))),
-            dec!(0.6189)
-        );
+        assert_eq!(anlagenfaktor(q(ts("2026-06-15T06:30Z"))), dec!(0.2456));
+        assert_eq!(anlagenfaktor(q(ts("2026-06-15T08:30Z"))), dec!(0.6189));
     }
 
     /// Summer is 01.03.–31.10., leap day included in winter.
     #[test]
     fn the_seasons_switch_on_the_first_of_march_and_november_in_mez() {
-        assert_eq!(
-            anlagenfaktor(q(datetime!(2026-02-28 9:00 UTC))),
-            dec!(0.5030)
-        );
-        assert_eq!(
-            anlagenfaktor(q(datetime!(2026-03-01 9:00 UTC))),
-            dec!(0.6189)
-        );
-        assert_eq!(
-            anlagenfaktor(q(datetime!(2026-11-01 9:00 UTC))),
-            dec!(0.5030)
-        );
-        assert_eq!(
-            anlagenfaktor(q(datetime!(2028-02-29 9:00 UTC))),
-            dec!(0.5030)
-        );
+        assert_eq!(anlagenfaktor(q(ts("2026-02-28T09:00Z"))), dec!(0.5030));
+        assert_eq!(anlagenfaktor(q(ts("2026-03-01T09:00Z"))), dec!(0.6189));
+        assert_eq!(anlagenfaktor(q(ts("2026-11-01T09:00Z"))), dec!(0.5030));
+        assert_eq!(anlagenfaktor(q(ts("2028-02-29T09:00Z"))), dec!(0.5030));
     }
 
     #[test]
     fn a_viertelstunde_starts_on_a_quarter_hour() {
-        assert!(Viertelstunde::new(datetime!(2026-06-15 8:45 UTC)).is_some());
-        assert!(Viertelstunde::new(datetime!(2026-06-15 8:50 UTC)).is_none());
-        assert!(Viertelstunde::new(datetime!(2026-06-15 8:45:01 UTC)).is_none());
+        assert!(Viertelstunde::new(ts("2026-06-15T08:45Z")).is_some());
+        assert!(Viertelstunde::new(ts("2026-06-15T08:50Z")).is_none());
+        assert!(Viertelstunde::new(ts("2026-06-15T08:45:01Z")).is_none());
         // A Berlin-offset instant on the quarter-hour is one too.
-        assert!(Viertelstunde::new(datetime!(2026-06-15 10:45 +2)).is_some());
+        assert!(Viertelstunde::new(ts("2026-06-15T10:45+02:00")).is_some());
     }
 
-    fn iv(from: OffsetDateTime, kwh: Decimal, quality: QualityFlag) -> MeterInterval {
+    fn iv(from: Timestamp, kwh: Decimal, quality: QualityFlag) -> MeterInterval {
         MeterInterval::quarter_hour(from, kwh, quality).unwrap()
     }
 
@@ -858,8 +832,8 @@ mod tests {
     /// a power: 120 kWh in a quarter-hour is 480 kW.
     #[test]
     fn p0_is_the_power_of_the_last_measured_quarter_hour_before_the_measure() {
-        let base = datetime!(2026-06-01 10:00 UTC);
-        let m = |n: i64| base + time::Duration::minutes(15 * n);
+        let base = ts("2026-06-01T10:00Z");
+        let m = |n: i64| base + SignedDuration::from_mins(15 * n);
         let series = vec![
             iv(m(0), dec!(100), QualityFlag::Measured),
             iv(m(1), dec!(120), QualityFlag::Measured),
@@ -871,8 +845,8 @@ mod tests {
 
     #[test]
     fn p0_refuses_what_is_not_a_measured_quarter_hour() {
-        let base = datetime!(2026-06-01 10:00 UTC);
-        let after = base + time::Duration::hours(1);
+        let base = ts("2026-06-01T10:00Z");
+        let after = base + SignedDuration::from_hours(1);
         assert_eq!(
             p0_kw(&[iv(base, dec!(100), QualityFlag::Faulty)], after),
             None
@@ -896,6 +870,6 @@ mod tests {
 
     #[test]
     fn the_pauschal_bestandsschutz_ends_with_2028() {
-        assert_eq!(PAUSCHAL_BESTANDSSCHUTZ_ENDE, date!(2028 - 12 - 31));
+        assert_eq!(PAUSCHAL_BESTANDSSCHUTZ_ENDE, date(2028, 12, 31));
     }
 }

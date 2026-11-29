@@ -25,8 +25,8 @@
 
 use std::collections::BTreeMap;
 
+use jiff::Timestamp;
 use rust_decimal::Decimal;
-use time::OffsetDateTime;
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -51,7 +51,7 @@ use crate::time::resolution::Resolution;
 pub struct MeterSample {
     /// When the register was read (UTC).
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))]
-    pub at: OffsetDateTime,
+    pub at: Timestamp,
     /// The cumulative register value at that instant.
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal"))]
     pub reading: Decimal,
@@ -60,7 +60,7 @@ pub struct MeterSample {
 impl MeterSample {
     /// A reading of `reading` at `at`.
     #[must_use]
-    pub const fn new(at: OffsetDateTime, reading: Decimal) -> Self {
+    pub const fn new(at: Timestamp, reading: Decimal) -> Self {
         Self { at, reading }
     }
 }
@@ -160,21 +160,21 @@ pub enum SessionError {
     #[error("register reading at {at} is below the previous one")]
     SamplesNotMonotonic {
         /// The instant at which the register decreased.
-        at: OffsetDateTime,
+        at: Timestamp,
     },
 
     /// Two different readings at one instant.
     #[error("two different readings at {at}")]
     ConflictingSamples {
         /// The instant.
-        at: OffsetDateTime,
+        at: Timestamp,
     },
 
     /// A slot lies outside the calendar's supported years.
     #[error("the slot at {at} lies outside the supported calendar years")]
     OutOfRange {
         /// The instant.
-        at: OffsetDateTime,
+        at: Timestamp,
     },
 
     /// [`merge_sessions`] was given a series on another grid or channel.
@@ -194,8 +194,8 @@ pub enum SessionError {
 
 /// The span between two adjacent readings: its energy is known exactly.
 struct Segment {
-    start: OffsetDateTime,
-    end: OffsetDateTime,
+    start: Timestamp,
+    end: Timestamp,
     energy: Decimal,
     /// Energy delivered *before* this segment began.
     cum_before: Decimal,
@@ -224,14 +224,13 @@ struct Segment {
 /// use metering::allocation::session::{MeterSample, SessionSplitConfig, split_session};
 /// use metering::QualityFlag;
 /// use rust_decimal::dec;
-/// use time::macros::datetime;
 ///
 /// // Meter start 12:07, clock-aligned values at 12:15 and 12:30, stop 12:37.
 /// let samples = [
-///     MeterSample::new(datetime!(2026-06-01 12:07 UTC), dec!(998)),
-///     MeterSample::new(datetime!(2026-06-01 12:15 UTC), dec!(1000)),
-///     MeterSample::new(datetime!(2026-06-01 12:30 UTC), dec!(1006)),
-///     MeterSample::new(datetime!(2026-06-01 12:37 UTC), dec!(1008)),
+///     MeterSample::new("2026-06-01T12:07Z".parse()?, dec!(998)),
+///     MeterSample::new("2026-06-01T12:15Z".parse()?, dec!(1000)),
+///     MeterSample::new("2026-06-01T12:30Z".parse()?, dec!(1006)),
+///     MeterSample::new("2026-06-01T12:37Z".parse()?, dec!(1008)),
 /// ];
 /// let series = split_session(&samples, &SessionSplitConfig::quarter_hourly())?;
 /// let slots = series.as_slice();
@@ -240,7 +239,7 @@ struct Segment {
 /// assert_eq!(slots[1].value(), dec!(6));
 /// assert!(slots.iter().all(|s| s.quality() == QualityFlag::Measured));
 /// assert_eq!(series.billable_total(), Some(dec!(10)));
-/// # Ok::<(), metering::allocation::session::SessionError>(())
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn split_session(
     samples: &[MeterSample],
@@ -354,10 +353,10 @@ fn cut(x: Decimal) -> Decimal {
 fn cumulative(
     segments: &[Segment],
     hint: usize,
-    from: OffsetDateTime,
-    to: OffsetDateTime,
+    from: Timestamp,
+    to: Timestamp,
     energy: Decimal,
-    t: OffsetDateTime,
+    t: Timestamp,
 ) -> Decimal {
     if t <= from {
         return Decimal::ZERO;
@@ -380,11 +379,11 @@ fn cumulative(
             .last()
             .map_or(Decimal::ZERO, |s| cut(s.cum_before + s.energy));
     };
-    let span = (seg.end - seg.start).whole_seconds();
+    let span = (seg.end - seg.start).as_secs();
     if span <= 0 {
         return cut(seg.cum_before + seg.energy);
     }
-    let elapsed = (t - seg.start).whole_seconds();
+    let elapsed = (t - seg.start).as_secs();
     cut(seg.cum_before + seg.energy * Decimal::from(elapsed) / Decimal::from(span))
 }
 
@@ -403,28 +402,26 @@ fn cumulative(
 /// ```rust
 /// use metering::allocation::session::{MeterSample, SessionSplitConfig, merge_sessions, split_session};
 /// use rust_decimal::dec;
-/// use time::macros::datetime;
 ///
 /// let cfg = SessionSplitConfig::quarter_hourly();
 /// let session = |from, to, kwh| {
 ///     split_session(&[MeterSample::new(from, dec!(0)), MeterSample::new(to, kwh)], &cfg)
 /// };
 /// // Two cars, overlapping in the 12:15 slot and nowhere else.
-/// let a = session(datetime!(2026-06-01 12:00 UTC), datetime!(2026-06-01 12:30 UTC), dec!(8))?;
-/// let b = session(datetime!(2026-06-01 12:15 UTC), datetime!(2026-06-01 12:45 UTC), dec!(4))?;
+/// let a = session("2026-06-01T12:00Z".parse()?, "2026-06-01T12:30Z".parse()?, dec!(8))?;
+/// let b = session("2026-06-01T12:15Z".parse()?, "2026-06-01T12:45Z".parse()?, dec!(4))?;
 ///
 /// let merged = merge_sessions(&cfg, &[a, b])?;
 /// assert_eq!(merged.len(), 3, "a union of the slots");
 /// assert_eq!(merged.as_slice()[1].value(), dec!(6), "both cars charging");
 /// assert_eq!(merged.billable_total(), Some(dec!(12)));
-/// # Ok::<(), metering::allocation::session::SessionError>(())
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn merge_sessions(
     config: &SessionSplitConfig,
     series: &[Series],
 ) -> Result<Series, SessionError> {
-    let mut slots: BTreeMap<OffsetDateTime, (OffsetDateTime, Decimal, QualityFlag)> =
-        BTreeMap::new();
+    let mut slots: BTreeMap<Timestamp, (Timestamp, Decimal, QualityFlag)> = BTreeMap::new();
     for (index, one) in series.iter().enumerate() {
         if one.resolution() != config.resolution
             || one.boundary() != config.day_boundary
@@ -459,15 +456,16 @@ pub fn merge_sessions(
 mod tests {
     use super::*;
     use crate::series::interval::Direction;
+    use crate::test_support::ts;
+    use jiff::SignedDuration;
+    use jiff::civil::date;
     use rust_decimal::dec;
-    use time::Duration;
-    use time::macros::{date, datetime};
 
     fn cfg() -> SessionSplitConfig {
         SessionSplitConfig::quarter_hourly()
     }
 
-    fn s(at: OffsetDateTime, reading: Decimal) -> MeterSample {
+    fn s(at: Timestamp, reading: Decimal) -> MeterSample {
         MeterSample::new(at, reading)
     }
 
@@ -479,14 +477,14 @@ mod tests {
     fn a_span_inside_one_slot_is_that_slot_and_measured() {
         let out = split_session(
             &[
-                s(datetime!(2026-06-01 12:02 UTC), dec!(10)),
-                s(datetime!(2026-06-01 12:09 UTC), dec!(13.75)),
+                s(ts("2026-06-01T12:02Z"), dec!(10)),
+                s(ts("2026-06-01T12:09Z"), dec!(13.75)),
             ],
             &cfg(),
         )
         .unwrap();
         assert_eq!(out.len(), 1);
-        assert_eq!(out.as_slice()[0].from(), datetime!(2026-06-01 12:00 UTC));
+        assert_eq!(out.as_slice()[0].from(), ts("2026-06-01T12:00Z"));
         assert_eq!(out.as_slice()[0].value(), dec!(3.75));
         assert_eq!(out.as_slice()[0].quality(), QualityFlag::Measured);
     }
@@ -495,8 +493,8 @@ mod tests {
     fn a_segment_crossing_a_boundary_is_estimated_on_both_sides() {
         let out = split_session(
             &[
-                s(datetime!(2026-06-01 12:10 UTC), dec!(0)),
-                s(datetime!(2026-06-01 12:20 UTC), dec!(2)),
+                s(ts("2026-06-01T12:10Z"), dec!(0)),
+                s(ts("2026-06-01T12:20Z"), dec!(2)),
             ],
             &cfg(),
         )
@@ -507,13 +505,13 @@ mod tests {
 
     #[test]
     fn a_still_register_gives_zeros_not_gaps() {
-        let t = datetime!(2026-06-01 12:00 UTC);
+        let t = ts("2026-06-01T12:00Z");
         let out = split_session(
             &[
                 s(t, dec!(0)),
-                s(t + Duration::minutes(15), dec!(4)),
-                s(t + Duration::minutes(45), dec!(4)),
-                s(t + Duration::minutes(60), dec!(6)),
+                s(t + SignedDuration::from_mins(15), dec!(4)),
+                s(t + SignedDuration::from_mins(45), dec!(4)),
+                s(t + SignedDuration::from_mins(60), dec!(6)),
             ],
             &cfg(),
         )
@@ -527,9 +525,9 @@ mod tests {
 
     #[test]
     fn a_repeating_quotient_still_conserves_the_total() {
-        let t = datetime!(2026-06-01 12:00 UTC);
+        let t = ts("2026-06-01T12:00Z");
         let out = split_session(
-            &[s(t, dec!(0)), s(t + Duration::minutes(45), dec!(1))],
+            &[s(t, dec!(0)), s(t + SignedDuration::from_mins(45), dec!(1))],
             &cfg(),
         )
         .unwrap();
@@ -539,7 +537,7 @@ mod tests {
 
     #[test]
     fn the_autumn_long_day_gets_a_hundred_slots() {
-        let day = DayBoundary::Strom.day(date!(2026 - 10 - 25)).unwrap();
+        let day = DayBoundary::Strom.day(date(2026, 10, 25)).unwrap();
         let out =
             split_session(&[s(day.start(), dec!(0)), s(day.end(), dec!(25))], &cfg()).unwrap();
         assert_eq!(out.len(), 100);
@@ -550,8 +548,8 @@ mod tests {
     fn a_gastag_grid_cuts_at_six() {
         let out = split_session(
             &[
-                s(datetime!(2026-01-05 11:00 UTC), dec!(0)),
-                s(datetime!(2026-01-06 11:00 UTC), dec!(24)),
+                s(ts("2026-01-05T11:00Z"), dec!(0)),
+                s(ts("2026-01-06T11:00Z"), dec!(24)),
             ],
             &cfg().at(Resolution::Day).on(DayBoundary::Gas),
         )
@@ -559,16 +557,16 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(
             out.as_slice()[1].from(),
-            DayBoundary::Gas.day(date!(2026 - 01 - 06)).unwrap().start()
+            DayBoundary::Gas.day(date(2026, 1, 6)).unwrap().start()
         );
         assert_eq!(out.billable_total(), Some(dec!(24)));
     }
 
     #[test]
     fn the_obis_channel_is_stamped_and_gives_the_direction() {
-        let t = datetime!(2026-06-01 12:00 UTC);
+        let t = ts("2026-06-01T12:00Z");
         let out = split_session(
-            &[s(t, dec!(0)), s(t + Duration::minutes(15), dec!(1))],
+            &[s(t, dec!(0)), s(t + SignedDuration::from_mins(15), dec!(1))],
             &cfg().with_obis(ObisCode::STROM_EINSPEISUNG_LASTGANG),
         )
         .unwrap();
@@ -579,7 +577,7 @@ mod tests {
     /// what is left to contradict is the readings themselves.
     #[test]
     fn contradictory_readings_are_refused() {
-        let t = datetime!(2026-06-01 12:00 UTC);
+        let t = ts("2026-06-01T12:00Z");
         assert_eq!(
             split_session(&[s(t, dec!(1))], &cfg()),
             Err(SessionError::TooFewSamples)
@@ -588,7 +586,7 @@ mod tests {
             split_session(&[s(t, dec!(1)), s(t, dec!(1))], &cfg()),
             Err(SessionError::TooFewSamples)
         );
-        let later = t + Duration::minutes(5);
+        let later = t + SignedDuration::from_mins(5);
         assert_eq!(
             split_session(&[s(t, dec!(5)), s(later, dec!(4))], &cfg()),
             Err(SessionError::SamplesNotMonotonic { at: later })
@@ -609,10 +607,10 @@ mod tests {
 
     #[test]
     fn merging_keeps_channels_apart_and_takes_the_worst_quality() {
-        let t = datetime!(2026-06-01 12:00 UTC);
+        let t = ts("2026-06-01T12:00Z");
         let one = |q| {
             split_session(
-                &[s(t, dec!(0)), s(t + Duration::minutes(15), dec!(2))],
+                &[s(t, dec!(0)), s(t + SignedDuration::from_mins(15), dec!(2))],
                 &cfg().metered_as(q),
             )
             .unwrap()
@@ -626,7 +624,7 @@ mod tests {
         assert_eq!(merged.as_slice()[0].quality(), QualityFlag::Estimated);
 
         let export = split_session(
-            &[s(t, dec!(0)), s(t + Duration::minutes(15), dec!(1))],
+            &[s(t, dec!(0)), s(t + SignedDuration::from_mins(15), dec!(1))],
             &cfg().with_obis(ObisCode::STROM_EINSPEISUNG_LASTGANG),
         )
         .unwrap();
@@ -639,9 +637,9 @@ mod tests {
 
     #[test]
     fn a_minute_log_is_measured_in_every_whole_slot() {
-        let day = DayBoundary::Strom.day(date!(2026 - 06 - 15)).unwrap();
+        let day = DayBoundary::Strom.day(date(2026, 6, 15)).unwrap();
         let samples: Vec<MeterSample> = (0..=1440)
-            .map(|m| s(day.start() + Duration::minutes(m), Decimal::from(m)))
+            .map(|m| s(day.start() + SignedDuration::from_mins(m), Decimal::from(m)))
             .collect();
         let out = split_session(&samples, &cfg()).unwrap();
         assert_eq!(out.len(), 96);

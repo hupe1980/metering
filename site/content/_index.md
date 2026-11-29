@@ -6,12 +6,12 @@ template = "index.html"
 
 ```rust
 use metering::prelude::*;
-use time::{Duration, macros::date};
 
 // This autumn Liefertag spans 100 quarters.
-let day = DayBoundary::Strom.day(date!(2026 - 10 - 25)).unwrap();
-let slots = (0..i64::from(day.count(Resolution::QUARTER_HOUR).unwrap()))
-    .map(|i| MeterInterval::quarter_hour(day.start() + Duration::minutes(15 * i), dec!(0.25), QualityFlag::Measured))
+let day = DayBoundary::Strom.day(date(2026, 10, 25)).unwrap();
+let slots = day
+    .intervals(Resolution::QUARTER_HOUR)
+    .map(|slot| MeterInterval::quarter_hour(slot.start(), dec!(0.25), QualityFlag::Measured))
     .collect::<Result<Vec<_>, _>>()
     .unwrap();
 let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots).unwrap();

@@ -23,9 +23,8 @@
 //! **Abs. 3** owes at least a moderne Messeinrichtung wherever Abs. 1 does not
 //! reach, by [`MME_DEADLINE`].
 
+use jiff::civil::{Date, date};
 use rust_decimal::Decimal;
-use time::Date;
-use time::macros::date;
 
 /// The consumption threshold of § 29 Abs. 1 Nr. 1 MsbG (kWh per year).
 pub const PFLICHT_CONSUMPTION_KWH_PER_YEAR: u32 = 6_000;
@@ -40,7 +39,7 @@ pub const PFLICHT_GENERATION_KW: u32 = 7;
 /// und Gebäuden, die einer größeren Renovierung […] unterzogen werden, bis zur
 /// Fertigstellung des Gebäudes zu erfolgen."* The building case has no fixed
 /// date.
-pub const MME_DEADLINE: Date = date!(2032 - 12 - 31);
+pub const MME_DEADLINE: Date = date(2032, 12, 31);
 
 // ── Classification ────────────────────────────────────────────────────────────
 
@@ -474,31 +473,31 @@ impl RolloutMilestone {
 pub const ROLLOUT_MILESTONES: [RolloutMilestone; 5] = [
     RolloutMilestone {
         window_from: None,
-        deadline: date!(2025 - 12 - 31),
+        deadline: date(2025, 12, 31),
         quota_pct: 20,
         scope: QuotaScope::TotalStock,
     },
     RolloutMilestone {
-        window_from: Some(date!(2025 - 02 - 25)),
-        deadline: date!(2026 - 12 - 31),
+        window_from: Some(date(2025, 2, 25)),
+        deadline: date(2026, 12, 31),
         quota_pct: 90,
         scope: QuotaScope::NewInWindow,
     },
     RolloutMilestone {
-        window_from: Some(date!(2027 - 01 - 01)),
-        deadline: date!(2028 - 12 - 31),
+        window_from: Some(date(2027, 1, 1)),
+        deadline: date(2028, 12, 31),
         quota_pct: 90,
         scope: QuotaScope::NewInWindow,
     },
     RolloutMilestone {
-        window_from: Some(date!(2029 - 01 - 01)),
-        deadline: date!(2030 - 12 - 31),
+        window_from: Some(date(2029, 1, 1)),
+        deadline: date(2030, 12, 31),
         quota_pct: 90,
         scope: QuotaScope::NewInWindow,
     },
     RolloutMilestone {
         window_from: None,
-        deadline: date!(2032 - 12 - 31),
+        deadline: date(2032, 12, 31),
         quota_pct: 90,
         scope: QuotaScope::TotalStock,
     },
@@ -641,10 +640,10 @@ mod tests {
                 .all(|w| w[0].deadline <= w[1].deadline)
         );
         assert_eq!(
-            next_milestone(date!(2026 - 07 - 01)).unwrap().deadline,
-            date!(2026 - 12 - 31)
+            next_milestone(date(2026, 7, 1)).unwrap().deadline,
+            date(2026, 12, 31)
         );
-        assert!(next_milestone(date!(2033 - 01 - 01)).is_none());
+        assert!(next_milestone(date(2033, 1, 1)).is_none());
     }
 
     /// The § 45 Abs. 1 Nr. 4 windows, as the statute prints them.
@@ -657,26 +656,26 @@ mod tests {
         assert_eq!(
             windows,
             vec![
-                (None, date!(2025 - 12 - 31), 20, QuotaScope::TotalStock),
+                (None, date(2025, 12, 31), 20, QuotaScope::TotalStock),
                 (
-                    Some(date!(2025 - 02 - 25)),
-                    date!(2026 - 12 - 31),
+                    Some(date(2025, 2, 25)),
+                    date(2026, 12, 31),
                     90,
                     QuotaScope::NewInWindow
                 ),
                 (
-                    Some(date!(2027 - 01 - 01)),
-                    date!(2028 - 12 - 31),
+                    Some(date(2027, 1, 1)),
+                    date(2028, 12, 31),
                     90,
                     QuotaScope::NewInWindow
                 ),
                 (
-                    Some(date!(2029 - 01 - 01)),
-                    date!(2030 - 12 - 31),
+                    Some(date(2029, 1, 1)),
+                    date(2030, 12, 31),
                     90,
                     QuotaScope::NewInWindow
                 ),
-                (None, date!(2032 - 12 - 31), 90, QuotaScope::TotalStock),
+                (None, date(2032, 12, 31), 90, QuotaScope::TotalStock),
             ]
         );
     }
@@ -707,6 +706,6 @@ mod tests {
     fn an_optionsfall_still_owes_a_moderne_messeinrichtung() {
         let a = plain(dec!(500), None, false);
         assert!(!a.imsys_required());
-        assert_eq!(MME_DEADLINE, date!(2032 - 12 - 31));
+        assert_eq!(MME_DEADLINE, date(2032, 12, 31));
     }
 }

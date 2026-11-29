@@ -19,4 +19,5 @@ mod scanners;
 #[cfg(feature = "serde")]
 mod serde_representation;
 mod string_canonicalisation;
+mod support;
 mod validation;

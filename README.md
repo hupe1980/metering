@@ -9,7 +9,8 @@
 Rust types and calculations for German energy metering. Validate meter
 readings, fill gaps with Ersatzwerte, allocate generation, and compute billing
 quantities in kWh, m³ and kW. The crate uses decimal arithmetic and the
-Europe/Berlin market calendar, including the 06:00 Gastag boundary.
+Europe/Berlin market calendar, including the 06:00 Gastag boundary. Time is
+[`jiff`](https://docs.rs/jiff) 1, with the Berlin zone compiled in.
 
 [Guides](https://hupe1980.github.io/metering) · [API reference](https://docs.rs/metering) · [Changelog](CHANGELOG.md)
 
@@ -20,9 +21,9 @@ cargo add metering
 cargo add metering --features serde   # wire formats for the inputs, codes and results
 ```
 
-The `serde` feature enables `serde` and `time/serde`; see
-[Design](https://hupe1980.github.io/metering/docs/design/#serde) for the
-representation. **MSRV 1.88** (edition 2024), tested in CI; raising it is a
+The `serde` feature writes instants, dates and quantities as strings (RFC 3339,
+ISO 8601, exact decimal) in every format; see
+[Design](https://hupe1980.github.io/metering/docs/design/#serde). **MSRV 1.88** (edition 2024), tested in CI; raising it is a
 minor-version bump while 0.x.
 
 ## Quick start
@@ -34,24 +35,22 @@ use metering::prelude::*;
 use metering::time::holiday::Bundesland;
 use metering::vee::substitute::SubstitutionReason;
 use metering::vee::validation::Grade;
-use time::{Duration, macros::{date, datetime}};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The Liefertag 1 June 2026, 00:00 to 00:00 Europe/Berlin, as a UTC period.
-    let day = DayBoundary::Strom.day(date!(2026 - 06 - 01)).unwrap();
+    let day = DayBoundary::Strom.day(date(2026, 6, 1)).unwrap();
 
     // 96 quarter-hours of 0.5 kWh, except slot 50, which never arrived.
-    let slots = (0..96)
-        .filter(|i| *i != 50)
-        .map(|i| {
-            let from = day.start() + Duration::minutes(15 * i);
-            MeterInterval::quarter_hour(from, dec!(0.5), QualityFlag::Measured)
-        })
+    let slots = day
+        .intervals(Resolution::QUARTER_HOUR)
+        .enumerate()
+        .filter(|(i, _)| *i != 50)
+        .map(|(_, slot)| MeterInterval::quarter_hour(slot.start(), dec!(0.5), QualityFlag::Measured))
         .collect::<Result<Vec<_>, _>>()?;
     let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots)?;
 
     // Validate: the gap is an error finding, so the grade is C.
-    let rules = Rules::strom(day, datetime!(2026-07-01 0:00 UTC), None);
+    let rules = Rules::strom(day, "2026-07-01T00:00Z".parse()?, None);
     let report = validate(&series, &rules);
     assert_eq!(report.grade(), Grade::C);
 

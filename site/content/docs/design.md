@@ -13,9 +13,11 @@ The rules every module follows. Guides link here rather than restate them.
 **No I/O, no async, no clock, no environment.** Where an instant matters — the
 `now` of a validation — it is an argument. Clippy's `disallowed-methods`
 (`clippy.toml`, run by `just purity`) refuses the clock, `std::env` and
-`std::fs` in the library. Runtime dependencies are `rust_decimal`, `thiserror`,
-`time` and `time-tz`, whose `db` feature embeds the IANA database; `serde` is
-optional.
+`std::fs` in the library, and with them every runtime time-zone lookup:
+Europe/Berlin is compiled in from the IANA database `jiff-tzdb` bundles, so no
+host file is read and no lookup can fail. Runtime dependencies are
+`rust_decimal`, `bnum`, `thiserror` and `jiff` (with its `static` feature);
+`serde` is optional.
 
 ## Exactness
 
@@ -87,7 +89,8 @@ assert_eq!(Resolution::QUARTER_HOUR.to_string().parse::<Resolution>(), Ok(Resolu
 
 ## Serde
 
-The `serde` feature enables `serde` and `time/serde`, and nothing else.
+The `serde` feature enables `serde`, and nothing else — not even a feature of
+`jiff`.
 
 **Which types.** The coded enums, the identifiers (`MaloId`, `MeloId`,
 `BdewCode`, `Eic`, `ObisCode`), `Resolution` and `Period`, the inputs
@@ -102,13 +105,15 @@ the fields you need from those.
 **The representation is part of the API and covered by semver**; a test pins
 every tag literally.
 
-| Format | Instant | Date | Quantity |
+| Instant | Date | Elapsed time | Quantity |
 |---|---|---|---|
-| JSON, YAML, TOML | `"2026-06-01T12:00:00Z"` (RFC 3339) | `"2026-06-01"` (ISO 8601) | `"12.345"` |
-| bincode, postcard, MessagePack | `time`'s compact tuple | `time`'s compact form | `"12.345"` |
+| `"2026-06-01T12:00:00Z"` (RFC 3339) | `"2026-06-01"` (ISO 8601) | `"PT23H"` (ISO 8601) | `"12.345"` |
 
-A quantity is the exact decimal string in every format; a JSON number is a
-type error, and excess digits are refused rather than rounded. The
+The same string in **every** format — JSON, YAML, TOML, bincode, postcard,
+MessagePack. Reading takes only a string: a JSON number is a type error, a
+quantity's excess digits are refused rather than rounded, an instant's offset
+(`+02:00`) is normalised to the same instant, and a leap second (`23:59:60`) is
+refused rather than read as `23:59:59`. The
 representation is set per field, not through a `rust_decimal` feature, which
 would change every `Decimal` in your build graph. `ObisCode` travels as its IEC
 62056 string, `Resolution` as its ISO 8601 duration.

@@ -37,11 +37,28 @@ let cfg = Para14aConfig::VERMUTUNG;
 
 // Three 5 kW heat pumps are one 15 kW steuVE: scaled, 0,4 × 15 = 6 kW.
 let three_heat_pumps = [Anlage::new(F::Waermepumpe, dec!(5)); 3];
-assert_eq!(mindestleistung_ems(&three_heat_pumps, &cfg), Some(dec!(6.0)));
+assert_eq!(mindestleistung_ems(&three_heat_pumps, &cfg).unwrap().kw(), dec!(6.0));
 
 // Two 3 kW heat pumps are one 6 kW steuVE below 11 kW: the flat 4,2 kW.
 let two_small = [Anlage::new(F::Waermepumpe, dec!(3)); 2];
-assert_eq!(mindestleistung_ems(&two_small, &cfg), Some(dec!(4.2)));
+assert_eq!(mindestleistung_ems(&two_small, &cfg).unwrap().watts(), Some(4_200));
+```
+
+The floor comes back as a `Mindestleistung`: `kw()` is the exact figure,
+`watts()` the same figure in whole watts for a consumer that holds power as an
+integer. The watt figure is rounded **up** — the Mindestleistung is *"einen
+mindestens zu gewährenden netzwirksamen Leistungsbezug"*, so a figure below it
+would grant less than the Festlegung does. A scaled connection is not always
+whole watts:
+
+```rust
+use metering::grid::para14a::{Anlage, Para14aConfig, SteuVeFallgruppe as F, mindestleistung_direktansteuerung, steuerbare_verbrauchseinrichtungen};
+use rust_decimal::dec;
+
+let steuve = steuerbare_verbrauchseinrichtungen(&[Anlage::new(F::Waermepumpe, dec!(20.001))]).unwrap();
+let floor = mindestleistung_direktansteuerung(&steuve[0], &Para14aConfig::VERMUTUNG);
+assert_eq!(floor.kw(), dec!(8.0004));   // 0,4 × 20,001 kW
+assert_eq!(floor.watts(), Some(8_001)); // 8 000,4 W, rounded up
 ```
 
 `Para14aConfig::VERMUTUNG` holds 0,4 and the Gleichzeitigkeitsfaktor table,

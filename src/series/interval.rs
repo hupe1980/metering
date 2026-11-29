@@ -7,8 +7,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use jiff::{SignedDuration, Timestamp};
 use rust_decimal::Decimal;
-use time::OffsetDateTime;
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -527,11 +527,10 @@ crate::ids::codes::string_codes! {
 /// ```rust
 /// use metering::{MeterInterval, QualityFlag};
 /// use rust_decimal::dec;
-/// use time::macros::datetime;
 ///
 /// let iv = MeterInterval::new(
-///     datetime!(2026-06-01 12:00 UTC),
-///     datetime!(2026-06-01 12:15 UTC),
+///     "2026-06-01T12:00Z".parse()?,
+///     "2026-06-01T12:15Z".parse()?,
 ///     dec!(2.5),
 ///     QualityFlag::Measured,
 /// )?;
@@ -539,16 +538,16 @@ crate::ids::codes::string_codes! {
 ///
 /// // A reversed span is refused.
 /// assert!(MeterInterval::new(iv.to(), iv.from(), dec!(1), QualityFlag::Measured).is_err());
-/// # Ok::<(), metering::series::interval::IntervalError>(())
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(try_from = "RawInterval"))]
 pub struct MeterInterval {
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))]
-    from: OffsetDateTime,
+    from: Timestamp,
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))]
-    to: OffsetDateTime,
+    to: Timestamp,
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal"))]
     value: Decimal,
     quality: QualityFlag,
@@ -562,9 +561,9 @@ pub struct MeterInterval {
 #[derive(Deserialize)]
 struct RawInterval {
     #[serde(with = "crate::wire::rfc3339")]
-    from: OffsetDateTime,
+    from: Timestamp,
     #[serde(with = "crate::wire::rfc3339")]
-    to: OffsetDateTime,
+    to: Timestamp,
     #[serde(with = "crate::wire::decimal")]
     value: Decimal,
     quality: QualityFlag,
@@ -593,15 +592,15 @@ pub enum IntervalError {
     #[error("interval [{from}, {to}) is empty or reversed")]
     Empty {
         /// The rejected start.
-        from: OffsetDateTime,
+        from: Timestamp,
         /// The rejected end.
-        to: OffsetDateTime,
+        to: Timestamp,
     },
     /// The end of a fixed-length slot does not fit in the time range.
     #[error("interval starting {from} overflows the time range")]
     Overflow {
         /// The rejected start.
-        from: OffsetDateTime,
+        from: Timestamp,
     },
 }
 
@@ -612,8 +611,8 @@ impl MeterInterval {
     ///
     /// [`IntervalError::Empty`] unless `from < to`.
     pub fn new(
-        from: OffsetDateTime,
-        to: OffsetDateTime,
+        from: Timestamp,
+        to: Timestamp,
         value: Decimal,
         quality: QualityFlag,
     ) -> Result<Self, IntervalError> {
@@ -631,8 +630,8 @@ impl MeterInterval {
 
     /// [`new`](Self::new) plus an optional channel, for in-crate builders.
     pub(crate) fn build(
-        from: OffsetDateTime,
-        to: OffsetDateTime,
+        from: Timestamp,
+        to: Timestamp,
         value: Decimal,
         quality: QualityFlag,
         obis: Option<ObisCode>,
@@ -649,13 +648,13 @@ impl MeterInterval {
     ///
     /// [`IntervalError::Overflow`] at the very end of the time range.
     pub fn quarter_hour(
-        from: OffsetDateTime,
+        from: Timestamp,
         value: Decimal,
         quality: QualityFlag,
     ) -> Result<Self, IntervalError> {
         let to = from
-            .checked_add(time::Duration::minutes(15))
-            .ok_or(IntervalError::Overflow { from })?;
+            .checked_add(SignedDuration::from_mins(15))
+            .map_err(|_| IntervalError::Overflow { from })?;
         Self::new(from, to, value, quality)
     }
 
@@ -665,13 +664,13 @@ impl MeterInterval {
     ///
     /// [`IntervalError::Overflow`] at the very end of the time range.
     pub fn hour(
-        from: OffsetDateTime,
+        from: Timestamp,
         value: Decimal,
         quality: QualityFlag,
     ) -> Result<Self, IntervalError> {
         let to = from
-            .checked_add(time::Duration::hours(1))
-            .ok_or(IntervalError::Overflow { from })?;
+            .checked_add(SignedDuration::from_hours(1))
+            .map_err(|_| IntervalError::Overflow { from })?;
         Self::new(from, to, value, quality)
     }
 
@@ -700,13 +699,13 @@ impl MeterInterval {
 
     /// Interval start (UTC, inclusive).
     #[must_use]
-    pub const fn from(&self) -> OffsetDateTime {
+    pub const fn from(&self) -> Timestamp {
         self.from
     }
 
     /// Interval end (UTC, exclusive).
     #[must_use]
-    pub const fn to(&self) -> OffsetDateTime {
+    pub const fn to(&self) -> Timestamp {
         self.to
     }
 
@@ -730,20 +729,35 @@ impl MeterInterval {
 
     /// The span's length — always positive.
     #[must_use]
-    pub fn duration(&self) -> time::Duration {
-        self.to - self.from
+    pub fn duration(&self) -> SignedDuration {
+        self.to.duration_since(self.from)
     }
 
     /// Duration in whole seconds.
     #[must_use]
     pub fn duration_secs(&self) -> i64 {
-        self.duration().whole_seconds()
+        self.duration().as_secs()
     }
 
     /// Mean power in kW, `kWh × 3600 ÷ seconds`.
     ///
+    /// **Exact** on every fixed resolution: a [`Resolution::Minutes`](crate::Resolution::Minutes) step
+    /// divides the hour, so `3600 ÷ seconds` is a whole number (×4 for a
+    /// quarter-hour) and nothing is rounded. Derive watts from it — 1 kWh in
+    /// 15 minutes is 4 kW, 4 000 W — rather than through a float.
+    ///
     /// `None` when the channel's unit is known not to be an energy, and on
     /// overflow.
+    ///
+    /// ```rust
+    /// use metering::prelude::*;
+    ///
+    /// let day = DayBoundary::Strom.day(date(2026, 6, 1)).unwrap();
+    /// let slot = day.intervals(Resolution::QUARTER_HOUR).next().unwrap();
+    /// let iv = MeterInterval::quarter_hour(slot.start(), dec!(0.123), QualityFlag::Measured)?;
+    /// assert_eq!(iv.demand_kw(), Some(dec!(0.492)));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[must_use]
     pub fn demand_kw(&self) -> Option<Decimal> {
         if let Some(unit) = self.obis.and_then(|c| c.unit())
@@ -774,12 +788,12 @@ impl MeterInterval {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::ts;
     use rust_decimal::dec;
-    use time::macros::datetime;
 
     #[test]
     fn construction_refuses_an_empty_or_reversed_span() {
-        let t = datetime!(2026-06-01 12:00 UTC);
+        let t = ts("2026-06-01T12:00Z");
         assert_eq!(
             MeterInterval::new(t, t, dec!(1), QualityFlag::Measured),
             Err(IntervalError::Empty { from: t, to: t })
@@ -787,7 +801,7 @@ mod tests {
         assert!(
             MeterInterval::new(
                 t,
-                t - time::Duration::minutes(15),
+                t - SignedDuration::from_mins(15),
                 dec!(1),
                 QualityFlag::Measured
             )
@@ -795,7 +809,7 @@ mod tests {
         );
         assert!(
             MeterInterval::quarter_hour(
-                OffsetDateTime::new_utc(time::Date::MAX, time::Time::from_hms(23, 59, 0).unwrap()),
+                Timestamp::MAX - SignedDuration::from_mins(1),
                 dec!(1),
                 QualityFlag::Measured
             )
@@ -805,24 +819,18 @@ mod tests {
 
     #[test]
     fn a_quarter_hour_is_fifteen_minutes_even_across_a_transition() {
-        let slot = MeterInterval::quarter_hour(
-            datetime!(2026-10-25 0:00 UTC),
-            dec!(1),
-            QualityFlag::Measured,
-        )
-        .unwrap();
+        let slot =
+            MeterInterval::quarter_hour(ts("2026-10-25T00:00Z"), dec!(1), QualityFlag::Measured)
+                .unwrap();
         assert_eq!(slot.duration_secs(), 900);
-        assert_eq!(slot.to(), datetime!(2026-10-25 0:15 UTC));
+        assert_eq!(slot.to(), ts("2026-10-25T00:15Z"));
     }
 
     #[test]
     fn demand_is_only_for_energy() {
-        let iv = MeterInterval::quarter_hour(
-            datetime!(2026-01-01 0:00 UTC),
-            dec!(2.5),
-            QualityFlag::Measured,
-        )
-        .unwrap();
+        let iv =
+            MeterInterval::quarter_hour(ts("2026-01-01T00:00Z"), dec!(2.5), QualityFlag::Measured)
+                .unwrap();
         assert_eq!(iv.demand_kw(), Some(dec!(10)));
         assert_eq!(
             iv.clone()
@@ -859,13 +867,10 @@ mod tests {
 
     #[test]
     fn interval_obis_code_is_typed() {
-        let iv = MeterInterval::quarter_hour(
-            datetime!(2026-01-01 0:00 UTC),
-            dec!(2.5),
-            QualityFlag::Measured,
-        )
-        .unwrap()
-        .with_obis(ObisCode::STROM_BEZUG_HT);
+        let iv =
+            MeterInterval::quarter_hour(ts("2026-01-01T00:00Z"), dec!(2.5), QualityFlag::Measured)
+                .unwrap()
+                .with_obis(ObisCode::STROM_BEZUG_HT);
         assert_eq!(iv.tariff(), Some(1));
         assert_eq!(iv.direction(), Some(Direction::Import));
     }

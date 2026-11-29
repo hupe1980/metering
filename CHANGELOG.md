@@ -4,6 +4,43 @@ All notable changes to `metering` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the crate follows
 semver, with the `serde` representation explicitly in scope (see the crate docs).
 
+## [0.28.0] — 2026-11-29
+
+The date-time stack is `jiff` 1, as in the crates `metering` is used beside.
+No calendar answer moved.
+
+### Changed — breaking
+
+- **`time` and `time-tz` are replaced by `jiff` 1**: `OffsetDateTime` →
+  `jiff::Timestamp`, `Date`/`Time`/`PrimitiveDateTime`/`Weekday` → their
+  `jiff::civil` counterparts, `Duration` → `jiff::SignedDuration`.
+- Years are `i16` and months `i8` (1–12) everywhere — `FIRST_YEAR`,
+  `DayBoundary::month(year, month)`, `DynamicSlpProfile::insert`,
+  `Quarter::of_month`, `MonthDraw`, `heizkosten::verbrauchsinformation`, …;
+  `WeekOutcome::iso_week` is `i8`.
+- `calendar::berlin()` returns `&'static jiff::tz::TimeZone`, compiled in
+  from `jiff-tzdb`; `calendar::to_berlin` returns `jiff::ZonedDateTime`.
+- **`serde`**: instants (RFC 3339), dates (ISO 8601) and durations (ISO 8601,
+  `"PT23H"`) are strings in **every** format, binary ones included. Reading
+  takes only a string, normalises an offset and refuses a leap second
+  (`23:59:60`). Re-serialise stored values. The feature no longer enables a
+  feature of the date-time crate.
+- Instants in messages and error texts print as RFC 3339.
+- `para14a::mindestleistung_direktansteuerung` returns a `Mindestleistung`,
+  `mindestleistung_ems` an `Option<Mindestleistung>`; `.kw()` is the old value.
+- `negative_prices::volllastviertelstunden_of` returns `None` outside 1–12.
+
+### Added
+
+- `Mindestleistung::watts()` — the § 14a floor in whole watts, rounded
+  **up**: the Mindestleistung is *"einen mindestens zu gewährenden
+  netzwirksamen Leistungsbezug"* (BK6-22-300 Anlage 1 Ziff. 4.5), so
+  0,4 × 20,001 kW answers 8 001 W, never 8 000.
+- `Period::intervals(resolution)` — the slots tiling a period, in order.
+- `calendar::from_berlin(DateTime)` — the instant of a Berlin wall-clock time.
+- `metering::jiff` re-export; the prelude adds `Timestamp`, `SignedDuration`,
+  `Date` and `date`.
+
 ## [0.27.0] — 2026-11-28
 
 ### Changed — breaking

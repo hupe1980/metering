@@ -8,8 +8,13 @@
 //! UTC). In Deutschland gilt die Mitteleuropäische Zeit (MEZ) bzw. die
 //! Mitteleuropäische Sommerzeit (MESZ) als gesetzliche deutsche Zeit. Alle in
 //! den Prozessen genannten Zeitpunkte … nutzen die gesetzliche deutsche
-//! Zeit."* Transitions come from the IANA tz database via `time-tz`
-//! ([`berlin`]).
+//! Zeit."*
+//!
+//! Instants are [`jiff::Timestamp`]s, dates [`jiff::civil::Date`]s, elapsed
+//! time a [`jiff::SignedDuration`] — the types the rest of the stack already
+//! speaks, so a [`Period`] passes to another `jiff` crate as it is. The
+//! transitions come from the IANA tz database bundled by `jiff-tzdb`, compiled
+//! into the crate ([`berlin`]): no lookup at runtime, no host database read.
 //!
 //! Day starts per Kap. 3.1 (asserted in `tests/it/published_examples.rs`):
 //!
@@ -18,30 +23,32 @@
 //! | Strom (00:00 local) | `2300` — 23:00 UTC | `2200` — 22:00 UTC |
 //! | Gas (06:00 local) | `0500` — 05:00 UTC | `0400` — 04:00 UTC |
 //!
-//! Leap seconds (Kap. 3.9 `23:59:60`) cannot be represented by
-//! [`time::OffsetDateTime`]; such a timestamp fails at the parse.
+//! **Leap seconds.** Kap. 3.9 admits *"eine Schaltsekunde nach UTC am
+//! 31. Dezember 2016 um 23:59:60"*; a [`Timestamp`] cannot hold one. The
+//! crate's own wire refuses such an instant. `jiff`'s parser clamps `:60` to
+//! `:59` — a caller parsing EDIFACT itself decides what a leap second means
+//! before it builds a `Timestamp`.
 //!
 //! Start here: a [`DayBoundary`] names a day, month or year as a half-open UTC
-//! [`Period`]. Supported years are [`FIRST_YEAR`]..=[`LAST_YEAR`]; outside
-//! them every constructor answers `None`.
+//! [`Period`], and [`Period::intervals`] tiles it. Supported years are
+//! [`FIRST_YEAR`]..=[`LAST_YEAR`]; outside them every constructor answers
+//! `None`.
 //!
 //! ```rust
+//! use jiff::civil::date;
 //! use metering::{DayBoundary, Resolution};
-//! use time::Month;
-//! use time::macros::date;
 //!
 //! // The spring-forward day is 23 hours long — 92 quarter-hours, not 96.
-//! let day = DayBoundary::Strom.day(date!(2026 - 03 - 29)).unwrap();
-//! assert_eq!(day.count(Resolution::QUARTER_HOUR), Some(92));
-//! let march = DayBoundary::Strom.month(2026, Month::March).unwrap();
+//! let day = DayBoundary::Strom.day(date(2026, 3, 29)).unwrap();
+//! assert_eq!(day.intervals(Resolution::QUARTER_HOUR).count(), 92);
+//! assert_eq!(day.start().to_string(), "2026-03-28T23:00:00Z");
+//! let march = DayBoundary::Strom.month(2026, 3).unwrap();
 //! assert_eq!(march.count(Resolution::QUARTER_HOUR), Some(2_972));
 //! ```
 
-use time::{Date, Duration, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
-use time_tz::{
-    Offset as _, OffsetDateTimeExt as _, OffsetResult, PrimitiveDateTimeExt as _, TimeZone as _,
-    Tz, timezones,
-};
+use jiff::civil::{self, Date, DateTime, Time};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Span, Timestamp, ZonedDateTime};
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -49,23 +56,65 @@ use serde::{Deserialize, Serialize};
 use crate::time::resolution::Resolution;
 
 /// The first year the calendar answers for.
-pub const FIRST_YEAR: i32 = 1900;
+pub const FIRST_YEAR: i16 = 1900;
 /// The last year the calendar answers for.
-pub const LAST_YEAR: i32 = 9998;
+pub const LAST_YEAR: i16 = 9998;
 
-/// The Europe/Berlin timezone, from the IANA tz database.
+/// Europe/Berlin, compiled in from the `jiff-tzdb` bundle.
+static BERLIN: TimeZone = jiff::tz::get!("Europe/Berlin");
+
+/// The Europe/Berlin time zone of the IANA tz database, as bundled by
+/// `jiff-tzdb` and compiled into this crate — the same answer on every host,
+/// and no lookup that could fail.
+///
+/// ```rust
+/// assert_eq!(metering::time::calendar::berlin().iana_name(), Some("Europe/Berlin"));
+/// ```
 #[must_use]
-pub fn berlin() -> &'static Tz {
-    timezones::db::europe::BERLIN
+pub fn berlin() -> &'static TimeZone {
+    &BERLIN
 }
 
-/// Convert a UTC instant to Europe/Berlin local time.
+/// A UTC instant as Europe/Berlin local time.
+///
+/// ```rust
+/// use jiff::Timestamp;
+/// use metering::time::calendar::to_berlin;
+///
+/// let t: Timestamp = "2026-07-14T23:30:00Z".parse()?;
+/// assert_eq!(to_berlin(t).to_string(), "2026-07-15T01:30:00+02:00[Europe/Berlin]");
+/// # Ok::<(), jiff::Error>(())
+/// ```
 #[must_use]
-pub fn to_berlin(instant: OffsetDateTime) -> OffsetDateTime {
-    instant.to_timezone(berlin())
+pub fn to_berlin(instant: Timestamp) -> ZonedDateTime {
+    instant.to_zoned_datetime(BERLIN.clone())
 }
 
-fn supported(year: i32) -> bool {
+/// The UTC instant of a Berlin wall-clock time — the inverse of [`to_berlin`].
+///
+/// An ambiguous time (02:30 on the autumn day, which happens twice) takes the
+/// **earlier** instant; a skipped one (02:30 on the spring day) is pushed
+/// forward by the gap to 03:30 — as `java.time` and `zoneinfo` do. `None`
+/// outside the supported years.
+///
+/// ```rust
+/// use jiff::civil::date;
+/// use metering::time::calendar::from_berlin;
+///
+/// let autumn = from_berlin(date(2026, 10, 25).at(2, 30, 0, 0)).unwrap();
+/// assert_eq!(autumn.to_string(), "2026-10-25T00:30:00Z"); // the CEST pass
+/// let spring = from_berlin(date(2026, 3, 29).at(2, 30, 0, 0)).unwrap();
+/// assert_eq!(spring.to_string(), "2026-03-29T01:30:00Z"); // 03:30 CEST
+/// ```
+#[must_use]
+pub fn from_berlin(local: DateTime) -> Option<Timestamp> {
+    if !supported(local.year()) {
+        return None;
+    }
+    resolve_local(local)
+}
+
+fn supported(year: i16) -> bool {
     (FIRST_YEAR..=LAST_YEAR).contains(&year)
 }
 
@@ -88,16 +137,16 @@ fn supported(year: i32) -> bool {
 /// berücksichtigen."*
 ///
 /// ```rust
+/// use jiff::civil::date;
 /// use metering::DayBoundary;
-/// use time::macros::{date, datetime};
 ///
-/// let day = date!(2026 - 01 - 15);
-/// assert_eq!(DayBoundary::Strom.day(day).unwrap().start(), datetime!(2026-01-14 23:00 UTC));
-/// assert_eq!(DayBoundary::Gas.day(day).unwrap().start(), datetime!(2026-01-15 5:00 UTC));
+/// let day = date(2026, 1, 15);
+/// assert_eq!(DayBoundary::Strom.day(day).unwrap().start().to_string(), "2026-01-14T23:00:00Z");
+/// assert_eq!(DayBoundary::Gas.day(day).unwrap().start().to_string(), "2026-01-15T05:00:00Z");
 ///
 /// // The 25-hour Gastag is Saturday's.
-/// let saturday = DayBoundary::Gas.day(date!(2026 - 10 - 24)).unwrap();
-/// assert_eq!(saturday.duration().whole_hours(), 25);
+/// let saturday = DayBoundary::Gas.day(date(2026, 10, 24)).unwrap();
+/// assert_eq!(saturday.duration().as_hours(), 25);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DayBoundary {
@@ -125,25 +174,22 @@ impl DayBoundary {
     #[must_use]
     pub const fn local_start(self) -> Time {
         match self {
-            Self::Strom => Time::MIDNIGHT,
-            Self::Gas => time::macros::time!(6:00),
+            Self::Strom => civil::time(0, 0, 0, 0),
+            Self::Gas => civil::time(6, 0, 0, 0),
         }
     }
 
-    fn start_of(self, date: Date) -> Option<OffsetDateTime> {
+    fn start_of(self, date: Date) -> Option<Timestamp> {
         if !supported(date.year()) {
             return None;
         }
-        Some(resolve_local(PrimitiveDateTime::new(
-            date,
-            self.local_start(),
-        )))
+        resolve_local(date.to_datetime(self.local_start()))
     }
 
     fn period(self, first: Date, next: Date) -> Option<Period> {
         let start = self.start_of(first)?;
-        // Unchecked: the exclusive end may lie in `LAST_YEAR + 1`.
-        let end = resolve_local(PrimitiveDateTime::new(next, self.local_start()));
+        // Unchecked year: the exclusive end may lie in `LAST_YEAR + 1`.
+        let end = resolve_local(next.to_datetime(self.local_start()))?;
         Some(Period {
             start,
             end,
@@ -155,59 +201,60 @@ impl DayBoundary {
     /// `None` outside the supported years.
     #[must_use]
     pub fn day(self, date: Date) -> Option<Period> {
-        self.period(date, date.next_day()?)
+        self.period(date, date.tomorrow().ok()?)
     }
 
-    /// The month `month` of `year` — the **Bilanzierungsmonat**.
+    /// Month `month` (1–12) of `year` — the **Bilanzierungsmonat**; `None`
+    /// for a month outside 1–12 or a year outside the supported range.
     ///
     /// ```rust
     /// use metering::DayBoundary;
-    /// use time::Month;
-    /// use time::macros::datetime;
     ///
-    /// let march = DayBoundary::Strom.month(2026, Month::March).unwrap();
-    /// assert_eq!(march.start(), datetime!(2026-02-28 23:00 UTC));
-    /// assert_eq!(march.end(), datetime!(2026-03-31 22:00 UTC));
-    /// assert_eq!(march.duration().whole_hours(), 31 * 24 - 1);
+    /// let march = DayBoundary::Strom.month(2026, 3).unwrap();
+    /// assert_eq!(march.start().to_string(), "2026-02-28T23:00:00Z");
+    /// assert_eq!(march.end().to_string(), "2026-03-31T22:00:00Z");
+    /// assert_eq!(march.duration().as_hours(), 31 * 24 - 1);
+    /// assert_eq!(DayBoundary::Strom.month(2026, 13), None);
     /// ```
     #[must_use]
-    pub fn month(self, year: i32, month: Month) -> Option<Period> {
-        let first = Date::from_calendar_date(year, month, 1).ok()?;
-        let next = if month == Month::December {
-            Date::from_calendar_date(year.checked_add(1)?, Month::January, 1).ok()?
+    pub fn month(self, year: i16, month: i8) -> Option<Period> {
+        let first = Date::new(year, month, 1).ok()?;
+        let next = if month == 12 {
+            Date::new(year.checked_add(1)?, 1, 1).ok()?
         } else {
-            Date::from_calendar_date(year, month.next(), 1).ok()?
+            Date::new(year, month + 1, 1).ok()?
         };
         self.period(first, next)
     }
 
     /// The year `year`.
     #[must_use]
-    pub fn year(self, year: i32) -> Option<Period> {
-        let first = Date::from_calendar_date(year, Month::January, 1).ok()?;
-        let next = Date::from_calendar_date(year.checked_add(1)?, Month::January, 1).ok()?;
+    pub fn year(self, year: i16) -> Option<Period> {
+        let first = Date::new(year, 1, 1).ok()?;
+        let next = Date::new(year.checked_add(1)?, 1, 1).ok()?;
         self.period(first, next)
     }
 
-    /// The day an instant belongs to under this boundary (not
-    /// `instant.date()`, which is the UTC day); `None` outside the supported
-    /// years.
+    /// The day an instant belongs to under this boundary (not the UTC date);
+    /// `None` outside the supported years.
     ///
     /// ```rust
+    /// use jiff::{Timestamp, civil::date};
     /// use metering::DayBoundary;
-    /// use time::macros::{date, datetime};
     ///
     /// // 23:30 UTC on 14 July is already 01:30 on 15 July in Berlin.
-    /// assert_eq!(DayBoundary::Strom.day_of(datetime!(2026-07-14 23:30 UTC)), Some(date!(2026 - 07 - 15)));
+    /// let late: Timestamp = "2026-07-14T23:30Z".parse()?;
+    /// assert_eq!(DayBoundary::Strom.day_of(late), Some(date(2026, 7, 15)));
     /// // 03:30 UTC on 15 July is 05:30 local — still the Gastag of the 14th.
-    /// assert_eq!(DayBoundary::Gas.day_of(datetime!(2026-07-15 3:30 UTC)), Some(date!(2026 - 07 - 14)));
+    /// let early: Timestamp = "2026-07-15T03:30Z".parse()?;
+    /// assert_eq!(DayBoundary::Gas.day_of(early), Some(date(2026, 7, 14)));
+    /// # Ok::<(), jiff::Error>(())
     /// ```
     #[must_use]
-    pub fn day_of(self, instant: OffsetDateTime) -> Option<Date> {
-        let offset = berlin().get_offset_utc(&instant).to_utc();
-        let local = instant.checked_to_offset(offset)?;
+    pub fn day_of(self, instant: Timestamp) -> Option<Date> {
+        let local = BERLIN.to_datetime(instant);
         let date = if local.time() < self.local_start() {
-            local.date().previous_day()?
+            local.date().yesterday().ok()?
         } else {
             local.date()
         };
@@ -215,11 +262,11 @@ impl DayBoundary {
     }
 
     /// Whole calendar days between the days two instants belong to — unlike
-    /// `(to - from).whole_days()`, which truncates across a 23-hour day.
+    /// `(to - from).as_hours() / 24`, which truncates across a 23-hour day.
     /// `None` outside the supported years.
     #[must_use]
-    pub fn days_between(self, from: OffsetDateTime, to: OffsetDateTime) -> Option<i64> {
-        Some((self.day_of(to)? - self.day_of(from)?).whole_days())
+    pub fn days_between(self, from: Timestamp, to: Timestamp) -> Option<i64> {
+        days_from_to(self.day_of(from)?, self.day_of(to)?)
     }
 
     /// The bucket of `resolution` containing `instant`, as a [`Period`].
@@ -229,17 +276,17 @@ impl DayBoundary {
     /// Unix epoch), so no bucket straddles a day.
     ///
     /// ```rust
+    /// use jiff::Timestamp;
     /// use metering::{DayBoundary, Resolution};
-    /// use time::macros::datetime;
     ///
-    /// let b = DayBoundary::Strom
-    ///     .bucket(datetime!(2026-06-01 12:07 UTC), Resolution::QUARTER_HOUR)
-    ///     .unwrap();
-    /// assert_eq!(b.start(), datetime!(2026-06-01 12:00 UTC));
-    /// assert_eq!(b.end(), datetime!(2026-06-01 12:15 UTC));
+    /// let t: Timestamp = "2026-06-01T12:07Z".parse()?;
+    /// let b = DayBoundary::Strom.bucket(t, Resolution::QUARTER_HOUR).unwrap();
+    /// assert_eq!(b.start().to_string(), "2026-06-01T12:00:00Z");
+    /// assert_eq!(b.end().to_string(), "2026-06-01T12:15:00Z");
+    /// # Ok::<(), jiff::Error>(())
     /// ```
     #[must_use]
-    pub fn bucket(self, instant: OffsetDateTime, resolution: Resolution) -> Option<Period> {
+    pub fn bucket(self, instant: Timestamp, resolution: Resolution) -> Option<Period> {
         let date = self.day_of(instant)?;
         match resolution {
             Resolution::Day => self.day(date),
@@ -248,11 +295,15 @@ impl DayBoundary {
             Resolution::Minutes(_) | Resolution::Hour => {
                 let day = self.day(date)?;
                 let step = i64::from(resolution.fixed_seconds()?);
-                let offset = (instant - day.start).whole_seconds();
-                let start = day.start + Duration::seconds(offset.div_euclid(step) * step);
+                let offset = instant.duration_since(day.start).as_secs();
+                let start = day
+                    .start
+                    .checked_add(SignedDuration::from_secs(offset.div_euclid(step) * step))
+                    .ok()?;
+                let end = start.checked_add(SignedDuration::from_secs(step)).ok()?;
                 Some(Period {
                     start,
-                    end: start + Duration::seconds(step),
+                    end,
                     boundary: self,
                 })
             }
@@ -268,26 +319,40 @@ crate::ids::codes::string_codes! {
 /// A half-open UTC span `[start, end)` cut on a [`DayBoundary`], built by
 /// [`DayBoundary::day`], [`month`](DayBoundary::month),
 /// [`year`](DayBoundary::year) and [`bucket`](DayBoundary::bucket).
+///
+/// Its ends are plain [`jiff::Timestamp`]s, so a period hands over to any
+/// other `jiff` API without a conversion:
+///
+/// ```rust
+/// use jiff::{SignedDuration, Timestamp, civil::date};
+/// use metering::DayBoundary;
+///
+/// // A function of another crate on the same stack.
+/// fn window(start: Timestamp, end: Timestamp) -> SignedDuration { end - start }
+///
+/// let day = DayBoundary::Strom.day(date(2026, 10, 25)).unwrap();
+/// assert_eq!(window(day.start(), day.end()), SignedDuration::from_hours(25));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Period {
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))]
-    start: OffsetDateTime,
+    start: Timestamp,
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))]
-    end: OffsetDateTime,
+    end: Timestamp,
     boundary: DayBoundary,
 }
 
 impl Period {
     /// The first instant (inclusive), UTC.
     #[must_use]
-    pub const fn start(&self) -> OffsetDateTime {
+    pub const fn start(&self) -> Timestamp {
         self.start
     }
 
     /// The end (exclusive), UTC.
     #[must_use]
-    pub const fn end(&self) -> OffsetDateTime {
+    pub const fn end(&self) -> Timestamp {
         self.end
     }
 
@@ -299,20 +364,55 @@ impl Period {
 
     /// The two ends as a pair, for APIs taking `(from, to)`.
     #[must_use]
-    pub const fn range(&self) -> (OffsetDateTime, OffsetDateTime) {
+    pub const fn range(&self) -> (Timestamp, Timestamp) {
         (self.start, self.end)
     }
 
     /// The elapsed time — never a whole number of days across a transition.
     #[must_use]
-    pub fn duration(&self) -> Duration {
-        self.end - self.start
+    pub fn duration(&self) -> SignedDuration {
+        self.end.duration_since(self.start)
     }
 
     /// `true` when `instant` lies in `[start, end)`.
     #[must_use]
-    pub fn contains(&self, instant: OffsetDateTime) -> bool {
+    pub fn contains(&self, instant: Timestamp) -> bool {
         self.start <= instant && instant < self.end
+    }
+
+    /// The buckets of `resolution` that tile the period, in order — the
+    /// slots a series of that resolution has over it.
+    ///
+    /// Each is [`DayBoundary::bucket`] on the period's own boundary. Buckets
+    /// that reach outside the period are left out, so an unaligned period
+    /// yields only the whole slots inside it.
+    ///
+    /// ```rust
+    /// use jiff::civil::date;
+    /// use metering::{DayBoundary, Resolution};
+    ///
+    /// let autumn = DayBoundary::Strom.day(date(2026, 10, 25)).unwrap();
+    /// let slots: Vec<_> = autumn.intervals(Resolution::QUARTER_HOUR).collect();
+    /// assert_eq!(slots.len(), 100);
+    /// assert_eq!(slots[0].start(), autumn.start());
+    /// assert_eq!(slots[99].end(), autumn.end());
+    ///
+    /// let june = DayBoundary::Strom.month(2026, 6).unwrap();
+    /// assert_eq!(june.intervals(Resolution::Day).count(), 30);
+    /// ```
+    pub fn intervals(self, resolution: Resolution) -> impl Iterator<Item = Self> {
+        let Self {
+            start,
+            end,
+            boundary,
+        } = self;
+        std::iter::successors(boundary.bucket(start, resolution), move |previous| {
+            (previous.end < end)
+                .then(|| boundary.bucket(previous.end, resolution))
+                .flatten()
+        })
+        .skip_while(move |slot| slot.start < start)
+        .take_while(move |slot| slot.end <= end)
     }
 
     /// How many intervals of `resolution` the period holds.
@@ -323,7 +423,7 @@ impl Period {
     #[must_use]
     pub fn count(&self, resolution: Resolution) -> Option<u32> {
         if let Some(step) = resolution.fixed_seconds() {
-            let secs = self.duration().whole_seconds();
+            let secs = self.duration().as_secs();
             let step = i64::from(step);
             return (secs >= 0 && secs % step == 0)
                 .then(|| u32::try_from(secs / step).ok())
@@ -332,16 +432,17 @@ impl Period {
         let b = self.boundary;
         let first = b.day_of(self.start)?;
         // The last day is the one the final instant belongs to.
-        let last = b.day_of(self.end - Duration::nanoseconds(1))?;
+        let last = b.day_of(self.end.checked_sub(SignedDuration::from_nanos(1)).ok()?)?;
         let n = match resolution {
             Resolution::Day => (b.day(first)?.start == self.start && b.day(last)?.end == self.end)
-                .then(|| (last - first).whole_days() + 1)?,
+                .then(|| days_from_to(first, last).map(|d| d + 1))
+                .flatten()?,
             Resolution::Month => {
                 let aligned = b.month(first.year(), first.month())?.start == self.start
                     && b.month(last.year(), last.month())?.end == self.end;
                 aligned.then(|| {
-                    i64::from(last.year() - first.year()) * 12 + i64::from(last.month() as u8)
-                        - i64::from(first.month() as u8)
+                    i64::from(last.year() - first.year()) * 12 + i64::from(last.month())
+                        - i64::from(first.month())
                         + 1
                 })?
             }
@@ -359,11 +460,8 @@ impl Period {
     /// year contains both transitions and is [`Normal`](DayKind::Normal).
     #[must_use]
     pub fn kind(&self) -> DayKind {
-        let wall = |t: OffsetDateTime| {
-            let l = to_berlin(t);
-            PrimitiveDateTime::new(l.date(), l.time())
-        };
-        let wall_span = wall(self.end) - wall(self.start);
+        let wall = |t: Timestamp| BERLIN.to_datetime(t);
+        let wall_span = wall(self.end).duration_since(wall(self.start));
         match self.duration().cmp(&wall_span) {
             std::cmp::Ordering::Less => DayKind::ShortDay,
             std::cmp::Ordering::Greater => DayKind::LongDay,
@@ -377,27 +475,20 @@ impl Period {
     /// `[t − 1 h, t + 1 h)` in UTC.
     ///
     /// ```rust
+    /// use jiff::civil::date;
     /// use metering::DayBoundary;
-    /// use time::macros::{date, datetime};
     ///
-    /// let autumn = DayBoundary::Strom.day(date!(2026 - 10 - 25)).unwrap();
-    /// assert_eq!(autumn.transition(), Some(datetime!(2026-10-25 1:00 UTC)));
-    /// assert_eq!(DayBoundary::Strom.day(date!(2026 - 07 - 20)).unwrap().transition(), None);
+    /// let autumn = DayBoundary::Strom.day(date(2026, 10, 25)).unwrap();
+    /// assert_eq!(autumn.transition().unwrap().to_string(), "2026-10-25T01:00:00Z");
+    /// assert_eq!(DayBoundary::Strom.day(date(2026, 7, 20)).unwrap().transition(), None);
     /// ```
     #[must_use]
-    pub fn transition(&self) -> Option<OffsetDateTime> {
-        let offset = |t: OffsetDateTime| to_berlin(t).offset();
-        let first = offset(self.start);
-        // Berlin transitions and period starts are whole hours.
-        let mut cursor = self.start;
-        while cursor < self.end {
-            let next = cursor + Duration::hours(1);
-            if next < self.end && offset(next) != first {
-                return Some(next);
-            }
-            cursor = next;
-        }
-        None
+    pub fn transition(&self) -> Option<Timestamp> {
+        BERLIN
+            .following(self.start)
+            .next()
+            .map(|t| t.timestamp())
+            .filter(|t| *t < self.end)
     }
 }
 
@@ -434,93 +525,92 @@ impl DayKind {
 }
 
 /// The same Berlin wall-clock time `days` calendar days earlier (unlike
-/// `Duration::days`, which is a fixed 24 h per day).
+/// subtracting `days × 24 h`).
 ///
 /// An ambiguous local time resolves to the earlier instant; a skipped one is
 /// pushed forward by the gap. `None` when the result leaves the supported
 /// years.
 ///
 /// ```rust
+/// use jiff::Timestamp;
 /// use metering::time::calendar;
-/// use time::macros::datetime;
 ///
-/// let back = calendar::shift_back_days(datetime!(2026-10-28 11:00 UTC), 7).unwrap();
-/// assert_eq!(back, datetime!(2026-10-21 10:00 UTC));
-/// assert_eq!((datetime!(2026-10-28 11:00 UTC) - back).whole_hours(), 169);
+/// let t: Timestamp = "2026-10-28T11:00Z".parse()?;
+/// let back = calendar::shift_back_days(t, 7).unwrap();
+/// assert_eq!(back.to_string(), "2026-10-21T10:00:00Z");
+/// assert_eq!((t - back).as_hours(), 169);
+/// # Ok::<(), jiff::Error>(())
 /// ```
 #[must_use]
-pub fn shift_back_days(instant: OffsetDateTime, days: i64) -> Option<OffsetDateTime> {
-    let local = to_berlin(instant);
-    let date = local.date().checked_sub(Duration::days(days))?;
-    supported(date.year()).then(|| resolve_local(PrimitiveDateTime::new(date, local.time())))
+pub fn shift_back_days(instant: Timestamp, days: i64) -> Option<Timestamp> {
+    let local = BERLIN.to_datetime(instant);
+    let date = local
+        .date()
+        .checked_sub(Span::new().try_days(days).ok()?)
+        .ok()?;
+    from_berlin(date.to_datetime(local.time()))
 }
 
 /// The same Berlin wall-clock time one year earlier; 29 February maps to
 /// 28 February. `None` when the result leaves the supported years.
 #[must_use]
-pub fn shift_back_one_year(instant: OffsetDateTime) -> Option<OffsetDateTime> {
-    let local = to_berlin(instant);
+pub fn shift_back_one_year(instant: Timestamp) -> Option<Timestamp> {
+    let local = BERLIN.to_datetime(instant);
     let date = local.date();
     let target_year = date.year().checked_sub(1)?;
-    if !supported(target_year) {
-        return None;
-    }
-    let day = date
-        .day()
-        .min(time::util::days_in_month(date.month(), target_year));
-    let shifted = Date::from_calendar_date(target_year, date.month(), day).ok()?;
-    Some(resolve_local(PrimitiveDateTime::new(shifted, local.time())))
+    let first = Date::new(target_year, date.month(), 1).ok()?;
+    let shifted = Date::new(
+        target_year,
+        date.month(),
+        date.day().min(first.days_in_month()),
+    )
+    .ok()?;
+    from_berlin(shifted.to_datetime(local.time()))
+}
+
+/// Whole days from `first` to `last` (negative when `last` is earlier).
+fn days_from_to(first: Date, last: Date) -> Option<i64> {
+    Some(i64::from(first.until(last).ok()?.get_days()))
 }
 
 /// Resolve a Berlin wall-clock time to its UTC instant: an ambiguous time
 /// takes the earlier instant, a skipped one is pushed forward by the gap
-/// (02:30 → 03:30, as `java.time` and `zoneinfo` do).
-fn resolve_local(naive: PrimitiveDateTime) -> OffsetDateTime {
-    let resolved = match naive.assume_timezone(berlin()) {
-        OffsetResult::Some(t) => t,
-        OffsetResult::Ambiguous(first, _) => first,
-        OffsetResult::None => {
-            // The offset in force a day earlier lands past the jump.
-            let before = naive.assume_utc() - Duration::days(1);
-            naive.assume_offset(berlin().get_offset_utc(&before).to_utc())
-        }
-    };
-    resolved.to_offset(UtcOffset::UTC)
+/// (`jiff`'s `compatible` disambiguation).
+fn resolve_local(naive: DateTime) -> Option<Timestamp> {
+    BERLIN.to_ambiguous_timestamp(naive).compatible().ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use time::macros::{date, datetime};
+    use crate::test_support::ts;
+    use jiff::civil::date;
 
     const STROM: DayBoundary = DayBoundary::Strom;
     const GAS: DayBoundary = DayBoundary::Gas;
 
     fn hours(p: Option<Period>) -> i64 {
-        p.unwrap().duration().whole_hours()
+        p.unwrap().duration().as_hours()
     }
 
     #[test]
     fn dst_transition_days_are_23_and_25_hours() {
-        assert_eq!(hours(STROM.day(date!(2026 - 03 - 29))), 23);
-        assert_eq!(hours(STROM.day(date!(2026 - 07 - 20))), 24);
-        assert_eq!(hours(STROM.day(date!(2026 - 10 - 25))), 25);
+        assert_eq!(hours(STROM.day(date(2026, 3, 29))), 23);
+        assert_eq!(hours(STROM.day(date(2026, 7, 20))), 24);
+        assert_eq!(hours(STROM.day(date(2026, 10, 25))), 25);
         let q = Resolution::QUARTER_HOUR;
-        assert_eq!(STROM.day(date!(2026 - 03 - 29)).unwrap().count(q), Some(92));
+        assert_eq!(STROM.day(date(2026, 3, 29)).unwrap().count(q), Some(92));
+        assert_eq!(STROM.day(date(2026, 10, 25)).unwrap().count(q), Some(100));
         assert_eq!(
-            STROM.day(date!(2026 - 10 - 25)).unwrap().count(q),
-            Some(100)
-        );
-        assert_eq!(
-            STROM.day(date!(2026 - 03 - 29)).unwrap().kind(),
+            STROM.day(date(2026, 3, 29)).unwrap().kind(),
             DayKind::ShortDay
         );
         assert_eq!(
-            STROM.day(date!(2026 - 10 - 25)).unwrap().kind(),
+            STROM.day(date(2026, 10, 25)).unwrap().kind(),
             DayKind::LongDay
         );
         assert_eq!(
-            STROM.day(date!(2026 - 07 - 20)).unwrap().kind(),
+            STROM.day(date(2026, 7, 20)).unwrap().kind(),
             DayKind::Normal
         );
     }
@@ -528,19 +618,10 @@ mod tests {
     #[test]
     fn months_and_years_count_quarter_hours_and_calendar_units() {
         let q = Resolution::QUARTER_HOUR;
+        assert_eq!(STROM.month(2026, 3).unwrap().count(q), Some(2_972));
+        assert_eq!(STROM.month(2026, 10).unwrap().count(q), Some(2_980));
         assert_eq!(
-            STROM.month(2026, Month::March).unwrap().count(q),
-            Some(2_972)
-        );
-        assert_eq!(
-            STROM.month(2026, Month::October).unwrap().count(q),
-            Some(2_980)
-        );
-        assert_eq!(
-            STROM
-                .month(2026, Month::March)
-                .unwrap()
-                .count(Resolution::Day),
+            STROM.month(2026, 3).unwrap().count(Resolution::Day),
             Some(31)
         );
         let y = STROM.year(2028).unwrap();
@@ -555,7 +636,7 @@ mod tests {
         // A day does not hold a whole number of months.
         assert_eq!(
             STROM
-                .day(date!(2026 - 01 - 01))
+                .day(date(2026, 1, 1))
                 .unwrap()
                 .count(Resolution::Month),
             None
@@ -565,31 +646,31 @@ mod tests {
     #[test]
     fn day_boundaries_are_local_not_utc() {
         assert_eq!(
-            STROM.day(date!(2026 - 01 - 15)).unwrap().start(),
-            datetime!(2026-01-14 23:00 UTC)
+            STROM.day(date(2026, 1, 15)).unwrap().start(),
+            ts("2026-01-14T23:00Z")
         );
         assert_eq!(
-            STROM.day(date!(2026 - 07 - 15)).unwrap().start(),
-            datetime!(2026-07-14 22:00 UTC)
+            STROM.day(date(2026, 7, 15)).unwrap().start(),
+            ts("2026-07-14T22:00Z")
         );
         assert_eq!(
-            GAS.day(date!(2026 - 07 - 15)).unwrap().start(),
-            datetime!(2026-07-15 4:00 UTC)
+            GAS.day(date(2026, 7, 15)).unwrap().start(),
+            ts("2026-07-15T04:00Z")
         );
     }
 
     #[test]
     fn days_tile_the_year_without_gaps() {
         for b in DayBoundary::ALL {
-            let mut d = date!(2026 - 01 - 01);
+            let mut d = date(2026, 1, 1);
             let mut prev_end = b.day(d).unwrap().start();
-            let mut total = Duration::ZERO;
+            let mut total = SignedDuration::ZERO;
             while d.year() == 2026 {
                 let p = b.day(d).unwrap();
                 assert_eq!(p.start(), prev_end, "{b} {d}");
                 prev_end = p.end();
                 total += p.duration();
-                d = d.next_day().unwrap();
+                d = d.tomorrow().unwrap();
             }
             assert_eq!(total, b.year(2026).unwrap().duration());
         }
@@ -597,50 +678,44 @@ mod tests {
 
     #[test]
     fn the_gastag_shifts_the_transition_to_saturday() {
-        assert_eq!(hours(GAS.day(date!(2026 - 10 - 24))), 25);
-        assert_eq!(hours(GAS.day(date!(2026 - 10 - 25))), 24);
-        assert_eq!(hours(GAS.day(date!(2026 - 03 - 28))), 23);
-        let m = GAS.month(2026, Month::March).unwrap();
-        assert_eq!(m.start(), datetime!(2026-03-01 5:00 UTC));
-        assert_eq!(m.end(), datetime!(2026-04-01 4:00 UTC));
+        assert_eq!(hours(GAS.day(date(2026, 10, 24))), 25);
+        assert_eq!(hours(GAS.day(date(2026, 10, 25))), 24);
+        assert_eq!(hours(GAS.day(date(2026, 3, 28))), 23);
+        let m = GAS.month(2026, 3).unwrap();
+        assert_eq!(m.start(), ts("2026-03-01T05:00Z"));
+        assert_eq!(m.end(), ts("2026-04-01T04:00Z"));
     }
 
     #[test]
     fn day_of_follows_the_boundary() {
         assert_eq!(
-            STROM.day_of(datetime!(2026-07-14 23:30 UTC)),
-            Some(date!(2026 - 07 - 15))
+            STROM.day_of(ts("2026-07-14T23:30Z")),
+            Some(date(2026, 7, 15))
         );
-        assert_eq!(
-            GAS.day_of(datetime!(2026-07-15 4:30 UTC)),
-            Some(date!(2026 - 07 - 15))
-        );
-        assert_eq!(
-            GAS.day_of(datetime!(2026-07-15 3:30 UTC)),
-            Some(date!(2026 - 07 - 14))
-        );
+        assert_eq!(GAS.day_of(ts("2026-07-15T04:30Z")), Some(date(2026, 7, 15)));
+        assert_eq!(GAS.day_of(ts("2026-07-15T03:30Z")), Some(date(2026, 7, 14)));
     }
 
     #[test]
     fn unsupported_years_answer_none_rather_than_a_substitute() {
-        assert!(STROM.day(date!(1899 - 12 - 31)).is_none());
-        assert!(STROM.day(date!(9999 - 01 - 01)).is_none());
-        assert!(STROM.day_of(datetime!(9999-12-31 23:59 UTC)).is_none());
+        assert!(STROM.day(date(1899, 12, 31)).is_none());
+        assert!(STROM.day(date(9999, 1, 1)).is_none());
+        assert!(STROM.day_of(Timestamp::MAX).is_none());
         assert!(STROM.year(9998).is_some());
         assert!(STROM.year(9999).is_none());
-        assert!(STROM.month(1899, Month::December).is_none());
-        assert!(STROM.day_of(datetime!(1850-06-01 0:00 UTC)).is_none());
-        assert!(shift_back_days(datetime!(1900-01-02 12:00 UTC), 5).is_none());
-        assert!(shift_back_one_year(datetime!(1900-06-01 12:00 UTC)).is_none());
+        assert!(STROM.month(1899, 12).is_none());
+        assert!(STROM.day_of(ts("1850-06-01T00:00Z")).is_none());
+        assert!(shift_back_days(ts("1900-01-02T12:00Z"), 5).is_none());
+        assert!(shift_back_one_year(ts("1900-06-01T12:00Z")).is_none());
     }
 
     #[test]
     fn buckets_snap_to_the_local_day_start_not_the_epoch() {
         let b = GAS
-            .bucket(datetime!(2026-01-15 5:30 UTC), Resolution::Hour)
+            .bucket(ts("2026-01-15T05:30Z"), Resolution::Hour)
             .unwrap();
-        assert_eq!(b.start(), datetime!(2026-01-15 5:00 UTC));
-        let day = STROM.day(date!(2026 - 10 - 25)).unwrap();
+        assert_eq!(b.start(), ts("2026-01-15T05:00Z"));
+        let day = STROM.day(date(2026, 10, 25)).unwrap();
         let mut t = day.start();
         let mut n = 0;
         while t < day.end() {
@@ -651,49 +726,49 @@ mod tests {
         }
         assert_eq!(n, 100);
         assert_eq!(
-            STROM.bucket(datetime!(2026-03-15 12:00 UTC), Resolution::Month),
-            STROM.month(2026, Month::March)
+            STROM.bucket(ts("2026-03-15T12:00Z"), Resolution::Month),
+            STROM.month(2026, 3)
         );
     }
 
     #[test]
     fn transitions_are_located_to_the_instant() {
         assert_eq!(
-            STROM.day(date!(2026 - 03 - 29)).unwrap().transition(),
-            Some(datetime!(2026-03-29 1:00 UTC))
+            STROM.day(date(2026, 3, 29)).unwrap().transition(),
+            Some(ts("2026-03-29T01:00Z"))
         );
         assert_eq!(
-            STROM.day(date!(2026 - 10 - 25)).unwrap().transition(),
-            Some(datetime!(2026-10-25 1:00 UTC))
+            STROM.day(date(2026, 10, 25)).unwrap().transition(),
+            Some(ts("2026-10-25T01:00Z"))
         );
-        assert_eq!(STROM.day(date!(2026 - 07 - 20)).unwrap().transition(), None);
+        assert_eq!(STROM.day(date(2026, 7, 20)).unwrap().transition(), None);
     }
 
     #[test]
     fn shifting_back_keeps_the_local_clock_time() {
         assert_eq!(
-            shift_back_one_year(datetime!(2026-07-15 10:00 UTC)),
-            Some(datetime!(2025-07-15 10:00 UTC))
+            shift_back_one_year(ts("2026-07-15T10:00Z")),
+            Some(ts("2025-07-15T10:00Z"))
         );
-        let leap = STROM.day(date!(2028 - 02 - 29)).unwrap().start();
+        let leap = STROM.day(date(2028, 2, 29)).unwrap().start();
         let back = shift_back_one_year(leap).unwrap();
-        assert_eq!(STROM.day_of(back), Some(date!(2027 - 02 - 28)));
+        assert_eq!(STROM.day_of(back), Some(date(2027, 2, 28)));
         assert_eq!(
-            shift_back_days(datetime!(2026-10-28 11:00 UTC), 7),
-            Some(datetime!(2026-10-21 10:00 UTC))
+            shift_back_days(ts("2026-10-28T11:00Z"), 7),
+            Some(ts("2026-10-21T10:00Z"))
         );
     }
 
     #[test]
     fn a_skipped_local_time_is_pushed_forward_by_the_gap() {
-        let back = shift_back_days(datetime!(2026-03-30 0:30 UTC), 1).unwrap();
-        assert_eq!(back, datetime!(2026-03-29 1:30 UTC));
+        let back = shift_back_days(ts("2026-03-30T00:30Z"), 1).unwrap();
+        assert_eq!(back, ts("2026-03-29T01:30Z"));
         assert_eq!(to_berlin(back).hour(), 3);
     }
 
     #[test]
     fn an_ambiguous_local_time_resolves_to_the_earlier_pass() {
-        let back = shift_back_days(datetime!(2026-10-26 1:30 UTC), 1).unwrap();
-        assert_eq!(back, datetime!(2026-10-25 0:30 UTC));
+        let back = shift_back_days(ts("2026-10-26T01:30Z"), 1).unwrap();
+        assert_eq!(back, ts("2026-10-25T00:30Z"));
     }
 }

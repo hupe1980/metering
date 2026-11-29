@@ -1,13 +1,18 @@
 //! How instants, dates and quantities travel, when the `serde` feature is on.
 //!
-//! | Format | Instant | Date | Quantity |
-//! |---|---|---|---|
-//! | JSON, YAML, TOML | `"2026-06-01T12:00:00Z"` — **RFC 3339** | `"2026-06-01"` — **ISO 8601** | `"12.345"` — the exact decimal string |
-//! | bincode, postcard, MessagePack | `time`'s compact tuple | as above | as above |
+//! One representation in **every** format — JSON, YAML, TOML, bincode,
+//! postcard, MessagePack alike:
 //!
-//! Instants and dates split on `is_human_readable`; `time`'s own
-//! `serde-human-readable` is not RFC 3339. A quantity does not split — see
-//! [`decimal`].
+//! | Instant | Date | Elapsed time | Quantity |
+//! |---|---|---|---|
+//! | `"2026-06-01T12:00:00Z"` — **RFC 3339**, UTC | `"2026-06-01"` — **ISO 8601** | `"PT23H"` — **ISO 8601** duration | `"12.345"` — the exact decimal string |
+//!
+//! Reading asks for a string, so a number is a type error rather than a guess
+//! at its epoch. An instant reads RFC 3339 and `jiff`'s RFC 9557 superset; an
+//! offset (`+02:00`) is normalised to the same instant, and a leap second
+//! (`23:59:60`, which EDI@Energy *Allgemeine Festlegungen* 6.1d Kap. 3.9
+//! admits) is **refused** — `jiff` would read it as `23:59:59`, one second
+//! early and indistinguishable from it.
 //!
 //! Every timestamp and quantity field names one of these modules rather than
 //! inheriting an impl whose format depends on feature unification;
@@ -15,100 +20,134 @@
 
 #![cfg(feature = "serde")]
 
-/// UTC instants as RFC 3339 in a human-readable format, compact otherwise.
+use core::fmt;
+use serde::de;
+
+/// A string-only visitor parsing with `parse`.
+struct TextVisitor<T> {
+    expecting: &'static str,
+    parse: fn(&str) -> Result<T, String>,
+}
+
+impl<T> de::Visitor<'_> for TextVisitor<T> {
+    type Value = T;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.expecting)
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<T, E> {
+        (self.parse)(value).map_err(E::custom)
+    }
+}
+
+/// `true` when the seconds field of the time after the date is `60`. The
+/// time follows the first `T`, `t` or space; its first six digits are
+/// `HHMMSS` in both the extended (`23:59:60`) and the basic (`235960`) form.
+fn is_leap_second(text: &str) -> bool {
+    let Some(separator) = text.find(['T', 't', ' ']) else {
+        return false;
+    };
+    let digits: Vec<u8> = text[separator + 1..]
+        .bytes()
+        .take_while(|b| b.is_ascii_digit() || *b == b':')
+        .filter(u8::is_ascii_digit)
+        .take(6)
+        .collect();
+    digits.get(4..6) == Some(b"60".as_slice())
+}
+
+/// UTC instants as RFC 3339 strings.
 pub(crate) mod rfc3339 {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
-    use time::OffsetDateTime;
-    use time::format_description::well_known::Rfc3339;
+    use jiff::Timestamp;
+    use serde::{Deserializer, Serializer};
 
     pub(crate) fn serialize<S: Serializer>(
-        value: &OffsetDateTime,
+        value: &Timestamp,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        if serializer.is_human_readable() {
-            let text = value.format(&Rfc3339).map_err(ser::Error::custom)?;
-            return serializer.serialize_str(&text);
+        serializer.collect_str(value)
+    }
+
+    pub(crate) fn parse(text: &str) -> Result<Timestamp, String> {
+        if super::is_leap_second(text) {
+            return Err(format!(
+                "{text:?} is a leap second, which an instant here cannot represent"
+            ));
         }
-        value.serialize(serializer)
+        text.parse().map_err(|e: jiff::Error| e.to_string())
     }
 
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
-    ) -> Result<OffsetDateTime, D::Error> {
-        if deserializer.is_human_readable() {
-            let text = <std::borrow::Cow<'_, str>>::deserialize(deserializer)?;
-            return OffsetDateTime::parse(&text, &Rfc3339).map_err(de::Error::custom);
-        }
-        OffsetDateTime::deserialize(deserializer)
+    ) -> Result<Timestamp, D::Error> {
+        deserializer.deserialize_str(super::TextVisitor {
+            expecting: "an RFC 3339 instant as a string, such as \"2026-06-01T12:00:00Z\"",
+            parse,
+        })
     }
+
+    /// Carries this representation through `Option`'s own impls.
+    #[derive(serde::Serialize, serde::Deserialize)]
+    #[serde(transparent)]
+    pub(super) struct Ts(#[serde(with = "self")] pub(super) Timestamp);
 }
 
 /// [`rfc3339`] for an optional instant.
 pub(crate) mod rfc3339_option {
+    use super::rfc3339::Ts;
+    use jiff::Timestamp;
     use serde::{Deserialize, Deserializer, Serializer};
-    use time::OffsetDateTime;
 
     #[expect(
         clippy::ref_option,
         reason = "the signature `serde(with)` requires of a serialize function"
     )]
     pub(crate) fn serialize<S: Serializer>(
-        value: &Option<OffsetDateTime>,
+        value: &Option<Timestamp>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         match value {
-            Some(instant) => serializer.serialize_some(&Wrapper(*instant)),
+            Some(instant) => serializer.serialize_some(&Ts(*instant)),
             None => serializer.serialize_none(),
         }
     }
 
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
-    ) -> Result<Option<OffsetDateTime>, D::Error> {
-        Ok(Option::<Wrapper>::deserialize(deserializer)?.map(|w| w.0))
+    ) -> Result<Option<Timestamp>, D::Error> {
+        Ok(Option::<Ts>::deserialize(deserializer)?.map(|w| w.0))
     }
-
-    /// Carries the one-field `serde(with)` through `Option`'s own impls.
-    #[derive(serde::Serialize, serde::Deserialize)]
-    #[serde(transparent)]
-    struct Wrapper(#[serde(with = "super::rfc3339")] OffsetDateTime);
 }
 
-/// Calendar dates as ISO 8601 (`2026-06-01`) in a human-readable format,
-/// compact otherwise.
+/// Calendar dates as ISO 8601 strings (`2026-06-01`).
 pub(crate) mod iso_date {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
-    use time::Date;
-    use time::format_description::BorrowedFormatItem;
-
-    /// `YYYY-MM-DD`; `Iso8601`'s default configuration would format time
-    /// components a [`Date`] does not have.
-    const FORMAT: &[BorrowedFormatItem<'_>] =
-        time::macros::format_description!("[year]-[month]-[day]");
+    use jiff::civil::Date;
+    use serde::{Deserializer, Serializer};
 
     pub(crate) fn serialize<S: Serializer>(value: &Date, serializer: S) -> Result<S::Ok, S::Error> {
-        if serializer.is_human_readable() {
-            let text = value.format(FORMAT).map_err(ser::Error::custom)?;
-            return serializer.serialize_str(&text);
-        }
-        value.serialize(serializer)
+        serializer.collect_str(value)
     }
 
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Date, D::Error> {
-        if deserializer.is_human_readable() {
-            let text = <std::borrow::Cow<'_, str>>::deserialize(deserializer)?;
-            return Date::parse(&text, FORMAT).map_err(de::Error::custom);
-        }
-        Date::deserialize(deserializer)
+        deserializer.deserialize_str(super::TextVisitor {
+            expecting: "an ISO 8601 date as a string, such as \"2026-06-01\"",
+            parse: |text| text.parse().map_err(|e: jiff::Error| e.to_string()),
+        })
     }
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    #[serde(transparent)]
+    pub(super) struct Day(#[serde(with = "self")] pub(super) Date);
 }
 
 /// [`iso_date`] for an optional date.
 pub(crate) mod iso_date_option {
+    use super::iso_date::Day;
+    use jiff::civil::Date;
     use serde::{Deserialize, Deserializer, Serializer};
-    use time::Date;
 
     #[expect(
         clippy::ref_option,
@@ -119,7 +158,7 @@ pub(crate) mod iso_date_option {
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         match value {
-            Some(date) => serializer.serialize_some(&Wrapper(*date)),
+            Some(date) => serializer.serialize_some(&Day(*date)),
             None => serializer.serialize_none(),
         }
     }
@@ -127,12 +166,31 @@ pub(crate) mod iso_date_option {
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Option<Date>, D::Error> {
-        Ok(Option::<Wrapper>::deserialize(deserializer)?.map(|w| w.0))
+        Ok(Option::<Day>::deserialize(deserializer)?.map(|w| w.0))
+    }
+}
+
+/// Elapsed time as an ISO 8601 duration string (`"PT23H"`, `"-PT1M30S"`),
+/// exact to the nanosecond.
+pub(crate) mod duration {
+    use jiff::SignedDuration;
+    use serde::{Deserializer, Serializer};
+
+    pub(crate) fn serialize<S: Serializer>(
+        value: &SignedDuration,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(value)
     }
 
-    #[derive(serde::Serialize, serde::Deserialize)]
-    #[serde(transparent)]
-    struct Wrapper(#[serde(with = "super::iso_date")] Date);
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<SignedDuration, D::Error> {
+        deserializer.deserialize_str(super::TextVisitor {
+            expecting: "an ISO 8601 duration as a string, such as \"PT23H\"",
+            parse: |text| text.parse().map_err(|e: jiff::Error| e.to_string()),
+        })
+    }
 }
 
 /// Quantities as their exact decimal string, in **every** format.
@@ -307,5 +365,21 @@ pub(crate) mod decimal_map {
             .into_iter()
             .map(|(key, d)| (key, d.0))
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_leap_second;
+
+    #[test]
+    fn a_leap_second_is_found_in_both_forms_and_only_in_the_seconds() {
+        assert!(is_leap_second("2016-12-31T23:59:60Z"));
+        assert!(is_leap_second("2016-12-31 23:59:60.5+00:00"));
+        assert!(is_leap_second("20161231T235960Z"));
+        assert!(!is_leap_second("2016-12-31T23:59:59Z"));
+        assert!(!is_leap_second("2016-12-31T23:59Z"));
+        assert!(!is_leap_second("2016-12-31T23:59:06Z"));
+        assert!(!is_leap_second("2016-12-31"));
     }
 }

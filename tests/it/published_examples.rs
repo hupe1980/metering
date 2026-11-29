@@ -6,10 +6,12 @@
 //! MiSpeL examples sit with the rest of the MiSpeL vectors in `eeg`, named
 //! `published_*`.
 
+use crate::support::ts;
+use jiff::SignedDuration;
+use jiff::civil::date;
 use metering::vee::validation::{Grade, Rule, Rules, validate};
 use metering::{DayBoundary, MeterInterval, ObisCode, QualityFlag, Resolution, Series};
 use rust_decimal::{Decimal, dec};
-use time::macros::{date, datetime};
 
 /// EDI@Energy *Allgemeine Festlegungen* 6.1d, Kap. 3.1, p. 29: the only
 /// `HHMM` values a spartenspezifische prozessuale Zeitangabe may carry —
@@ -27,23 +29,23 @@ use time::macros::{date, datetime};
 fn day_starts_are_the_four_codings_of_the_allgemeine_festlegungen() {
     let start = |b: DayBoundary, d| b.day(d).unwrap().start();
     assert_eq!(
-        start(DayBoundary::Strom, date!(2026 - 01 - 15)),
-        datetime!(2026-01-14 23:00 UTC),
+        start(DayBoundary::Strom, date(2026, 1, 15)),
+        ts("2026-01-14T23:00Z"),
         "2300"
     );
     assert_eq!(
-        start(DayBoundary::Strom, date!(2026 - 07 - 15)),
-        datetime!(2026-07-14 22:00 UTC),
+        start(DayBoundary::Strom, date(2026, 7, 15)),
+        ts("2026-07-14T22:00Z"),
         "2200"
     );
     assert_eq!(
-        start(DayBoundary::Gas, date!(2026 - 01 - 15)),
-        datetime!(2026-01-15 5:00 UTC),
+        start(DayBoundary::Gas, date(2026, 1, 15)),
+        ts("2026-01-15T05:00Z"),
         "0500"
     );
     assert_eq!(
-        start(DayBoundary::Gas, date!(2026 - 07 - 15)),
-        datetime!(2026-07-15 4:00 UTC),
+        start(DayBoundary::Gas, date(2026, 7, 15)),
+        ts("2026-07-15T04:00Z"),
         "0400"
     );
 }
@@ -58,29 +60,20 @@ fn day_starts_are_the_four_codings_of_the_allgemeine_festlegungen() {
 ///   (Strom) and `DTM+93:202111300500` (Gas).
 #[test]
 fn the_worked_examples_of_kap_3_1() {
-    let june = |b: DayBoundary| b.month(2021, time::Month::June).unwrap();
-    assert_eq!(
-        june(DayBoundary::Strom).start(),
-        datetime!(2021-05-31 22:00 UTC)
-    );
-    assert_eq!(
-        june(DayBoundary::Strom).end(),
-        datetime!(2021-06-30 22:00 UTC)
-    );
-    assert_eq!(
-        june(DayBoundary::Gas).start(),
-        datetime!(2021-06-01 4:00 UTC)
-    );
-    assert_eq!(june(DayBoundary::Gas).end(), datetime!(2021-07-01 4:00 UTC));
+    let june = |b: DayBoundary| b.month(2021, 6).unwrap();
+    assert_eq!(june(DayBoundary::Strom).start(), ts("2021-05-31T22:00Z"));
+    assert_eq!(june(DayBoundary::Strom).end(), ts("2021-06-30T22:00Z"));
+    assert_eq!(june(DayBoundary::Gas).start(), ts("2021-06-01T04:00Z"));
+    assert_eq!(june(DayBoundary::Gas).end(), ts("2021-07-01T04:00Z"));
 
     let start = |b: DayBoundary, d| b.day(d).unwrap().start();
     assert_eq!(
-        start(DayBoundary::Strom, date!(2021 - 11 - 30)),
-        datetime!(2021-11-29 23:00 UTC)
+        start(DayBoundary::Strom, date(2021, 11, 30)),
+        ts("2021-11-29T23:00Z")
     );
     assert_eq!(
-        start(DayBoundary::Gas, date!(2021 - 11 - 30)),
-        datetime!(2021-11-30 5:00 UTC)
+        start(DayBoundary::Gas, date(2021, 11, 30)),
+        ts("2021-11-30T05:00Z")
     );
 }
 
@@ -135,11 +128,11 @@ fn the_obis_value_groups_follow_the_codeliste() {
 /// validates clean — and a flat 96 on the autumn day is four missing.
 #[test]
 fn a_day_holds_92_96_or_100_quarter_hours() {
-    let now = datetime!(2027-01-01 0:00 UTC);
+    let now = ts("2027-01-01T00:00Z");
     for (date, count) in [
-        (date!(2026 - 03 - 29), 92),
-        (date!(2024 - 02 - 29), 96),
-        (date!(2026 - 10 - 25), 100),
+        (date(2026, 3, 29), 92),
+        (date(2024, 2, 29), 96),
+        (date(2026, 10, 25), 100),
     ] {
         let day = DayBoundary::Strom.day(date).unwrap();
         let slots = |n: i64| {
@@ -147,7 +140,7 @@ fn a_day_holds_92_96_or_100_quarter_hours() {
                 .map(|i| {
                     let v = Decimal::new(1000 + (i * 37) % 200, 3);
                     MeterInterval::quarter_hour(
-                        day.start() + time::Duration::minutes(15 * i),
+                        day.start() + SignedDuration::from_mins(15 * i),
                         v,
                         QualityFlag::Measured,
                     )

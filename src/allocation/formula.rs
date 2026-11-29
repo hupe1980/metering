@@ -46,12 +46,11 @@
 //! use metering::allocation::formula::{Formula, SplitFactor};
 //! use metering::{DayBoundary, Direction, MeloId, MeterInterval, QualityFlag, Resolution, Series};
 //! use rust_decimal::dec;
-//! use time::macros::datetime;
 //!
 //! let plant: MeloId = "DE0001234567890000000000000000001".parse()?;
 //! let tenant: MeloId = "DE0001234567890000000000000000002".parse()?;
 //! let one = |kwh| -> Result<Series, Box<dyn std::error::Error>> {
-//!     let iv = MeterInterval::quarter_hour(datetime!(2026-06-01 12:00 UTC), kwh, QualityFlag::Measured)?;
+//!     let iv = MeterInterval::quarter_hour("2026-06-01T12:00Z".parse()?, kwh, QualityFlag::Measured)?;
 //!     Ok(Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, vec![iv])?)
 //! };
 //! let (generation, consumption) = (one(dec!(100))?, one(dec!(20))?);
@@ -71,8 +70,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::num::NonZeroU32;
 
+use jiff::Timestamp;
 use rust_decimal::Decimal;
-use time::OffsetDateTime;
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -654,7 +653,7 @@ pub enum FormulaError {
         direction: FlowDirection,
         /// The first instant at which the grids differ; `None` when only the
         /// resolution or day boundary does.
-        at: Option<OffsetDateTime>,
+        at: Option<Timestamp>,
     },
     /// A register value below zero. MeLo values are non-negative (AWH p. 4);
     /// refusing a negative one is a crate rule.
@@ -665,7 +664,7 @@ pub enum FormulaError {
         /// The register.
         direction: FlowDirection,
         /// The interval start.
-        at: OffsetDateTime,
+        at: Timestamp,
     },
     /// A value exceeded `Decimal`'s range.
     #[error("step {step} overflows at {at}")]
@@ -673,7 +672,7 @@ pub enum FormulaError {
         /// The step.
         step: StepId,
         /// The interval start.
-        at: OffsetDateTime,
+        at: Timestamp,
     },
     /// The result series could not be formed (unreachable after the grid
     /// check).
@@ -733,7 +732,7 @@ pub struct ZeroDivisor {
     pub step: StepId,
     /// The interval start.
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))]
-    pub at: OffsetDateTime,
+    pub at: Timestamp,
 }
 
 /// What [`Formula::eval`] returns: the MaLo series and every interval at which
@@ -1134,7 +1133,7 @@ pub(crate) fn quotient(dividend: Decimal, divisor: Decimal) -> Option<Decimal> {
 }
 
 /// `Ok` when `b` is on `a`'s grid; otherwise the first differing instant.
-pub(crate) fn same_grid(a: &Series, b: &Series) -> Result<(), Option<OffsetDateTime>> {
+pub(crate) fn same_grid(a: &Series, b: &Series) -> Result<(), Option<Timestamp>> {
     let span = |iv: &MeterInterval| (iv.from(), iv.to());
     if let Some((x, y)) = a
         .iter()

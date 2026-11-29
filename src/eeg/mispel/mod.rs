@@ -32,7 +32,7 @@
 
 use std::collections::BTreeSet;
 
-use time::OffsetDateTime;
+use jiff::Timestamp;
 
 use crate::series::Series;
 
@@ -53,13 +53,13 @@ pub enum Gate<'a> {
     Always,
     /// Exactly the quarter-hours starting at these instants pass; instants
     /// outside the evaluated period are ignored.
-    Flagged(&'a BTreeSet<OffsetDateTime>),
+    Flagged(&'a BTreeSet<Timestamp>),
 }
 
 impl Gate<'_> {
     /// `true` when the quarter-hour starting at `at` passes.
     #[must_use]
-    pub fn passes(&self, at: OffsetDateTime) -> bool {
+    pub fn passes(&self, at: Timestamp) -> bool {
         match self {
             Self::Always => true,
             Self::Flagged(set) => set.contains(&at),

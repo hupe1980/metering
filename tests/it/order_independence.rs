@@ -22,6 +22,8 @@
 //! asserted over random input, for every function the crate makes the claim
 //! about.
 
+use jiff::civil::date;
+use jiff::{SignedDuration, Timestamp};
 use metering::allocation::session::{
     MeterSample, SessionSplitConfig, merge_sessions, split_session,
 };
@@ -41,12 +43,10 @@ use metering::{
 };
 use proptest::prelude::*;
 use rust_decimal::Decimal;
-use time::macros::{date, datetime};
-use time::{Duration, OffsetDateTime};
 
 /// The instant every generated series starts at — a Berlin midnight, so the
 /// daily and monthly grids line up with it.
-const BASE: OffsetDateTime = datetime!(2025-12-31 23:00 UTC);
+const BASE: Timestamp = crate::support::BERLIN_2026;
 
 /// One generated interval: which grid slot it sits on, what it carries, how
 /// good it is, and the key its shuffled position is derived from.
@@ -104,10 +104,10 @@ fn arb_series() -> impl Strategy<Value = Vec<Sample>> {
 }
 
 fn interval(sample: &Sample) -> MeterInterval {
-    let from = BASE + Duration::minutes(15 * sample.slot);
+    let from = BASE + SignedDuration::from_mins(15 * sample.slot);
     MeterInterval::new(
         from,
-        from + Duration::minutes(15),
+        from + SignedDuration::from_mins(15),
         sample.value,
         sample.quality,
     )
@@ -139,8 +139,8 @@ proptest! {
         let b = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, shuffled).unwrap();
         prop_assert_eq!(&a, &b);
 
-        let days = DayBoundary::Strom.day(date!(2026 - 01 - 01)).unwrap();
-        let rules = Rules::strom(days, BASE + Duration::days(2), None);
+        let days = DayBoundary::Strom.day(date(2026, 1, 1)).unwrap();
+        let rules = Rules::strom(days, BASE + SignedDuration::from_hours(48), None);
         let (ra, rb) = (validate(&a, &rules), validate(&b, &rules));
         prop_assert_eq!(&ra, &rb);
         let policy = Policy::strom(Bundesland::Be, SubstitutionReason::CommunicationFailure);
@@ -158,7 +158,7 @@ proptest! {
         let (ordered, shuffled) = both_orders(&samples);
         let zzd = Zaehlzeitdefinition::modul_3(
             "NB-14A-3",
-            date!(2026 - 01 - 01),
+            date(2026, 1, 1),
             (17 * 60, 20 * 60),
             (22 * 60, 6 * 60),
             &metering::billing::zaehlzeit::Quarter::ALL,
@@ -185,7 +185,7 @@ proptest! {
             .scan(Decimal::new(500_000, 0), |register, s| {
                 *register += s.value.abs();
                 Some(MeterReading {
-                    at: BASE + Duration::minutes(15 * s.slot),
+                    at: BASE + SignedDuration::from_mins(15 * s.slot),
                     value: *register,
                     quality: s.quality,
                     obis_code: None,
@@ -238,7 +238,7 @@ fn quarter_hours(values: &[Decimal]) -> Series {
         .enumerate()
         .map(|(i, v)| {
             MeterInterval::quarter_hour(
-                BASE + Duration::minutes(15 * i as i64),
+                BASE + SignedDuration::from_mins(15 * i as i64),
                 *v,
                 QualityFlag::Measured,
             )
@@ -292,11 +292,11 @@ proptest! {
     fn a_session_split_is_order_independent(
         steps in prop::collection::vec((1i64..5_000, 0i64..4_000), 1..6),
     ) {
-        let mut at = BASE + Duration::seconds(37);
+        let mut at = BASE + SignedDuration::from_secs(37);
         let mut reading = Decimal::ZERO;
         let mut samples = vec![MeterSample::new(at, reading)];
         for (step, milli) in steps {
-            at += Duration::seconds(step);
+            at += SignedDuration::from_secs(step);
             reading += Decimal::new(milli, 3);
             samples.push(MeterSample::new(at, reading));
         }
@@ -324,10 +324,10 @@ proptest! {
             .iter()
             .zip(energies.iter().cycle())
             .map(|(offset, energy)| {
-                let from = BASE + Duration::seconds(*offset);
+                let from = BASE + SignedDuration::from_secs(*offset);
                 let samples = [
                     MeterSample::new(from, Decimal::ZERO),
-                    MeterSample::new(from + Duration::minutes(37), *energy),
+                    MeterSample::new(from + SignedDuration::from_mins(37), *energy),
                 ];
                 split_session(&samples, &cfg).unwrap()
             })

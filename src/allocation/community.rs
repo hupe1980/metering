@@ -31,8 +31,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use jiff::Timestamp;
 use rust_decimal::Decimal;
-use time::OffsetDateTime;
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -129,10 +129,10 @@ impl Share {
 pub struct AllocationRow {
     /// Interval start.
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))]
-    pub from: OffsetDateTime,
+    pub from: Timestamp,
     /// Interval end.
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))]
-    pub to: OffsetDateTime,
+    pub to: Timestamp,
     /// The plant's metered generation, as supplied.
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal"))]
     pub generation: Decimal,
@@ -242,7 +242,7 @@ pub enum AllocationError {
     #[error("the allocation overflows at {at}")]
     Overflow {
         /// The interval start.
-        at: OffsetDateTime,
+        at: Timestamp,
     },
 }
 
@@ -263,17 +263,16 @@ pub enum AllocationError {
 /// use metering::allocation::community::{AllocationKey, ShareRounding, allocate};
 /// use metering::{DayBoundary, MeloId, MeterInterval, QualityFlag, Resolution, Series};
 /// use rust_decimal::dec;
-/// use time::macros::datetime;
 ///
 /// let one = |kwh| -> Result<Series, Box<dyn std::error::Error>> {
-///     let iv = MeterInterval::quarter_hour(datetime!(2026-06-01 12:00 UTC), kwh, QualityFlag::Measured)?;
+///     let iv = MeterInterval::quarter_hour("2026-06-01T12:00Z".parse()?, kwh, QualityFlag::Measured)?;
 ///     Ok(Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, vec![iv])?)
 /// };
 /// let t1: MeloId = "DE0001234567890000000000000000001".parse()?;
 /// let t2: MeloId = "DE0001234567890000000000000000002".parse()?;
 /// let (plant, a, b) = (one(dec!(10))?, one(dec!(1))?, one(dec!(3))?);
 ///
-/// let window = (datetime!(2026-06-01 12:00 UTC), datetime!(2026-06-01 12:15 UTC));
+/// let window = ("2026-06-01T12:00Z".parse()?, "2026-06-01T12:15Z".parse()?);
 /// let rows = allocate(window, &plant, &[(t1, &a), (t2, &b)], &AllocationKey::Proportional, ShareRounding::Quantity)?;
 /// let row = &rows[0];
 /// assert_eq!(row.allocated(), dec!(4));        // both capped by their own draw
@@ -283,7 +282,7 @@ pub enum AllocationError {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn allocate(
-    window: (OffsetDateTime, OffsetDateTime),
+    window: (Timestamp, Timestamp),
     plant: &Series,
     participants: &[(MeloId, &Series)],
     key: &AllocationKey,
@@ -461,13 +460,15 @@ fn divide(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::ts;
     use crate::time::calendar::DayBoundary;
     use crate::time::resolution::Resolution;
+    use jiff::SignedDuration;
     use rust_decimal::dec;
-    use time::Duration;
-    use time::macros::datetime;
 
-    const T0: OffsetDateTime = datetime!(2026-06-01 0:00 UTC);
+    fn t0() -> Timestamp {
+        ts("2026-06-01T00:00Z")
+    }
 
     fn qh(values: &[Decimal]) -> Series {
         let ivs = values
@@ -475,7 +476,7 @@ mod tests {
             .enumerate()
             .map(|(i, v)| {
                 MeterInterval::quarter_hour(
-                    T0 + Duration::minutes(15 * i as i64),
+                    t0() + SignedDuration::from_mins(15 * i as i64),
                     *v,
                     QualityFlag::Measured,
                 )
@@ -638,7 +639,7 @@ mod tests {
         let hourly = Series::new(
             Resolution::Hour,
             DayBoundary::Strom,
-            vec![MeterInterval::hour(T0, dec!(4), QualityFlag::Measured).unwrap()],
+            vec![MeterInterval::hour(t0(), dec!(4), QualityFlag::Measured).unwrap()],
         )
         .unwrap();
         assert_eq!(
@@ -652,7 +653,7 @@ mod tests {
             Err(AllocationError::Unavailable {
                 meter: AllocationSource::Participant(melo(1)),
                 reason: QuarterError::WrongGrid {
-                    at: T0,
+                    at: t0(),
                     resolution: Resolution::Hour,
                     boundary: DayBoundary::Strom
                 }
@@ -670,7 +671,7 @@ mod tests {
             Err(AllocationError::Unavailable {
                 meter: AllocationSource::Participant(melo(1)),
                 reason: QuarterError::Missing {
-                    at: T0 + Duration::minutes(45)
+                    at: t0() + SignedDuration::from_mins(45)
                 }
             })
         );
@@ -761,7 +762,7 @@ mod tests {
         let estimated = Series::new(
             Resolution::QUARTER_HOUR,
             DayBoundary::Strom,
-            vec![MeterInterval::quarter_hour(T0, dec!(1), QualityFlag::Estimated).unwrap()],
+            vec![MeterInterval::quarter_hour(t0(), dec!(1), QualityFlag::Estimated).unwrap()],
         )
         .unwrap();
         let rows = allocate(

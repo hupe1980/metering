@@ -92,7 +92,7 @@ fn scan_serde_fields(file: &str, text: &str) -> Vec<ScannedField> {
                             push(&mut found, variant, &ty, &format!("{attrs}{inline}"));
                         }
                     } else if rest.starts_with('{') && rest.contains('}') {
-                        // `Window { from: OffsetDateTime },` on one line.
+                        // `Window { from: Timestamp },` on one line.
                         let inner = &rest[1..rest.rfind('}').unwrap_or(rest.len())];
                         for part in split_top_level(inner) {
                             let (inline, decl) = strip_inline_attrs(part.trim());
@@ -215,7 +215,12 @@ fn src_serde_fields() -> Vec<ScannedField> {
 fn is_timestamp(ty: &str) -> bool {
     matches!(
         ty,
-        "OffsetDateTime" | "Option<OffsetDateTime>" | "Date" | "Option<Date>"
+        "Timestamp"
+            | "Option<Timestamp>"
+            | "Date"
+            | "Option<Date>"
+            | "SignedDuration"
+            | "Option<SignedDuration>"
     )
 }
 
@@ -248,10 +253,11 @@ fn bare_decimals(fields: &[ScannedField]) -> Vec<&str> {
 /// No timestamp field escapes the wire format.
 ///
 /// `src/wire.rs` only applies where a field asks for it, and a field that
-/// forgets falls silently back to `time`'s ordinal tuple — in JSON, in one
-/// struct, next to siblings that are RFC 3339 strings. Nothing fails to compile
-/// and nothing fails to round-trip; the format is just inconsistent, which is
-/// the worst kind of wire mistake to find later.
+/// forgets inherits `jiff`'s own impl — present only when some crate in the
+/// consumer's graph happens to enable `jiff/serde`, and without the leap-second
+/// refusal its siblings carry. The format then depends on feature unification
+/// rather than on this crate, which is the worst kind of wire mistake to find
+/// later.
 #[test]
 fn no_timestamp_field_escapes_the_wire_format() {
     let fields = src_serde_fields();
@@ -263,8 +269,8 @@ fn no_timestamp_field_escapes_the_wire_format() {
     let missing = bare_timestamps(&fields);
     assert!(
         missing.is_empty(),
-        "timestamp fields with no wire format, so they travel as `time`'s \
-         ordinal tuple while their siblings are RFC 3339: {missing:#?}",
+        "timestamp fields with no wire format, so their representation is \
+         whatever `jiff` features the consumer's graph unified to: {missing:#?}",
     );
 }
 
@@ -375,9 +381,9 @@ fn the_wire_scanners_catch_planted_violations() {
     derive(Serialize, Deserialize)
 )]
 pub struct Planted {
-    pub at: OffsetDateTime,
+    pub at: Timestamp,
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))]
-    pub until: OffsetDateTime,
+    pub until: Timestamp,
     value: Decimal,
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal"))]
     kept: Decimal,
@@ -393,9 +399,9 @@ struct Wrapped(#[serde(with = "crate::wire::decimal")] Decimal);
 pub enum Variants {
     Plain,
     Amount(Decimal),
-    Stamped(#[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))] OffsetDateTime),
-    At(OffsetDateTime, u8),
-    Window { from: OffsetDateTime },
+    Stamped(#[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))] Timestamp),
+    At(Timestamp, u8),
+    Window { from: Timestamp },
     Spread {
         weights: BTreeMap<MeloId, Decimal>,
     },
@@ -410,9 +416,9 @@ pub struct NotSerde {
     assert_eq!(
         bare_timestamps(&fields),
         [
-            "planted.rs: at: OffsetDateTime",
-            "planted.rs: At: OffsetDateTime",
-            "planted.rs: from: OffsetDateTime",
+            "planted.rs: at: Timestamp",
+            "planted.rs: At: Timestamp",
+            "planted.rs: from: Timestamp",
         ]
     );
     assert_eq!(
@@ -427,7 +433,8 @@ pub struct NotSerde {
 
     // Inside `wire.rs` a wrapper names its sibling module; elsewhere that is
     // not a wire format.
-    let wrapper = "#[derive(Serialize)]\nstruct Wrapper(#[serde(with = \"super::rfc3339\")] OffsetDateTime);\n";
+    let wrapper =
+        "#[derive(Serialize)]\nstruct Wrapper(#[serde(with = \"super::rfc3339\")] Timestamp);\n";
     assert!(bare_timestamps(&scan_serde_fields("wire.rs", wrapper)).is_empty());
     assert_eq!(
         bare_timestamps(&scan_serde_fields("other.rs", wrapper)).len(),

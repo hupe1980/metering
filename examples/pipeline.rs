@@ -19,20 +19,21 @@
 //! Two defects are planted in the readings: a six-digit register that wraps
 //! past 999 999, and a corrupt reading that makes two spans un-differenceable.
 
+use jiff::Timestamp;
+use jiff::civil::date;
 use metering::billing::zaehlzeit::{HT, NT, Quarter, RegisterSplit, ST, Zaehlzeitdefinition};
 use metering::series::reading::{LastgangConfig, MeterReading, to_lastgang};
 use metering::time::calendar;
 use metering::vee::substitute::{Policy, SubstitutionReason, substitute};
 use metering::vee::validation::{Grade, Rules, Severity, validate};
 use metering::{
-    DayBoundary, Resolution, Series, billing::aggregation::aggregate, time::holiday::Bundesland,
+    DayBoundary, Period, Resolution, Series, billing::aggregation::aggregate,
+    time::holiday::Bundesland,
 };
 use rust_decimal::Decimal;
-use time::Duration;
-use time::macros::{date, datetime};
 
 fn main() {
-    let day = date!(2026 - 10 - 25);
+    let day = date(2026, 10, 25);
     let liefertag = DayBoundary::Strom.day(day).expect("a supported year");
     let (period_from, period_to) = liefertag.range();
 
@@ -43,12 +44,12 @@ fn main() {
 
     println!(
         "Liefertag {day} — {} h, {expected} quarter-hours",
-        liefertag.duration().whole_hours()
+        liefertag.duration().as_hours()
     );
     println!("  {period_from} … {period_to} (UTC)\n");
 
     // ── 1. The Zählerstandsgang the gateway delivered ────────────────────────
-    let readings = build_zaehlerstandsgang(period_from, expected);
+    let readings = build_zaehlerstandsgang(liefertag);
     println!("1. Zählerstandsgang: {} readings", readings.len());
 
     // ── 2. Difference it into a Lastgang ─────────────────────────────────────
@@ -84,7 +85,9 @@ fn main() {
         .expect("readings on the quarter-hour grid");
     let rules = Rules::strom(
         liefertag,
-        datetime!(2026-11-01 0:00 UTC),
+        "2026-11-01T00:00Z"
+            .parse::<Timestamp>()
+            .expect("an RFC 3339 instant"),
         Some(Decimal::from(30)),
     );
     let report = validate(&series, &rules);
@@ -141,7 +144,7 @@ fn main() {
     // and Q4 only (the Netzbetreiber's Wahlrecht).
     let zzd = Zaehlzeitdefinition::modul_3(
         "NB-14A-3",
-        date!(2026 - 01 - 01),
+        date(2026, 1, 1),
         (17 * 60, 20 * 60), // Hochtarif   17:00–20:00 local
         (22 * 60, 6 * 60),  // Niedertarif 22:00–06:00 local, wrapping
         &[Quarter::Q1, Quarter::Q4],
@@ -174,14 +177,17 @@ fn main() {
     check_invariants(&filled.series, &period, &registers, expected);
 }
 
-/// A day of quarter-hourly Zählerstände with two planted defects.
-fn build_zaehlerstandsgang(start: time::OffsetDateTime, count: u32) -> Vec<MeterReading> {
+/// A day of quarter-hourly Zählerstände — one at the start of every
+/// quarter-hour and one at the day's end — with two planted defects.
+fn build_zaehlerstandsgang(day: Period) -> Vec<MeterReading> {
     // A six-digit register close to its 999 999 ceiling, so it wraps mid-day.
     let mut register = Decimal::from(999_988);
 
-    (0..=count)
-        .map(|i| {
-            let at = start + Duration::minutes(15 * i64::from(i));
+    day.intervals(Resolution::QUARTER_HOUR)
+        .map(|slot| slot.start())
+        .chain(std::iter::once(day.end()))
+        .enumerate()
+        .map(|(i, at)| {
             // A plausible household-ish profile: quiet at night, busier by day.
             let local_hour = calendar::to_berlin(at).hour();
             let step = match local_hour {

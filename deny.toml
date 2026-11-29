@@ -15,8 +15,6 @@ ignore       = []
 # added deliberately, never by wildcard.
 allow = ["MIT", "Apache-2.0", "Unicode-3.0"]
 confidence-threshold = 0.93
-# The one non-MIT/Apache license in the graph, scoped to the crate carrying it.
-exceptions = [{ crate = "time-tz", allow = ["BSD-3-Clause"] }]
 
 [bans]
 # Duplicates are a build-time cost, not a defect: report, don't fail.

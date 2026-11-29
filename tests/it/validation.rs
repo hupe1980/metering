@@ -1,19 +1,19 @@
 //! Property tests for validation and substitution on a `Series`.
 
+use jiff::civil::date;
+use jiff::{SignedDuration, Timestamp};
 use metering::time::holiday::Bundesland;
 use metering::vee::substitute::{Policy, SubstitutionReason, substitute};
 use metering::vee::validation::{Grade, Rule, Rules, Severity, validate};
 use metering::{DayBoundary, MeterInterval, Period, QualityFlag, Resolution, Series};
 use proptest::prelude::*;
 use rust_decimal::Decimal;
-use time::macros::{date, datetime};
-use time::{Duration, OffsetDateTime};
 
 fn day() -> Period {
-    DayBoundary::Strom.day(date!(2026 - 06 - 03)).unwrap()
+    DayBoundary::Strom.day(date(2026, 6, 3)).unwrap()
 }
 
-const NOW: OffsetDateTime = datetime!(2027-01-01 0:00 UTC);
+const NOW: Timestamp = crate::support::UTC_2027;
 
 fn arb_kwh() -> impl Strategy<Value = Decimal> {
     (0i64..100_000).prop_map(|n| Decimal::new(n, 3))
@@ -27,7 +27,7 @@ fn series(values: &[Option<Decimal>], quality: QualityFlag) -> Series {
         .filter_map(|(i, v)| {
             v.map(|v| {
                 MeterInterval::quarter_hour(
-                    day().start() + Duration::minutes(15 * i as i64),
+                    day().start() + SignedDuration::from_mins(15 * i as i64),
                     v,
                     quality,
                 )
@@ -62,8 +62,8 @@ proptest! {
     fn faulty_values_are_errors(n in 1usize..=96) {
         let values: Vec<_> = (0..96).map(|i| (i < n).then_some(Decimal::ONE)).collect();
         let report = validate(&series(&values, QualityFlag::Faulty), &Rules::strom(day(), NOW, None));
-        let covered: Duration = report.by_rule(Rule::NonBillable).map(|f| f.to - f.from).sum();
-        prop_assert_eq!(covered, Duration::minutes(15 * n as i64));
+        let covered: SignedDuration = report.by_rule(Rule::NonBillable).map(|f| f.to - f.from).sum();
+        prop_assert_eq!(covered, SignedDuration::from_mins(15 * n as i64));
         prop_assert!(report.grade() >= Grade::C);
     }
 
@@ -88,7 +88,7 @@ proptest! {
         let rules = Rules::strom(day(), NOW, None);
         let report = validate(&s, &rules);
         let policy = Policy::strom(Bundesland::Be, SubstitutionReason::CommunicationFailure)
-            .short(Duration::hours(24))
+            .short(SignedDuration::from_hours(24))
             .anchor(start, end)
             .unwrap();
         let filled = substitute(&s, &report, &policy).unwrap();

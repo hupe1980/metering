@@ -22,11 +22,13 @@
 //! spellings is a value whose stored keys can disagree with each other;
 //! the `string_canonicalisation` module holds that property under proptest.
 
+use crate::support::ts;
+use jiff::SignedDuration;
+use jiff::civil::date;
 use metering::{
     MeterInterval, ObisCode, QualityFlag, Resolution, Sparte, Unit, vee::validation::Grade,
 };
 use rust_decimal::dec;
-use time::macros::datetime;
 
 /// Serialise to a compact JSON string.
 fn json<T: serde::Serialize>(value: &T) -> String {
@@ -142,8 +144,8 @@ fn quality_grade_is_a_single_letter() {
 #[test]
 fn meter_interval_field_names_are_stable() {
     let iv = MeterInterval::new(
-        datetime!(2026-01-01 0:00 UTC),
-        datetime!(2026-01-01 0:15 UTC),
+        ts("2026-01-01T00:00Z"),
+        ts("2026-01-01T00:15Z"),
         dec!(2.5),
         QualityFlag::Measured,
     )
@@ -351,7 +353,7 @@ fn allocation_tags_are_pinned() {
     );
     assert_eq!(json(&Bilanzierungsmethode::Rlm), r#""RLM""#);
 
-    let sample = MeterSample::new(datetime!(2026-06-01 12:15 UTC), dec!(1006.5));
+    let sample = MeterSample::new(ts("2026-06-01T12:15Z"), dec!(1006.5));
     assert_eq!(
         json(&sample),
         r#"{"at":"2026-06-01T12:15:00Z","reading":"1006.5"}"#
@@ -363,9 +365,8 @@ fn allocation_tags_are_pinned() {
 fn meter_reading_field_names_are_stable() {
     use metering::series::reading::MeterReading;
     use rust_decimal::dec;
-    use time::macros::datetime;
 
-    let reading = MeterReading::measured(datetime!(2026-06-01 0:00 UTC), dec!(14230.5));
+    let reading = MeterReading::measured(ts("2026-06-01T00:00Z"), dec!(14230.5));
     let encoded = serde_json::to_string(&reading).unwrap();
     for field in ["at", "value", "quality", "obis_code"] {
         assert!(
@@ -607,12 +608,8 @@ fn community_allocation_field_names_are_stable() {
             Resolution::QUARTER_HOUR,
             DayBoundary::Strom,
             vec![
-                MeterInterval::quarter_hour(
-                    datetime!(2026-06-01 12:00 UTC),
-                    kwh,
-                    QualityFlag::Measured,
-                )
-                .unwrap(),
+                MeterInterval::quarter_hour(ts("2026-06-01T12:00Z"), kwh, QualityFlag::Measured)
+                    .unwrap(),
             ],
         )
         .unwrap()
@@ -655,8 +652,8 @@ fn instants_are_rfc3339_and_dates_are_iso8601() {
     use metering::series::reading::MeterReading;
 
     let iv = MeterInterval::new(
-        datetime!(2026-06-01 12:00 UTC),
-        datetime!(2026-06-01 12:15 UTC),
+        ts("2026-06-01T12:00Z"),
+        ts("2026-06-01T12:15Z"),
         dec!(2.5),
         QualityFlag::Measured,
     )
@@ -668,15 +665,12 @@ fn instants_are_rfc3339_and_dates_are_iso8601() {
     );
 
     // A sub-second instant keeps its precision.
-    let precise = MeterReading::measured(datetime!(2026-10-25 00:30:15.25 UTC), dec!(1000));
+    let precise = MeterReading::measured(ts("2026-10-25T00:30:15.25Z"), dec!(1000));
     let value: serde_json::Value = serde_json::from_str(&json(&precise)).unwrap();
     assert_eq!(value["at"], "2026-10-25T00:30:15.25Z");
 
     // Every instant-bearing type, not just the hot one.
-    let pq = PowerQualityInterval::empty(
-        datetime!(2026-06-01 0:00 UTC),
-        datetime!(2026-06-01 0:10 UTC),
-    );
+    let pq = PowerQualityInterval::empty(ts("2026-06-01T00:00Z"), ts("2026-06-01T00:10Z"));
     let value: serde_json::Value = serde_json::from_str(&json(&pq)).unwrap();
     assert_eq!(value["from"], "2026-06-01T00:00:00Z");
 
@@ -706,13 +700,13 @@ fn timestamps_round_trip_through_json_and_postcard() {
     use metering::series::reading::MeterReading;
 
     let iv = MeterInterval::new(
-        datetime!(2026-06-01 12:00 UTC),
-        datetime!(2026-06-01 12:15 UTC),
+        ts("2026-06-01T12:00Z"),
+        ts("2026-06-01T12:15Z"),
         dec!(2.5),
         QualityFlag::Measured,
     )
     .unwrap();
-    let reading = MeterReading::measured(datetime!(2026-03-29 01:00 UTC), dec!(42.125));
+    let reading = MeterReading::measured(ts("2026-03-29T01:00Z"), dec!(42.125));
 
     macro_rules! both_ways {
         ($value:expr) => {{
@@ -732,18 +726,24 @@ fn timestamps_round_trip_through_json_and_postcard() {
     let interval_bytes = both_ways!(iv);
     both_ways!(reading);
 
-    // The binary form is the compact tuple, not the string: an RFC 3339
-    // timestamp is twenty bytes, and `MeterInterval` carries two of them. The
-    // split on `is_human_readable` is what keeps the hot type cheap in the
-    // formats a binary encoding is chosen for.
-    assert!(
-        !interval_bytes.windows(4).any(|w| w == b"2026"),
-        "postcard must not carry the textual year: {interval_bytes:?}",
-    );
-    assert!(
-        interval_bytes.len() < 40,
-        "two instants, a Decimal and two enums in {} bytes",
-        interval_bytes.len(),
+    // The binary form is the same text as JSON's — one representation in every
+    // format (`crate::wire`): each instant is its RFC 3339 string behind a
+    // length prefix, the decimal its exact string, the flag its name, and the
+    // absent OBIS code postcard's `None`.
+    let mut expected = Vec::new();
+    for text in [
+        "2026-06-01T12:00:00Z",
+        "2026-06-01T12:15:00Z",
+        "2.5",
+        "MEASURED",
+    ] {
+        expected.push(u8::try_from(text.len()).unwrap());
+        expected.extend_from_slice(text.as_bytes());
+    }
+    expected.push(0);
+    assert_eq!(
+        interval_bytes, expected,
+        "postcard carries the wire strings"
     );
 }
 
@@ -760,8 +760,8 @@ fn the_hot_types_survive_a_binary_format_and_the_tagged_ones_do_not() {
 
     // Hot path: intervals, channels, readings.
     let iv = MeterInterval::new(
-        datetime!(2026-06-01 12:00 UTC),
-        datetime!(2026-06-01 12:15 UTC),
+        ts("2026-06-01T12:00Z"),
+        ts("2026-06-01T12:15Z"),
         dec!(2.5),
         QualityFlag::Measured,
     )
@@ -783,7 +783,7 @@ fn the_hot_types_survive_a_binary_format_and_the_tagged_ones_do_not() {
     // feature selection says, which is the point: this crate does not reach
     // across the build graph to decide that.
     let negative = metering::series::reading::MeterReading::measured(
-        datetime!(2026-06-01 0:00 UTC),
+        ts("2026-06-01T00:00Z"),
         dec!(-12345.6789),
     );
     let bytes = postcard::to_allocvec(&negative).expect("serialises");
@@ -813,8 +813,8 @@ fn the_hot_types_survive_a_binary_format_and_the_tagged_ones_do_not() {
 #[test]
 fn a_quantity_is_a_string_and_a_json_number_is_refused() {
     let interval = MeterInterval::new(
-        datetime!(2026-06-01 12:00 UTC),
-        datetime!(2026-06-01 12:15 UTC),
+        ts("2026-06-01T12:00Z"),
+        ts("2026-06-01T12:15Z"),
         dec!(2.50),
         QualityFlag::Measured,
     )
@@ -922,7 +922,7 @@ fn every_quantity_round_trips_through_json_and_postcard() {
 
     proptest!(|(value in quantity)| {
         let reading = metering::series::reading::MeterReading::measured(
-            datetime!(2026-06-01 0:00 UTC),
+            ts("2026-06-01T00:00Z"),
             value,
         );
 
@@ -946,13 +946,12 @@ fn every_quantity_round_trips_through_json_and_postcard() {
 fn a_validation_report_round_trips() {
     use metering::vee::validation::{Report, Rules, validate};
     use metering::{DayBoundary, Series};
-    use time::macros::{date, datetime};
 
-    let day = DayBoundary::Strom.day(date!(2026 - 06 - 01)).unwrap();
+    let day = DayBoundary::Strom.day(date(2026, 6, 1)).unwrap();
     let ivs = (0..95)
         .map(|i| {
             MeterInterval::quarter_hour(
-                day.start() + time::Duration::minutes(15 * i),
+                day.start() + SignedDuration::from_mins(15 * i),
                 dec!(1.5),
                 QualityFlag::Measured,
             )
@@ -960,14 +959,53 @@ fn a_validation_report_round_trips() {
         })
         .collect();
     let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, ivs).unwrap();
-    let report = validate(
-        &series,
-        &Rules::strom(day, datetime!(2026-07-01 0:00 UTC), None),
-    );
+    let report = validate(&series, &Rules::strom(day, ts("2026-07-01T00:00Z"), None));
     let json = serde_json::to_string(&report).unwrap();
     assert!(json.contains(r#""rule":"GAP""#), "{json}");
     assert!(json.contains(r#""from":"2026-06-01T21:45:00Z""#), "{json}");
     assert_eq!(serde_json::from_str::<Report>(&json).unwrap(), report);
     let bytes = postcard::to_allocvec(&report).unwrap();
     assert_eq!(postcard::from_bytes::<Report>(&bytes).unwrap(), report);
+}
+
+/// An instant is read back from a string only: an offset becomes the same
+/// instant, a number is a type error, and a leap second — which `jiff` would
+/// read as `:59` — is refused, in JSON and in postcard alike.
+#[test]
+fn an_instant_on_the_wire_is_read_strictly() {
+    use metering::{DayBoundary, Period};
+
+    let day = DayBoundary::Strom.day(date(2026, 3, 29)).unwrap();
+    let json = serde_json::to_string(&day).unwrap();
+    assert_eq!(
+        json,
+        r#"{"start":"2026-03-28T23:00:00Z","end":"2026-03-29T22:00:00Z","boundary":"STROM"}"#
+    );
+    // The same period written with Berlin offsets.
+    let offsets = r#"{"start":"2026-03-29T00:00:00+01:00","end":"2026-03-30T00:00:00+02:00","boundary":"STROM"}"#;
+    assert_eq!(serde_json::from_str::<Period>(offsets).unwrap(), day);
+    // A number is not an instant.
+    let number = r#"{"start":1774738800,"end":"2026-03-29T22:00:00Z","boundary":"STROM"}"#;
+    assert!(serde_json::from_str::<Period>(number).is_err());
+    // A leap second is refused, never read as 23:59:59.
+    let leap =
+        r#"{"start":"2016-12-31T23:59:60Z","end":"2017-01-01T23:00:00Z","boundary":"STROM"}"#;
+    let error = serde_json::from_str::<Period>(leap)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("leap second"), "{error}");
+    // postcard carries the same string, so the same refusal holds there.
+    let bytes = postcard::to_allocvec(&day).unwrap();
+    assert!(
+        bytes.windows(20).any(|w| w == b"2026-03-28T23:00:00Z"),
+        "postcard carries the RFC 3339 text"
+    );
+    assert_eq!(postcard::from_bytes::<Period>(&bytes).unwrap(), day);
+    let at = bytes
+        .windows(20)
+        .position(|w| w == b"2026-03-28T23:00:00Z")
+        .unwrap();
+    let mut leap_bytes = bytes.clone();
+    leap_bytes[at..at + 20].copy_from_slice(b"2016-12-31T23:59:60Z");
+    assert!(postcard::from_bytes::<Period>(&leap_bytes).is_err());
 }

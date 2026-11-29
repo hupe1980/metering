@@ -32,13 +32,14 @@ self-referencing step, a cycle, an empty step, and an unreferenced step.
 ```rust
 use metering::allocation::formula::{Formula, SplitFactor};
 use metering::{DayBoundary, Direction, MeloId, MeterInterval, QualityFlag, Resolution, Series};
+use jiff::Timestamp;
 use rust_decimal::dec;
-use time::macros::datetime;
 
 let plant: MeloId = "DE0001234567890000000000000000001".parse().unwrap();
 let tenant: MeloId = "DE0001234567890000000000000000002".parse().unwrap();
+let noon: Timestamp = "2026-06-01T12:00Z".parse()?;
 let one = |kwh| {
-    let iv = MeterInterval::quarter_hour(datetime!(2026-06-01 12:00 UTC), kwh, QualityFlag::Measured).unwrap();
+    let iv = MeterInterval::quarter_hour(noon, kwh, QualityFlag::Measured).unwrap();
     Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, vec![iv]).unwrap()
 };
 let (generation, consumption) = (one(dec!(100)), one(dec!(20)));
@@ -53,6 +54,7 @@ let out = formula
     })
     .unwrap();
 assert_eq!(out.series.as_slice()[0].value(), dec!(10.0));
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 ## § 42b — Gemeinschaftliche Gebäudeversorgung
@@ -86,9 +88,8 @@ remains in the residual.
 use metering::allocation::community::{AllocationKey, ShareRounding, allocate};
 use metering::{DayBoundary, MeloId, MeterInterval, QualityFlag, Resolution, Series};
 use rust_decimal::dec;
-use time::macros::datetime;
 
-let window = (datetime!(2026-06-01 12:00 UTC), datetime!(2026-06-01 12:15 UTC));
+let window = ("2026-06-01T12:00Z".parse()?, "2026-06-01T12:15Z".parse()?);
 let one = |kwh| {
     let iv = MeterInterval::quarter_hour(window.0, kwh, QualityFlag::Measured)?;
     Ok::<_, Box<dyn std::error::Error>>(Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, vec![iv])?)
@@ -139,17 +140,17 @@ readings is `Measured`; one split pro rata is `Estimated`. Slots come from
 use metering::allocation::session::{MeterSample, SessionSplitConfig, split_session};
 use metering::QualityFlag;
 use rust_decimal::dec;
-use time::macros::datetime;
 
 // Meter start 12:07, clock-aligned values at 12:15 and 12:30, stop 12:37.
 let samples = [
-    MeterSample::new(datetime!(2026-06-01 12:07 UTC), dec!(998)),
-    MeterSample::new(datetime!(2026-06-01 12:15 UTC), dec!(1000)),
-    MeterSample::new(datetime!(2026-06-01 12:30 UTC), dec!(1006)),
-    MeterSample::new(datetime!(2026-06-01 12:37 UTC), dec!(1008)),
+    MeterSample::new("2026-06-01T12:07Z".parse()?, dec!(998)),
+    MeterSample::new("2026-06-01T12:15Z".parse()?, dec!(1000)),
+    MeterSample::new("2026-06-01T12:30Z".parse()?, dec!(1006)),
+    MeterSample::new("2026-06-01T12:37Z".parse()?, dec!(1008)),
 ];
 let series = split_session(&samples, &SessionSplitConfig::quarter_hourly()).unwrap();
 assert_eq!(series.as_slice()[1].value(), dec!(6));
 assert!(series.iter().all(|s| s.quality() == QualityFlag::Measured));
 assert_eq!(series.billable_total(), Some(dec!(10)));
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```

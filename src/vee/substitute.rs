@@ -30,15 +30,16 @@
 //! use metering::prelude::*;
 //! use metering::time::holiday::Bundesland;
 //! use metering::vee::substitute::{Method, SubstitutionReason};
-//! use time::{Duration, macros::{date, datetime}};
 //!
-//! let day = DayBoundary::Strom.day(date!(2026 - 06 - 01)).unwrap();
-//! let slots = (0..96)
-//!     .filter(|i| !(40..44).contains(i)) // one hour missing
-//!     .map(|i| MeterInterval::quarter_hour(day.start() + Duration::minutes(15 * i), dec!(1), QualityFlag::Measured))
+//! let day = DayBoundary::Strom.day(date(2026, 6, 1)).unwrap();
+//! let slots = day
+//!     .intervals(Resolution::QUARTER_HOUR)
+//!     .enumerate()
+//!     .filter(|(i, _)| !(40..44).contains(i)) // one hour missing
+//!     .map(|(_, slot)| MeterInterval::quarter_hour(slot.start(), dec!(1), QualityFlag::Measured))
 //!     .collect::<Result<Vec<_>, _>>()?;
 //! let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots)?;
-//! let report = validate(&series, &Rules::strom(day, datetime!(2026-07-01 0:00 UTC), None));
+//! let report = validate(&series, &Rules::strom(day, "2026-07-01T00:00Z".parse()?, None));
 //!
 //! let policy = Policy::strom(Bundesland::Be, SubstitutionReason::CommunicationFailure);
 //! let filled = substitute(&series, &report, &policy)?;
@@ -51,8 +52,8 @@
 
 use std::collections::BTreeMap;
 
+use jiff::{SignedDuration, Timestamp};
 use rust_decimal::Decimal;
-use time::{Duration, OffsetDateTime};
 
 use crate::precision::{SUBSTITUTE_DP, SUBSTITUTE_STRATEGY};
 use crate::series::interval::{MeterInterval, QualityFlag, Sparte};
@@ -374,17 +375,17 @@ pub enum PolicyError {
     #[error("the anchor's end reading at {end} is not after its start at {start}")]
     AnchorReversed {
         /// The start reading's instant.
-        start: OffsetDateTime,
+        start: Timestamp,
         /// The end reading's instant.
-        end: OffsetDateTime,
+        end: Timestamp,
     },
     /// The register decreased; resolve a rollover with [`consumption_between`](crate::series::reading::consumption_between).
     #[error("the register decreased between {start} and {end}")]
     AnchorDecreasing {
         /// The start reading's instant.
-        start: OffsetDateTime,
+        start: Timestamp,
         /// The end reading's instant.
-        end: OffsetDateTime,
+        end: Timestamp,
     },
 }
 
@@ -397,10 +398,10 @@ pub struct Policy {
     sparte: Sparte,
     land: Bundesland,
     reason: SubstitutionReason,
-    short: Duration,
+    short: SignedDuration,
     days: usize,
     hold: bool,
-    outages: Vec<(OffsetDateTime, OffsetDateTime)>,
+    outages: Vec<(Timestamp, Timestamp)>,
     anchor: Option<(MeterReading, MeterReading)>,
     history: Option<Series>,
 }
@@ -413,7 +414,7 @@ impl Policy {
             sparte,
             land,
             reason,
-            short: Duration::hours(2),
+            short: SignedDuration::from_hours(2),
             days: 3,
             hold: false,
             outages: Vec::new(),
@@ -435,9 +436,9 @@ impl Policy {
     }
 
     /// The longest gap that is interpolated, inclusive; default 2 h (MeteringCode 2006
-    /// A8.2.2.1: *≤ 2 Stunden*; § 55 Abs. 2 Z 1 ElWG: *weniger als zwei Stunden*). `Duration::ZERO` switches it off.
+    /// A8.2.2.1: *≤ 2 Stunden*; § 55 Abs. 2 Z 1 ElWG: *weniger als zwei Stunden*). `SignedDuration::ZERO` switches it off.
     #[must_use]
-    pub const fn short(mut self, max_gap: Duration) -> Self {
+    pub const fn short(mut self, max_gap: SignedDuration) -> Self {
         self.short = max_gap;
         self
     }
@@ -464,7 +465,7 @@ impl Policy {
 
     /// A confirmed supply interruption over `[from, to)`, filled with zeros (MeteringCode 2006 A7.1.2.2).
     #[must_use]
-    pub fn outage(mut self, from: OffsetDateTime, to: OffsetDateTime) -> Self {
+    pub fn outage(mut self, from: Timestamp, to: Timestamp) -> Self {
         self.outages.push((from, to));
         self
     }
@@ -510,9 +511,9 @@ impl Policy {
 #[non_exhaustive]
 pub struct Substitute {
     /// Slot start (UTC).
-    pub from: OffsetDateTime,
+    pub from: Timestamp,
     /// Slot end (UTC, exclusive).
-    pub to: OffsetDateTime,
+    pub to: Timestamp,
     /// The value written into the series.
     pub value: Decimal,
     /// How it was produced.
@@ -522,9 +523,9 @@ pub struct Substitute {
     /// `STS+Z40`.
     pub reason: SubstitutionReason,
     /// Length of the gap (or rejected run) the slot belongs to.
-    pub gap: Duration,
+    pub gap: SignedDuration,
     /// Start instants of the values it was formed from.
-    pub references: Vec<OffsetDateTime>,
+    pub references: Vec<Timestamp>,
     /// The value it replaced, for a rejected slot.
     pub original: Option<Decimal>,
     /// `true` when rescaled to a register advance.
@@ -559,9 +560,9 @@ pub enum RefusalReason {
 #[non_exhaustive]
 pub struct Refusal {
     /// First instant (UTC).
-    pub from: OffsetDateTime,
+    pub from: Timestamp,
     /// End (UTC, exclusive).
-    pub to: OffsetDateTime,
+    pub to: Timestamp,
     /// Why.
     pub reason: RefusalReason,
 }
@@ -605,7 +606,7 @@ pub fn substitute(
     }
     let (boundary, resolution) = (series.boundary(), series.resolution());
 
-    let mut todo: BTreeMap<OffsetDateTime, (Period, SubstitutionReason)> = BTreeMap::new();
+    let mut todo: BTreeMap<Timestamp, (Period, SubstitutionReason)> = BTreeMap::new();
     for f in report
         .findings
         .iter()
@@ -633,7 +634,7 @@ pub fn substitute(
     for block in blocks(todo.values().map(|(slot, _)| *slot)) {
         let gap = block
             .last()
-            .map_or(Duration::ZERO, |l| l.end() - block[0].start());
+            .map_or(SignedDuration::ZERO, |l| l.end() - block[0].start());
         let (outage, rest): (Vec<Period>, Vec<Period>) =
             block.into_iter().partition(|s| policy.in_outage(s));
         for slot in outage {
@@ -699,7 +700,7 @@ fn blocks(slots: impl IntoIterator<Item = Period>) -> Vec<Vec<Period>> {
 }
 
 /// Adjacent refusals with the same reason, as one span.
-fn merge(mut spans: Vec<(OffsetDateTime, OffsetDateTime, RefusalReason)>) -> Vec<Refusal> {
+fn merge(mut spans: Vec<(Timestamp, Timestamp, RefusalReason)>) -> Vec<Refusal> {
     spans.sort_by_key(|(from, ..)| *from);
     let mut out: Vec<Refusal> = Vec::new();
     for (from, to, reason) in spans {
@@ -714,9 +715,9 @@ fn merge(mut spans: Vec<(OffsetDateTime, OffsetDateTime, RefusalReason)>) -> Vec
 struct Filler<'a> {
     data: Data<'a>,
     policy: &'a Policy,
-    todo: &'a BTreeMap<OffsetDateTime, (Period, SubstitutionReason)>,
-    out: BTreeMap<OffsetDateTime, Substitute>,
-    refused: Vec<(OffsetDateTime, OffsetDateTime, RefusalReason)>,
+    todo: &'a BTreeMap<Timestamp, (Period, SubstitutionReason)>,
+    out: BTreeMap<Timestamp, Substitute>,
+    refused: Vec<(Timestamp, Timestamp, RefusalReason)>,
 }
 
 impl Filler<'_> {
@@ -736,8 +737,8 @@ impl Filler<'_> {
         slot: &Period,
         value: Decimal,
         method: Method,
-        gap: Duration,
-        references: Vec<OffsetDateTime>,
+        gap: SignedDuration,
+        references: Vec<Timestamp>,
     ) {
         let reason = self
             .todo
@@ -765,12 +766,12 @@ impl Filler<'_> {
     }
 
     /// The measured value ending at `at`, or starting at it.
-    fn neighbour(&self, at: OffsetDateTime, ending: bool) -> Option<&MeterInterval> {
+    fn neighbour(&self, at: Timestamp, ending: bool) -> Option<&MeterInterval> {
         let series = self.data.series;
         let iv = if ending {
             let previous = series
                 .boundary()
-                .bucket(at - Duration::nanoseconds(1), series.resolution())?;
+                .bucket(at - SignedDuration::from_nanos(1), series.resolution())?;
             series.get(previous.start())?
         } else {
             series.get(at)?
@@ -779,7 +780,7 @@ impl Filler<'_> {
     }
 
     /// One run of adjacent slots outside any outage, in a gap `gap` long.
-    fn fill(&mut self, sub: &[Period], gap: Duration) {
+    fn fill(&mut self, sub: &[Period], gap: SignedDuration) {
         let (Some(first), Some(last)) = (sub.first(), sub.last()) else {
             return;
         };
@@ -856,12 +857,12 @@ impl Filler<'_> {
 /// Rescale the substitutes in `[start.at, end.at)` to the register advance.
 fn scale(
     series: &Series,
-    out: &mut BTreeMap<OffsetDateTime, Substitute>,
+    out: &mut BTreeMap<Timestamp, Substitute>,
     start: &MeterReading,
     end: &MeterReading,
 ) -> Result<(), RefusalReason> {
     let (boundary, resolution) = (series.boundary(), series.resolution());
-    let on_grid = |at: OffsetDateTime| {
+    let on_grid = |at: Timestamp| {
         boundary
             .bucket(at, resolution)
             .is_some_and(|b| b.start() == at)
@@ -874,7 +875,7 @@ fn scale(
         .checked_sub(start.value)
         .ok_or(RefusalReason::Overflow)?;
     let mut actual = Decimal::ZERO;
-    let mut filled: Vec<OffsetDateTime> = Vec::new();
+    let mut filled: Vec<Timestamp> = Vec::new();
     for slot in slots(boundary, resolution, start.at, end.at) {
         if out.contains_key(&slot.start()) {
             filled.push(slot.start());
@@ -937,30 +938,30 @@ mod tests {
     use crate::time::calendar::DayBoundary;
     use crate::time::resolution::Resolution;
     use crate::vee::validation::{Grade, Rules, validate};
+    use jiff::civil::{Date, Weekday, date};
     use rust_decimal::dec;
-    use time::Date;
-    use time::macros::{date, datetime};
 
-    const NOW: OffsetDateTime = datetime!(2027-01-01 0:00 UTC);
+    /// 2027-01-01T00:00Z.
+    const NOW: Timestamp = Timestamp::constant(1_798_761_600, 0);
     const REASON: SubstitutionReason = SubstitutionReason::CommunicationFailure;
 
     fn day(d: Date) -> Period {
         DayBoundary::Strom.day(d).unwrap()
     }
 
-    fn series_q(start: OffsetDateTime, values: &[Option<(Decimal, QualityFlag)>]) -> Series {
+    fn series_q(start: Timestamp, values: &[Option<(Decimal, QualityFlag)>]) -> Series {
         let ivs = values
             .iter()
             .enumerate()
             .filter_map(|(i, v)| {
-                let from = start + Duration::minutes(15 * i as i64);
+                let from = start + SignedDuration::from_mins(15 * i as i64);
                 v.map(|(v, q)| MeterInterval::quarter_hour(from, v, q).unwrap())
             })
             .collect();
         Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, ivs).unwrap()
     }
 
-    fn series(start: OffsetDateTime, values: &[Option<Decimal>]) -> Series {
+    fn series(start: Timestamp, values: &[Option<Decimal>]) -> Series {
         let v: Vec<_> = values
             .iter()
             .map(|v| v.map(|v| (v, QualityFlag::Measured)))
@@ -985,7 +986,7 @@ mod tests {
     /// The worked example of MeteringCode 2006 A8.2.2.1.
     #[test]
     fn the_meteringcode_interpolation_example() {
-        let d = day(date!(2026 - 06 - 03));
+        let d = day(date(2026, 6, 3));
         let mut v = vec![Some(dec!(4.0)); 96];
         let published = [
             Some(dec!(4.000)),
@@ -1011,7 +1012,7 @@ mod tests {
             (s.method, s.code, s.reason),
             (Method::Interpolation, Some("Z92"), REASON)
         );
-        assert_eq!(s.gap, Duration::hours(1));
+        assert_eq!(s.gap, SignedDuration::from_hours(1));
         assert_eq!(s.references.len(), 2);
         let rules = Rules::strom(d, NOW, None).without_spike().without_stale();
         assert_eq!(validate(&filled.series, &rules).grade(), Grade::A);
@@ -1019,7 +1020,7 @@ mod tests {
 
     #[test]
     fn the_short_gap_line_is_two_hours() {
-        let d = day(date!(2026 - 06 - 03));
+        let d = day(date(2026, 6, 3));
         for (missing, method) in [(8, Some(Method::Interpolation)), (9, None)] {
             let mut v = vec![Some(dec!(1)); 96];
             for slot in v.iter_mut().skip(40).take(missing) {
@@ -1047,21 +1048,21 @@ mod tests {
 
     /// History from 25 May with one level per Werktag, then a 4-hour gap on `gap_day`.
     fn history_then_gap(gap_day: Date, land_policy: &Policy) -> Filled {
-        let start = day(date!(2026 - 05 - 25)).start();
+        let start = day(date(2026, 5, 25)).start();
         let target = day(gap_day);
-        let n = ((target.end() - start).whole_minutes() / 15) as usize;
+        let n = ((target.end() - start).as_mins() / 15) as usize;
         let mut v: Vec<Option<Decimal>> = (0..n)
             .map(|i| {
-                let at = start + Duration::minutes(15 * i as i64);
+                let at = start + SignedDuration::from_mins(15 * i as i64);
                 let date = DayBoundary::Strom.day_of(at).unwrap();
                 Some(match date.weekday() {
-                    time::Weekday::Sunday => dec!(1),
-                    time::Weekday::Saturday => dec!(2),
+                    Weekday::Sunday => dec!(1),
+                    Weekday::Saturday => dec!(2),
                     _ => Decimal::from(date.day()),
                 })
             })
             .collect();
-        let first = ((target.start() - start).whole_minutes() / 15) as usize;
+        let first = ((target.start() - start).as_mins() / 15) as usize;
         for slot in v.iter_mut().skip(first + 20).take(16) {
             *slot = None;
         }
@@ -1071,17 +1072,17 @@ mod tests {
     #[test]
     fn a_long_gap_is_the_mean_of_comparable_days_coded_zj2() {
         // Wednesday 17 June: previous Werktage 16, 15 and 12 June.
-        let filled = history_then_gap(date!(2026 - 06 - 17), &policy());
+        let filled = history_then_gap(date(2026, 6, 17), &policy());
         assert_eq!(filled.substitutes.len(), 16);
         let s = &filled.substitutes[0];
         assert_eq!((s.method, s.code), (Method::Vergleichswert, Some("ZJ2")));
         assert_eq!(s.value, dec!(14.333333));
         assert_eq!(s.references.len(), 3);
-        assert_eq!(s.gap, Duration::hours(4));
+        assert_eq!(s.gap, SignedDuration::from_hours(4));
         let gas = Policy::gas(Bundesland::Be, REASON);
         assert_eq!(Method::Vergleichswert.market_code(Sparte::Gas), Some("Z95"));
         assert_eq!(
-            history_then_gap(date!(2026 - 06 - 17), &gas).substitutes[0].code,
+            history_then_gap(date(2026, 6, 17), &gas).substitutes[0].code,
             Some("Z95")
         );
     }
@@ -1090,7 +1091,7 @@ mod tests {
     fn a_holiday_is_compared_with_sundays() {
         let by = Policy::strom(Bundesland::By, REASON);
         let be = policy();
-        let on_holiday = date!(2026 - 06 - 04);
+        let on_holiday = date(2026, 6, 4);
         let days = |p: &Policy| -> Vec<Date> {
             history_then_gap(on_holiday, p).substitutes[0]
                 .references
@@ -1099,20 +1100,16 @@ mod tests {
                 .collect()
         };
         // Sunday 31 May and Pfingstmontag 25 May — the only Sonn-/Feiertage in the data.
-        assert_eq!(days(&by), [date!(2026 - 05 - 31), date!(2026 - 05 - 25)]);
+        assert_eq!(days(&by), [date(2026, 5, 31), date(2026, 5, 25)]);
         assert_eq!(
             days(&be),
-            [
-                date!(2026 - 06 - 03),
-                date!(2026 - 06 - 02),
-                date!(2026 - 06 - 01)
-            ]
+            [date(2026, 6, 3), date(2026, 6, 2), date(2026, 6, 1)]
         );
     }
 
     #[test]
     fn an_edge_gap_is_not_interpolated() {
-        let d = day(date!(2026 - 06 - 03));
+        let d = day(date(2026, 6, 3));
         let mut v = vec![Some(dec!(1)); 96];
         v[95] = None;
         let filled = run(&series(d.start(), &v), d, &policy());
@@ -1122,7 +1119,7 @@ mod tests {
 
     #[test]
     fn no_value_is_interpolated_from_a_substitute() {
-        let d = day(date!(2026 - 06 - 03));
+        let d = day(date(2026, 6, 3));
         let m = Some((dec!(1), QualityFlag::Measured));
         let mut v = vec![m; 96];
         v[40] = Some((dec!(1), QualityFlag::Substituted));
@@ -1137,7 +1134,7 @@ mod tests {
 
     #[test]
     fn a_rejected_value_is_substituted_with_its_original_kept() {
-        let d = day(date!(2026 - 06 - 03));
+        let d = day(date(2026, 6, 3));
         let mut v = vec![Some(dec!(1)); 96];
         v[40] = Some(dec!(-3));
         let filled = run(&series(d.start(), &v), d, &policy());
@@ -1152,11 +1149,14 @@ mod tests {
 
     #[test]
     fn a_refused_rejected_value_is_flagged_faulty() {
-        let d = day(date!(2026 - 06 - 03));
+        let d = day(date(2026, 6, 3));
         let mut v = vec![Some(dec!(1)); 96];
         v[95] = Some(dec!(-3));
         let filled = run(&series(d.start(), &v), d, &policy());
-        let iv = filled.series.get(d.end() - Duration::minutes(15)).unwrap();
+        let iv = filled
+            .series
+            .get(d.end() - SignedDuration::from_mins(15))
+            .unwrap();
         assert_eq!((iv.value(), iv.quality()), (dec!(-3), QualityFlag::Faulty));
     }
 
@@ -1166,7 +1166,7 @@ mod tests {
             policy().hold(),
             Err(PolicyError::HoldNotCoded(Sparte::Strom))
         );
-        let d = day(date!(2026 - 06 - 03));
+        let d = day(date(2026, 6, 3));
         let mut v = vec![Some(dec!(1)); 96];
         v[40] = Some(dec!(7));
         for slot in v.iter_mut().skip(41).take(12) {
@@ -1187,8 +1187,8 @@ mod tests {
                 .all(|s| s.method != Method::Zero)
         );
         let gap = (
-            d.start() + Duration::minutes(15 * 41),
-            d.start() + Duration::minutes(15 * 53),
+            d.start() + SignedDuration::from_mins(15 * 41),
+            d.start() + SignedDuration::from_mins(15 * 53),
         );
         let zero = run(&s, d, &policy().outage(gap.0, gap.1));
         assert!(
@@ -1202,7 +1202,7 @@ mod tests {
 
     #[test]
     fn the_register_anchor_conserves_energy_exactly() {
-        let d = day(date!(2026 - 06 - 03));
+        let d = day(date(2026, 6, 3));
         let mut v = vec![Some(dec!(0.25)); 96];
         for slot in v.iter_mut().skip(10).take(3) {
             *slot = None;
@@ -1227,7 +1227,7 @@ mod tests {
 
     #[test]
     fn a_report_for_another_series_is_refused() {
-        let d = day(date!(2026 - 06 - 03));
+        let d = day(date(2026, 6, 3));
         let a = series(d.start(), &vec![Some(dec!(1)); 96]);
         let b = series(d.start(), &vec![Some(dec!(1)); 95]);
         let report = validate(&a, &Rules::strom(d, NOW, None));

@@ -4,16 +4,15 @@
 
 use std::collections::BTreeSet;
 
+use jiff::{SignedDuration, Timestamp};
 use metering::eeg::mispel::abgrenzung::{Abgrenzungsoption, Anlagen, Basisfall, GewichteteAnlage};
 use metering::eeg::mispel::pauschal::{Pauschalbasis, Pauschaloption, SolarAnlage, Zeitraum};
 use metering::eeg::mispel::{Einspeisung, Gate};
 use metering::eeg::zeitgleichheit::zeitgleichheit;
 use metering::prelude::*;
 use proptest::prelude::*;
-use time::macros::datetime;
-use time::{Duration, OffsetDateTime};
 
-const T0: OffsetDateTime = datetime!(2026-06-01 0:00 UTC);
+const T0: Timestamp = crate::support::JUNE_2026;
 
 fn series(values: &[u32]) -> Series {
     let ivs = values
@@ -21,7 +20,7 @@ fn series(values: &[u32]) -> Series {
         .enumerate()
         .map(|(i, &v)| {
             MeterInterval::quarter_hour(
-                T0 + Duration::minutes(15 * i as i64),
+                T0 + SignedDuration::from_mins(15 * i as i64),
                 Decimal::from(v),
                 QualityFlag::Measured,
             )
@@ -57,11 +56,11 @@ proptest! {
     fn a5_variante_is_an_identity(rows in columns(30), wa in 1..20u32, wb in 1..20u32) {
         let col = |f: fn(&(u32, u32, u32, u32, bool)) -> u32| series(&rows.iter().map(f).collect::<Vec<_>>());
         let (nb, ne, v, e) = (col(|r| r.0), col(|r| r.1), col(|r| r.2), col(|r| r.3));
-        let aw: BTreeSet<OffsetDateTime> = rows
+        let aw: BTreeSet<Timestamp> = rows
             .iter()
             .enumerate()
             .filter(|(_, r)| r.4)
-            .map(|(i, _)| T0 + Duration::minutes(15 * i as i64))
+            .map(|(i, _)| T0 + SignedDuration::from_mins(15 * i as i64))
             .collect();
         let run = |anlagen| Abgrenzungsoption {
             z1nb: &nb,
@@ -91,11 +90,11 @@ proptest! {
     fn p4_variante_is_an_identity(rows in columns(30), ka in 1..20u32, kb in 1..20u32) {
         let nb = series(&rows.iter().map(|r| r.0 * 100).collect::<Vec<_>>());
         let ne = series(&rows.iter().map(|r| r.1 * 100).collect::<Vec<_>>());
-        let aw: BTreeSet<OffsetDateTime> = rows
+        let aw: BTreeSet<Timestamp> = rows
             .iter()
             .enumerate()
             .filter(|(_, r)| r.4)
-            .map(|(i, _)| T0 + Duration::minutes(15 * i as i64))
+            .map(|(i, _)| T0 + SignedDuration::from_mins(15 * i as i64))
             .collect();
         let run = |anlagen| Pauschaloption {
             z1nb: &nb,

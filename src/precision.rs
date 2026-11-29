@@ -22,6 +22,7 @@
 //! | [`KUNDENWERT_DP`] | 4 | **half to even** | Leitfaden SLP Gas (KoV XV) Anlage 5: "auf 0,0001 kWh mathematisch gerundet"; footnote 22 defines *mathematisch* as half-to-even (2,2500 ≈ 2,2) |
 //! | [`ALLOCATION_TEMPERATURE_WEIGHT_DP`] | 4 | **half to even** | Leitfaden SLP Gas Anlage 5: weights "mit 4 Nachkommastellen", "T2 bis T10 mathematisch, T1 Rest zu 1,0000" |
 //! | [`G685_ZUSTANDSZAHL_DP`], [`G685_BRENNWERT_DP`] | 4, 3 | half away from zero | published Netzbetreiber G 685 Merkblätter (kaufmännisch) |
+//! | [`MINDESTLEISTUNG_W_DP`] | 0 (W) | **up** | BK6-22-300 Anlage 1 Ziff. 4.5: a floor *"mindestens zu gewährenden"* — rounding down would grant less |
 //!
 //! The SLP-Gas h-value is deliberately **not** rounded: Anlage 5 says *"Es
 //! erfolgt nach der Berechnung keine Rundung"* (see
@@ -115,3 +116,10 @@ pub const G685_ZUSTANDSZAHL_DP: u32 = 4;
 pub const G685_BRENNWERT_DP: u32 = 3;
 /// Mode of every G 685 cut (inputs and the final amount).
 pub const G685_STRATEGY: RoundingStrategy = KAUFMAENNISCH;
+
+/// Places of the § 14a Mindestleistung in **watts**: **0** — whole watts.
+pub const MINDESTLEISTUNG_W_DP: u32 = 0;
+/// Mode of the watt figure: **up**. The Mindestleistung is *"einen mindestens
+/// zu gewährenden netzwirksamen Leistungsbezug"* (BK6-22-300 Anlage 1
+/// Ziff. 4.5); a watt figure below the kW figure would grant less than that.
+pub const MINDESTLEISTUNG_W_STRATEGY: RoundingStrategy = RoundingStrategy::ToPositiveInfinity;

@@ -14,6 +14,8 @@
 
 use std::time::{Duration as StdDuration, Instant};
 
+use jiff::SignedDuration;
+use jiff::civil::date;
 use metering::allocation::session::{MeterSample, SessionSplitConfig, split_session};
 use metering::time::holiday::Bundesland;
 use metering::vee::substitute::{Policy, SubstitutionReason, substitute};
@@ -23,8 +25,6 @@ use metering::{
     series::resample::resample,
 };
 use rust_decimal::{Decimal, dec};
-use time::Duration;
-use time::macros::date;
 
 /// Generous enough that only a change of complexity class can exceed it.
 const BUDGET: StdDuration = StdDuration::from_secs(60);
@@ -32,14 +32,14 @@ const BUDGET: StdDuration = StdDuration::from_secs(60);
 /// One Berlin year of quarter-hours, with a plausible daily shape.
 fn year_2026() -> Vec<MeterInterval> {
     let start = metering::DayBoundary::Strom
-        .day(date!(2026 - 01 - 01))
+        .day(date(2026, 1, 1))
         .unwrap()
         .start();
     let end = metering::DayBoundary::Strom
-        .day(date!(2027 - 01 - 01))
+        .day(date(2027, 1, 1))
         .unwrap()
         .start();
-    let count = (end - start).whole_seconds() / 900;
+    let count = (end - start).as_secs() / 900;
     (0..count)
         .map(|i| {
             // A coarse shape: a night trough and a daytime plateau, on a grid
@@ -52,7 +52,7 @@ fn year_2026() -> Vec<MeterInterval> {
                 dec!(0.5)
             };
             MeterInterval::quarter_hour(
-                start + Duration::minutes(15 * i),
+                start + SignedDuration::from_mins(15 * i),
                 kwh,
                 metering::QualityFlag::Measured,
             )
@@ -115,11 +115,11 @@ fn a_settlement_year_runs_in_linear_time() {
 fn a_minute_sampled_day_places_in_linear_time() {
     let started = Instant::now();
     let start = metering::DayBoundary::Strom
-        .day(date!(2026 - 06 - 01))
+        .day(date(2026, 6, 1))
         .unwrap()
         .start();
     let samples: Vec<MeterSample> = (0..=1_440)
-        .map(|m| MeterSample::new(start + Duration::minutes(m), Decimal::from(m)))
+        .map(|m| MeterSample::new(start + SignedDuration::from_mins(m), Decimal::from(m)))
         .collect();
 
     let series =

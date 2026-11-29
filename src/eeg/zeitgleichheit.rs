@@ -17,12 +17,11 @@
 //! ```rust
 //! use metering::eeg::zeitgleichheit::zeitgleichheit;
 //! use metering::prelude::*;
-//! use time::{Duration, macros::datetime};
 //!
-//! let t = datetime!(2026-06-01 0:00 UTC);
+//! let t = "2026-06-01T00:00Z".parse::<Timestamp>()?;
 //! let series = |values: [Decimal; 2]| -> Result<Series, Box<dyn std::error::Error>> {
 //!     let slots = values.iter().enumerate().map(|(i, v)| {
-//!         MeterInterval::quarter_hour(t + Duration::minutes(15 * i as i64), *v, QualityFlag::Measured)
+//!         MeterInterval::quarter_hour(t + SignedDuration::from_mins(15 * i as i64), *v, QualityFlag::Measured)
 //!     });
 //!     let slots = slots.collect::<Result<Vec<_>, _>>()?;
 //!     Ok(Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots)?)
@@ -36,8 +35,8 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+use jiff::Timestamp;
 use rust_decimal::Decimal;
-use time::OffsetDateTime;
 
 use super::{EegError, align, coincident, sum};
 use crate::series::Series;
@@ -49,9 +48,9 @@ use crate::time::calendar::DayBoundary;
 #[non_exhaustive]
 pub struct CoincidentInterval {
     /// Quarter-hour start (UTC, inclusive).
-    pub from: OffsetDateTime,
+    pub from: Timestamp,
     /// Quarter-hour end (UTC, exclusive).
-    pub to: OffsetDateTime,
+    pub to: Timestamp,
     /// The consumption claimed for the privilege, kWh.
     pub consumption: Decimal,
     /// The grid withdrawal, kWh.
@@ -136,12 +135,12 @@ pub struct WorstCaseEstimate {
 /// assert_eq!(e.kwh, dec!(21960.0));
 /// ```
 #[must_use]
-pub fn worst_case_estimate(max_power_kw: Decimal, year: i32) -> Option<WorstCaseEstimate> {
+pub fn worst_case_estimate(max_power_kw: Decimal, year: i16) -> Option<WorstCaseEstimate> {
     if max_power_kw < Decimal::ZERO {
         return None;
     }
     let period = DayBoundary::Strom.year(year)?;
-    let hours = u32::try_from(period.duration().whole_hours()).ok()?;
+    let hours = u32::try_from(period.duration().as_hours()).ok()?;
     let kwh = max_power_kw.checked_mul(Decimal::from(hours))?;
     Some(WorstCaseEstimate { hours, kwh })
 }
@@ -150,19 +149,19 @@ pub fn worst_case_estimate(max_power_kw: Decimal, year: i32) -> Option<WorstCase
 mod tests {
     use super::*;
     use crate::series::interval::MeterInterval;
+    use crate::test_support::ts;
     use crate::time::resolution::Resolution;
+    use jiff::SignedDuration;
     use rust_decimal::dec;
-    use time::Duration;
-    use time::macros::datetime;
 
     fn series(values: &[Decimal]) -> Series {
-        let t = datetime!(2026-03-29 0:00 UTC);
+        let t = ts("2026-03-29T00:00Z");
         let ivs = values
             .iter()
             .enumerate()
             .map(|(i, &v)| {
                 MeterInterval::quarter_hour(
-                    t + Duration::minutes(15 * i as i64),
+                    t + SignedDuration::from_mins(15 * i as i64),
                     v,
                     QualityFlag::Measured,
                 )
@@ -189,14 +188,14 @@ mod tests {
     #[test]
     fn substituted_inputs_are_reported() {
         let c = series(&[dec!(1), dec!(1)]);
-        let t = datetime!(2026-03-29 0:00 UTC);
+        let t = ts("2026-03-29T00:00Z");
         let w = Series::new(
             Resolution::QUARTER_HOUR,
             DayBoundary::Strom,
             vec![
                 MeterInterval::quarter_hour(t, dec!(1), QualityFlag::Measured).unwrap(),
                 MeterInterval::quarter_hour(
-                    t + Duration::minutes(15),
+                    t + SignedDuration::from_mins(15),
                     dec!(1),
                     QualityFlag::Substituted,
                 )
@@ -207,7 +206,7 @@ mod tests {
         let z = zeitgleichheit(&c, &w).unwrap();
         assert_eq!(z.total, dec!(2));
         let flagged: Vec<_> = z.not_measured().map(|i| i.from).collect();
-        assert_eq!(flagged, [t + Duration::minutes(15)]);
+        assert_eq!(flagged, [t + SignedDuration::from_mins(15)]);
     }
 
     #[test]

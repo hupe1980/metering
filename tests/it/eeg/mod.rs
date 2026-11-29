@@ -9,6 +9,9 @@ mod properties;
 
 use std::collections::BTreeSet;
 
+use crate::support::ts;
+use jiff::civil::{Date, date};
+use jiff::{SignedDuration, Timestamp};
 use metering::eeg::EegError;
 use metering::eeg::mispel::abgrenzung::{
     Abgrenzungsoption, Anlagen, Basisfall, Einzelzaehler, Einzelzaehlerfall, GewichteteAnlage,
@@ -23,22 +26,20 @@ use metering::eeg::mispel::pauschal::{
 use metering::eeg::mispel::{Abgrenzungsfall, Einspeisung, Gate, Pauschalfall};
 use metering::prelude::*;
 use rust_decimal::RoundingStrategy;
-use time::macros::{date, datetime};
-use time::{Date, Duration, OffsetDateTime};
 
-const T0: OffsetDateTime = datetime!(2026-06-01 0:00 UTC);
+const T0: Timestamp = crate::support::JUNE_2026;
 
-fn at(i: usize) -> OffsetDateTime {
-    T0 + Duration::minutes(15 * i as i64)
+fn at(i: usize) -> Timestamp {
+    T0 + SignedDuration::from_mins(15 * i as i64)
 }
 
-fn series_at(start: OffsetDateTime, values: &[i64]) -> Series {
+fn series_at(start: Timestamp, values: &[i64]) -> Series {
     let ivs = values
         .iter()
         .enumerate()
         .map(|(i, &v)| {
             MeterInterval::quarter_hour(
-                start + Duration::minutes(15 * i as i64),
+                start + SignedDuration::from_mins(15 * i as i64),
                 Decimal::from(v),
                 QualityFlag::Measured,
             )
@@ -52,7 +53,7 @@ fn s(values: &[i64]) -> Series {
     series_at(T0, values)
 }
 
-fn flags(bits: &[u8]) -> BTreeSet<OffsetDateTime> {
+fn flags(bits: &[u8]) -> BTreeSet<Timestamp> {
     bits.iter()
         .enumerate()
         .filter(|(_, b)| **b == 1)
@@ -189,10 +190,10 @@ fn crate_derived_a1_v2_unclamped_efficiency() {
     // Annual order: (22) sums monthly (21) — a second month with the
     // opposite fill effect does not cancel this month's (12).
     let c2 = Cols {
-        z1nb: series_at(datetime!(2026-07-01 0:00 UTC), &[4]),
-        z1ne: series_at(datetime!(2026-07-01 0:00 UTC), &[0]),
-        z2v: series_at(datetime!(2026-07-01 0:00 UTC), &[4]),
-        z2e: series_at(datetime!(2026-07-01 0:00 UTC), &[0]),
+        z1nb: series_at(ts("2026-07-01T00:00Z"), &[4]),
+        z1ne: series_at(ts("2026-07-01T00:00Z"), &[0]),
+        z2v: series_at(ts("2026-07-01T00:00Z"), &[4]),
+        z2e: series_at(ts("2026-07-01T00:00Z"), &[0]),
     };
     let m2 = run(&c2, Basisfall::Stromspeicher, Anlagen::Eine(Gate::Always));
     assert_eq!(m2.f21, dec!(4));
@@ -597,9 +598,8 @@ fn crate_derived_single_meter() {
 /// 30, so that (20) = MIN [ 30 ; 180 ].
 #[test]
 fn published_a9_inputs_give_the_crate_derived_annual_sum() {
-    let months: Vec<_> = (1..=12u8)
-        .map(|mo| {
-            let month = time::Month::try_from(mo).unwrap();
+    let months: Vec<_> = (1..=12i8)
+        .map(|month| {
             let start = DayBoundary::Strom.month(2026, month).unwrap().start();
             let (nb, ne) = (series_at(start, &[180]), series_at(start, &[30]));
             let m = Einzelzaehler {
@@ -657,7 +657,7 @@ fn refusals_name_the_series_and_instant() {
     assert!(matches!(err, EegError::ZeroWeight { .. }));
 
     // A month boundary inside the inputs is refused.
-    let late = datetime!(2026-06-30 21:45 UTC); // 23:45 local; the next slot is July
+    let late = ts("2026-06-30T21:45Z"); // 23:45 local; the next slot is July
     let two = series_at(late, &[1, 1]);
     let err = Einzelzaehler {
         z1nb: &two,
@@ -669,7 +669,7 @@ fn refusals_name_the_series_and_instant() {
     assert_eq!(
         err,
         EegError::OutsidePeriod {
-            at: late + Duration::minutes(15)
+            at: late + SignedDuration::from_mins(15)
         }
     );
 }
@@ -678,7 +678,7 @@ fn refusals_name_the_series_and_instant() {
 /// quarter-hours: 2 976 − 4 in March.
 #[test]
 fn a_dst_month_is_the_calendars() {
-    let march = DayBoundary::Strom.month(2026, time::Month::March).unwrap();
+    let march = DayBoundary::Strom.month(2026, 3).unwrap();
     let n = march.count(Resolution::QUARTER_HOUR).unwrap();
     assert_eq!(n, 2972);
     let ones = vec![1; n as usize];
@@ -760,7 +760,7 @@ fn published_anlage2_p12_tabellen_1_und_2() {
     );
 }
 
-fn year_rows(start: OffsetDateTime, z1ne: &[i64], z1nb: &[i64]) -> (Series, Series) {
+fn year_rows(start: Timestamp, z1ne: &[i64], z1nb: &[i64]) -> (Series, Series) {
     (series_at(start, z1nb), series_at(start, z1ne))
 }
 
@@ -837,7 +837,7 @@ fn published_anlage2_p56_rumpfjahre() {
         dec!(8),
     )
     .unwrap()
-    .rumpfjahr(date!(2026 - 01 - 01), date!(2026 - 05 - 16))
+    .rumpfjahr(date(2026, 1, 1), date(2026, 5, 16))
     .unwrap();
     assert_eq!((first.tr, first.trs, first.tk), (136, 46, 365));
     assert_eq!(first.p1, Decimal::from(46 * 4000) / Decimal::from(183));
@@ -852,7 +852,7 @@ fn published_anlage2_p56_rumpfjahre() {
         dec!(8),
     )
     .unwrap()
-    .rumpfjahr(date!(2026 - 05 - 17), date!(2026 - 12 - 31))
+    .rumpfjahr(date(2026, 5, 17), date(2026, 12, 31))
     .unwrap();
     assert_eq!((second.tr, second.trs), (229, 137));
     assert_eq!(
@@ -872,7 +872,7 @@ fn p_run(
 ) -> metering::eeg::mispel::pauschal::Pauschaljahr {
     let (z1nb, z1ne) = (s(nb), s(ne));
     let sp = flags(sp);
-    let aw: Vec<BTreeSet<OffsetDateTime>> = plants.iter().map(|(_, b)| flags(b)).collect();
+    let aw: Vec<BTreeSet<Timestamp>> = plants.iter().map(|(_, b)| flags(b)).collect();
     Pauschaloption {
         z1nb: &z1nb,
         einspeisung: Einspeisung::Z1(&z1ne),
@@ -1050,21 +1050,17 @@ fn crate_derived_rumpfjahre() {
         dec!(8),
     )
     .unwrap();
-    let leap = g
-        .rumpfjahr(date!(2028 - 01 - 01), date!(2028 - 05 - 16))
-        .unwrap();
+    let leap = g.rumpfjahr(date(2028, 1, 1), date(2028, 5, 16)).unwrap();
     assert_eq!((leap.tr, leap.trs, leap.tk), (137, 46, 366));
     assert_eq!(leap.p3, Decimal::from(137 * 320) / Decimal::from(366));
     assert_eq!(half_up(leap.p4), dec!(1125));
 
-    let late = g
-        .rumpfjahr(date!(2026 - 11 - 01), date!(2026 - 12 - 31))
-        .unwrap();
+    let late = g.rumpfjahr(date(2026, 11, 1), date(2026, 12, 31)).unwrap();
     assert_eq!((late.tr, late.trs, late.p1), (61, 0, dec!(0)));
     assert_eq!(late.p4, late.p3);
 
     assert_eq!(
-        g.rumpfjahr(date!(2026 - 05 - 01), date!(2027 - 01 - 01)),
+        g.rumpfjahr(date(2026, 5, 1), date(2027, 1, 1)),
         Err(EegError::Calendar)
     );
 
@@ -1080,8 +1076,8 @@ fn crate_derived_rumpfjahre() {
             aw: Gate::Always,
         }],
         zeitraum: Zeitraum::Rumpfjahr {
-            erster_tag: date!(2026 - 01 - 01),
-            letzter_tag: date!(2026 - 05 - 16),
+            erster_tag: date(2026, 1, 1),
+            letzter_tag: date(2026, 5, 16),
         },
     }
     .jahr()
@@ -1154,9 +1150,13 @@ fn g(option: Optionsart, einverstaendnis: bool, genehmigung: Option<Date>) -> Ge
 /// The Tenor's dates: the Amtsblatt of 07.10.2026 plus two weeks, and 9 a.
 #[test]
 fn geltung_constants_are_the_tenor_dates() {
-    assert_eq!(WIRKSAM_AB, date!(2026 - 10 - 21));
-    assert_eq!(WIRKSAM_AB - date!(2026 - 10 - 07), Duration::weeks(2));
-    assert_eq!(EINVERSTAENDNIS_BIS, date!(2027 - 09 - 30));
+    assert_eq!(WIRKSAM_AB, date(2026, 10, 21));
+    assert_eq!(
+        date(2026, 10, 7).until(WIRKSAM_AB).unwrap().get_days(),
+        14,
+        "two weeks"
+    );
+    assert_eq!(EINVERSTAENDNIS_BIS, date(2027, 9, 30));
 }
 
 /// Tenorziffer 8: with consent, the Abgrenzungsoption governs from the
@@ -1164,28 +1164,19 @@ fn geltung_constants_are_the_tenor_dates() {
 #[test]
 fn geltung_abgrenzung_from_the_bekanntgabe() {
     let a = g(Optionsart::Abgrenzung, true, None);
-    assert_eq!((a.ab, a.grund), (date!(2026 - 10 - 21), Grund::Bekanntgabe));
+    assert_eq!((a.ab, a.grund), (date(2026, 10, 21), Grund::Bekanntgabe));
     // The approval binds only the Pauschaloption.
-    assert_eq!(
-        g(Optionsart::Abgrenzung, true, Some(date!(2027 - 06 - 15))),
-        a
-    );
+    assert_eq!(g(Optionsart::Abgrenzung, true, Some(date(2027, 6, 15))), a);
 }
 
 /// Tenorziffer 9 a: without consent, both options wait for 01.10.2027.
 #[test]
 fn geltung_without_consent_waits_for_the_window_to_close() {
     let a = g(Optionsart::Abgrenzung, false, None);
-    assert_eq!(
-        (a.ab, a.grund),
-        (date!(2027 - 10 - 01), Grund::Einverstaendnis)
-    );
-    assert_eq!(a.ab, EINVERSTAENDNIS_BIS.next_day().unwrap());
-    let p = g(Optionsart::Pauschal, false, Some(date!(2027 - 01 - 14)));
-    assert_eq!(
-        (p.ab, p.grund),
-        (date!(2027 - 10 - 01), Grund::Einverstaendnis)
-    );
+    assert_eq!((a.ab, a.grund), (date(2027, 10, 1), Grund::Einverstaendnis));
+    assert_eq!(a.ab, EINVERSTAENDNIS_BIS.tomorrow().unwrap());
+    let p = g(Optionsart::Pauschal, false, Some(date(2027, 1, 14)));
+    assert_eq!((p.ab, p.grund), (date(2027, 10, 1), Grund::Einverstaendnis));
 }
 
 /// Tenorziffer 9 b: the first day of the month *after* the approval, even
@@ -1193,15 +1184,15 @@ fn geltung_without_consent_waits_for_the_window_to_close() {
 #[test]
 fn geltung_pauschal_from_the_month_after_the_approval() {
     for (approval, first) in [
-        (date!(2027 - 01 - 14), date!(2027 - 02 - 01)),
-        (date!(2027 - 03 - 01), date!(2027 - 04 - 01)),
-        (date!(2027 - 12 - 31), date!(2028 - 01 - 01)),
+        (date(2027, 1, 14), date(2027, 2, 1)),
+        (date(2027, 3, 1), date(2027, 4, 1)),
+        (date(2027, 12, 31), date(2028, 1, 1)),
     ] {
         let p = g(Optionsart::Pauschal, true, Some(approval));
         assert_eq!((p.ab, p.grund), (first, Grund::Genehmigung), "{approval}");
     }
     // An approval before the Bekanntgabe: the Bekanntgabe binds.
-    let early = g(Optionsart::Pauschal, true, Some(date!(2026 - 09 - 05)));
+    let early = g(Optionsart::Pauschal, true, Some(date(2026, 9, 5)));
     assert_eq!((early.ab, early.grund), (WIRKSAM_AB, Grund::Bekanntgabe));
 }
 
@@ -1209,8 +1200,8 @@ fn geltung_pauschal_from_the_month_after_the_approval() {
 /// without consent gives 01.10.2027 twice over.
 #[test]
 fn geltung_a_tie_names_the_approval() {
-    let p = g(Optionsart::Pauschal, false, Some(date!(2027 - 09 - 10)));
-    assert_eq!((p.ab, p.grund), (date!(2027 - 10 - 01), Grund::Genehmigung));
+    let p = g(Optionsart::Pauschal, false, Some(date(2027, 9, 10)));
+    assert_eq!((p.ab, p.grund), (date(2027, 10, 1), Grund::Genehmigung));
 }
 
 /// Tenorziffer 9 b: no approval date, no Pauschaloption — refused, not dated.
@@ -1243,24 +1234,24 @@ fn geltung_grund_names_the_tenorziffer() {
 /// The period of a year for a site governed from a day.
 #[test]
 fn zeitraum_ab_the_first_governed_day() {
-    let from = date!(2027 - 02 - 01);
+    let from = date(2027, 2, 1);
     assert_eq!(Zeitraum::ab(2028, from), Some(Zeitraum::Kalenderjahr(2028)));
     assert_eq!(
         Zeitraum::ab(2027, from),
         Some(Zeitraum::Rumpfjahr {
             erster_tag: from,
-            letzter_tag: date!(2027 - 12 - 31)
+            letzter_tag: date(2027, 12, 31)
         })
     );
     assert_eq!(
-        Zeitraum::ab(2027, date!(2027 - 01 - 01)),
+        Zeitraum::ab(2027, date(2027, 1, 1)),
         Some(Zeitraum::Kalenderjahr(2027))
     );
     assert_eq!(
-        Zeitraum::ab(2027, date!(2027 - 12 - 31)),
+        Zeitraum::ab(2027, date(2027, 12, 31)),
         Some(Zeitraum::Rumpfjahr {
-            erster_tag: date!(2027 - 12 - 31),
-            letzter_tag: date!(2027 - 12 - 31)
+            erster_tag: date(2027, 12, 31),
+            letzter_tag: date(2027, 12, 31)
         })
     );
     assert_eq!(Zeitraum::ab(2026, from), None);
@@ -1284,8 +1275,8 @@ fn pauschaljahr_in_a_rumpfjahr_applies_the_rumpfjahr_limits() {
             aw: Gate::Always,
         }],
         zeitraum: Zeitraum::Rumpfjahr {
-            erster_tag: date!(2026 - 05 - 17),
-            letzter_tag: date!(2026 - 12 - 31),
+            erster_tag: date(2026, 5, 17),
+            letzter_tag: date(2026, 12, 31),
         },
     }
     .jahr()

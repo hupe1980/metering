@@ -330,6 +330,28 @@ fn every_precision_constant_resolves_its_ties_as_documented() {
         ),
         dec!(-0.666666)
     );
+    // Up: the § 14a floor in watts never falls below its kW figure — not at
+    // a tie, not a millionth above a whole watt.
+    assert_eq!(
+        r(
+            dec!(8000.5),
+            MINDESTLEISTUNG_W_DP,
+            MINDESTLEISTUNG_W_STRATEGY
+        ),
+        dec!(8001)
+    );
+    assert_eq!(
+        r(
+            dec!(8000.000001),
+            MINDESTLEISTUNG_W_DP,
+            MINDESTLEISTUNG_W_STRATEGY
+        ),
+        dec!(8001)
+    );
+    assert_eq!(
+        r(dec!(4200), MINDESTLEISTUNG_W_DP, MINDESTLEISTUNG_W_STRATEGY),
+        dec!(4200)
+    );
     // Kaufmännisch: half away from zero, both signs.
     assert_eq!(r(dec!(0.125), PERCENT_DP, PERCENT_STRATEGY), dec!(0.13));
     assert_eq!(r(dec!(-0.125), PERCENT_DP, PERCENT_STRATEGY), dec!(-0.13));

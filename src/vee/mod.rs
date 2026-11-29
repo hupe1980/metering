@@ -18,8 +18,9 @@ pub mod classification;
 pub mod substitute;
 pub mod validation;
 
+use jiff::Timestamp;
+use jiff::civil::{Date, Weekday};
 use rust_decimal::{Decimal, dec};
-use time::{Date, OffsetDateTime, Weekday};
 
 use crate::series::Series;
 use crate::series::interval::{MeterInterval, QualityFlag};
@@ -32,8 +33,8 @@ use crate::time::resolution::Resolution;
 pub(crate) fn slots(
     boundary: DayBoundary,
     resolution: Resolution,
-    from: OffsetDateTime,
-    to: OffsetDateTime,
+    from: Timestamp,
+    to: Timestamp,
 ) -> impl Iterator<Item = Period> {
     let mut next = boundary.bucket(from, resolution);
     std::iter::from_fn(move || {
@@ -77,13 +78,13 @@ pub(crate) struct Data<'a> {
 }
 
 impl Data<'_> {
-    pub(crate) fn get(&self, from: OffsetDateTime) -> Option<&MeterInterval> {
+    pub(crate) fn get(&self, from: Timestamp) -> Option<&MeterInterval> {
         self.series
             .get(from)
             .or_else(|| self.prior.and_then(|p| p.get(from)))
     }
 
-    fn earliest(&self) -> Option<OffsetDateTime> {
+    fn earliest(&self) -> Option<Timestamp> {
         let a = self.series.span().map(|(f, _)| f);
         let b = self.prior.and_then(Series::span).map(|(f, _)| f);
         match (a, b) {
@@ -97,12 +98,12 @@ impl Data<'_> {
 /// keeping intervals that end at or before `before` and that `usable` accepts.
 pub(crate) fn references(
     data: &Data<'_>,
-    slot: OffsetDateTime,
-    before: OffsetDateTime,
+    slot: Timestamp,
+    before: Timestamp,
     land: Bundesland,
     n: usize,
     usable: impl Fn(&MeterInterval) -> bool,
-) -> Vec<(OffsetDateTime, Decimal)> {
+) -> Vec<(Timestamp, Decimal)> {
     let mut out = Vec::new();
     let boundary = data.series.boundary();
     let (Some(earliest), Some(day)) = (data.earliest(), boundary.day_of(slot)) else {
@@ -201,7 +202,8 @@ pub(crate) fn hampel(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use time::macros::{date, datetime};
+    use crate::test_support::ts;
+    use jiff::civil::date;
 
     #[test]
     fn hampel_finds_the_spike_and_a_floor_quiets_a_flat_window() {
@@ -223,18 +225,18 @@ mod tests {
     #[test]
     fn a_holiday_is_a_sunday() {
         // Fronleichnam 2026 — a holiday in Bavaria only.
-        let d = date!(2026 - 06 - 04);
+        let d = date(2026, 6, 4);
         assert_eq!(day_class(d, Bundesland::By), DayClass::SonnFeiertag);
         assert_eq!(day_class(d, Bundesland::Be), DayClass::Werktag);
         assert_eq!(
-            day_class(date!(2026 - 06 - 06), Bundesland::Be),
+            day_class(date(2026, 6, 6), Bundesland::Be),
             DayClass::Samstag
         );
     }
 
     #[test]
     fn slots_walk_the_grid_across_a_long_day() {
-        let day = DayBoundary::Strom.day(date!(2026 - 10 - 25)).unwrap();
+        let day = DayBoundary::Strom.day(date(2026, 10, 25)).unwrap();
         let n = slots(
             DayBoundary::Strom,
             Resolution::QUARTER_HOUR,
@@ -246,11 +248,11 @@ mod tests {
         let first = slots(
             DayBoundary::Strom,
             Resolution::Hour,
-            datetime!(2026-06-01 0:30 UTC),
-            datetime!(2026-06-01 2:00 UTC),
+            ts("2026-06-01T00:30Z"),
+            ts("2026-06-01T02:00Z"),
         )
         .next()
         .unwrap();
-        assert_eq!(first.start(), datetime!(2026-06-01 0:00 UTC));
+        assert_eq!(first.start(), ts("2026-06-01T00:00Z"));
     }
 }

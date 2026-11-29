@@ -18,12 +18,13 @@ coarser than an hour or a non-energy channel it is `None`.
 
 ```rust
 use metering::prelude::*;
-use time::{Duration, macros::date};
 
-let day = DayBoundary::Strom.day(date!(2026 - 06 - 01)).unwrap();
+let day = DayBoundary::Strom.day(date(2026, 6, 1)).unwrap();
 // The evening's last six hours never arrived.
-let slots = (0..72)
-    .map(|i| MeterInterval::quarter_hour(day.start() + Duration::minutes(15 * i), dec!(0.5), QualityFlag::Measured))
+let slots = day
+    .intervals(Resolution::QUARTER_HOUR)
+    .take(72)
+    .map(|slot| MeterInterval::quarter_hour(slot.start(), dec!(0.5), QualityFlag::Measured))
     .collect::<Result<Vec<_>, _>>().unwrap();
 let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots).unwrap();
 
@@ -62,25 +63,26 @@ use metering::billing::zaehlzeit::{
     HT, NT, ST, Modul3Conformance, Modul3Context, Quarter, Zaehlzeitdefinition, assess_modul_3,
 };
 use metering::time::holiday::Bundesland;
-use time::macros::{date, datetime};
+use jiff::civil::date;
 
 let zzd = Zaehlzeitdefinition::modul_3(
     "NB-14A-3",
-    date!(2026 - 01 - 01),
+    date(2026, 1, 1),
     (17 * 60, 20 * 60), // HT 17:00–20:00 local
     (22 * 60, 6 * 60),  // NT 22:00–06:00, across midnight
     &[Quarter::Q1, Quarter::Q4],
 )
 .unwrap()
 .in_land(Bundesland::Nw)
-.until(date!(2026 - 12 - 31));
+.until(date(2026, 12, 31));
 
-assert_eq!(zzd.register_for(datetime!(2026-01-05 17:00 UTC)), Some(HT)); // 18:00 MEZ
-assert_eq!(zzd.register_for(datetime!(2026-01-05 2:00 UTC)), Some(NT));
-assert_eq!(zzd.register_for(datetime!(2026-07-06 16:00 UTC)), Some(ST)); // Q3
+assert_eq!(zzd.register_for("2026-01-05T17:00Z".parse()?), Some(HT)); // 18:00 MEZ
+assert_eq!(zzd.register_for("2026-01-05T02:00Z".parse()?), Some(NT));
+assert_eq!(zzd.register_for("2026-07-06T16:00Z".parse()?), Some(ST)); // Q3
 
 let assessment = assess_modul_3(&zzd, &Modul3Context::new().at_a_conforming_delivery_point());
 assert_eq!(assessment.verdict, Modul3Conformance::Conforms);
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 `assess_modul_3` checks the AWH rules — three reachable registers covering
@@ -98,18 +100,19 @@ An interval across a band boundary is `straddling`.
 ```rust
 use metering::billing::zaehlzeit::{HT, Zaehlzeitdefinition};
 use metering::{MeterInterval, QualityFlag};
+use jiff::civil::date;
 use rust_decimal::dec;
-use time::macros::{date, datetime};
 
-let zzd = Zaehlzeitdefinition::ht_nt("NB-1", date!(2026 - 01 - 01), 6 * 60, 22 * 60).unwrap();
-let midday = MeterInterval::quarter_hour(datetime!(2026-01-05 9:00 UTC), dec!(3), QualityFlag::Measured).unwrap();
+let zzd = Zaehlzeitdefinition::ht_nt("NB-1", date(2026, 1, 1), 6 * 60, 22 * 60).unwrap();
+let midday = MeterInterval::quarter_hour("2026-01-05T09:00Z".parse()?, dec!(3), QualityFlag::Measured).unwrap();
 // An hour across 06:00 local holds both registers.
-let across = MeterInterval::hour(datetime!(2026-01-05 4:30 UTC), dec!(1), QualityFlag::Measured).unwrap();
+let across = MeterInterval::hour("2026-01-05T04:30Z".parse()?, dec!(1), QualityFlag::Measured).unwrap();
 
 let split = zzd.split_energy(&[midday, across]).unwrap();
 assert_eq!(split.per_register[HT], dec!(3));
 assert_eq!(split.straddling.len(), 1);
 assert!(!split.is_complete());
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 ## Blindmehrarbeit

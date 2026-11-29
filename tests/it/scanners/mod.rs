@@ -17,6 +17,7 @@ mod arithmetic_conventions;
 mod code_contract;
 mod doc_conventions;
 mod internal_references;
+mod purity;
 mod serde_wire;
 
 /// The crate root.

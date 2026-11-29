@@ -1,13 +1,13 @@
 [package]
 name         = "metering"
 description  = "German energy metering for Rust: meter readings, quarter-hour settlement, billing quantities, and the Europe/Berlin market calendar."
-version      = "0.27.0"
+version      = "0.28.0"
 authors      = ["hupe1980"]
 edition      = "2024"
 license      = "MIT OR Apache-2.0"
 repository   = "https://github.com/hupe1980/metering"
 # MSRV: the oldest rustc the whole suite passes on (CI `msrv` job; the justfile
-# and CI read this line). Floor: `let_chains` and `time` 0.3.47 both need 1.88.
+# and CI read this line). Floor: `let_chains` needs 1.88 (`jiff` 1.0.3 needs 1.85).
 rust-version = "1.88"
 readme       = "README.md"
 keywords     = ["energy", "metering", "bdew", "mako", "msbg"]
@@ -23,17 +23,19 @@ include      = ["/src/**", "/tests/**", "/examples/**", "/site/content/**", "/RE
 # share is truncated. U512 covers the full Decimal input range.
 bnum = { version = "0.12.1", default-features = false }
 rust_decimal = { version = "1.37", features = ["macros"] }
-# `serde` 1.0.220: the first with `serde_core`, which `time/serde` needs.
-serde        = { version = "1.0.220", features = ["derive"], optional = true }
+# 1.0.221: the oldest `serde_core` `jiff` 1.0.3 resolves with.
+serde        = { version = "1.0.221", features = ["derive"], optional = true }
 thiserror    = "2"
-time         = { version = "0.3.47", features = ["std", "macros", "parsing", "formatting"] }
-time-tz      = { version = "2", features = ["db"] }
+# The date-time stack of every sibling crate. `static` compiles Europe/Berlin
+# in from the `jiff-tzdb` bundle (`tz::get!`): no runtime lookup, no host tz
+# database, no failure path. No `jiff/serde`: `src/wire.rs` fixes the format.
+jiff         = { version = "1.0.3", default-features = false, features = ["std", "static"] }
 
 [features]
 default = []
 # No `rust_decimal` serde feature: features unify across the consumer's graph,
 # so `src/wire.rs` fixes the representation per field instead.
-serde   = ["dep:serde", "time/serde"]
+serde   = ["dep:serde"]
 
 # All features, so docs.rs shows the `serde` impls (in semver scope).
 [package.metadata.docs.rs]
@@ -46,7 +48,6 @@ targets      = ["x86_64-unknown-linux-gnu"]
 postcard   = { version = "1", default-features = false, features = ["use-std"] }
 proptest   = "1.6"
 serde_json = "1.0.100"
-time       = { version = "0.3.47", features = ["macros"] }
 
 # Own workspace root, so cargo does not walk up to a parent workspace.
 [workspace]

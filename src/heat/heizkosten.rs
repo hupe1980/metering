@@ -11,8 +11,8 @@
 //! the witterungsbereinigte comparison of § 6a Abs. 3.
 //! Source: HeizkostenV (`gesetze-im-internet.de`, as in force).
 
+use jiff::{SignedDuration, Timestamp};
 use rust_decimal::{Decimal, dec};
-use time::Month;
 
 use crate::series::Series;
 use crate::series::interval::Unit;
@@ -328,7 +328,7 @@ pub enum HeizkostenError {
     #[error("the interval starting {at} runs across a month boundary")]
     Straddles {
         /// Its start.
-        at: time::OffsetDateTime,
+        at: Timestamp,
     },
     /// The series' channel names a unit other than kWh for a heat meter.
     #[error("a heat-meter series must be in kWh")]
@@ -386,8 +386,8 @@ pub struct Verbrauchsinformation {
 pub fn verbrauchsinformation(
     series: &Series,
     erfassung: Erfassung,
-    year: i32,
-    month: Month,
+    year: i16,
+    month: i8,
 ) -> Result<Verbrauchsinformation, HeizkostenError> {
     let factor = match erfassung {
         Erfassung::Waermemenge => {
@@ -404,20 +404,21 @@ pub fn verbrauchsinformation(
         }
     };
     let boundary = series.boundary();
-    let previous = if month == Month::January {
-        (
-            year.checked_sub(1).ok_or(HeizkostenError::Calendar)?,
-            Month::December,
-        )
+    if boundary.month(year, month).is_none() {
+        return Err(HeizkostenError::Calendar);
+    }
+    // `month` is 1..=12 from here on.
+    let previous = if month == 1 {
+        (year.checked_sub(1).ok_or(HeizkostenError::Calendar)?, 12)
     } else {
-        (year, month.previous())
+        (year, month - 1)
     };
-    let figure = |y: i32, m: Month| -> Result<Option<Monatsverbrauch>, HeizkostenError> {
+    let figure = |y: i16, m: i8| -> Result<Option<Monatsverbrauch>, HeizkostenError> {
         let Some(period) = boundary.month(y, m) else {
             return Ok(None);
         };
         let mut kwh = Decimal::ZERO;
-        let mut covered = time::Duration::ZERO;
+        let mut covered = SignedDuration::ZERO;
         let mut any = false;
         for iv in series.iter() {
             if iv.to() <= period.start() || iv.from() >= period.end() {
@@ -441,9 +442,6 @@ pub fn verbrauchsinformation(
             vollstaendig: covered == period.duration(),
         }))
     };
-    if boundary.month(year, month).is_none() {
-        return Err(HeizkostenError::Calendar);
-    }
     Ok(Verbrauchsinformation {
         monat: figure(year, month)?,
         vormonat: figure(previous.0, previous.1)?,
@@ -564,7 +562,8 @@ mod quantity_tests {
     use crate::series::interval::{MeterInterval, QualityFlag};
     use crate::time::calendar::DayBoundary;
     use crate::time::resolution::Resolution;
-    use time::Date;
+    use jiff::Span;
+    use jiff::civil::{Date, date};
 
     /// Every fallback Heizwert of the § 9 Abs. 3 table, and its unit.
     #[test]
@@ -654,7 +653,7 @@ mod quantity_tests {
             .enumerate()
             .map(|(i, &v)| {
                 let day = DayBoundary::Strom
-                    .day(first + time::Duration::days(i as i64))
+                    .day(first.checked_add(Span::new().days(i as i64)).unwrap())
                     .unwrap();
                 MeterInterval::new(day.start(), day.end(), v, QualityFlag::Measured).unwrap()
             })
@@ -666,23 +665,22 @@ mod quantity_tests {
     /// 23-hour day, cover March completely.
     #[test]
     fn monthly_information_on_the_berlin_calendar() {
-        let feb_mar = daily(time::macros::date!(2026 - 02 - 01), &vec![dec!(2); 28 + 31]);
-        let info =
-            verbrauchsinformation(&feb_mar, Erfassung::Waermemenge, 2026, Month::March).unwrap();
+        let feb_mar = daily(date(2026, 2, 1), &vec![dec!(2); 28 + 31]);
+        let info = verbrauchsinformation(&feb_mar, Erfassung::Waermemenge, 2026, 3).unwrap();
         let m = info.monat.unwrap();
         assert_eq!((m.kwh, m.vollstaendig), (dec!(62), true));
         assert_eq!(info.vormonat.unwrap().kwh, dec!(56));
         assert_eq!(info.vorjahresmonat, None);
 
         // Moved in on 17 March: the month is partial and says so.
-        let partial = daily(time::macros::date!(2026 - 03 - 17), &vec![dec!(1); 15]);
+        let partial = daily(date(2026, 3, 17), &vec![dec!(1); 15]);
         let m = verbrauchsinformation(
             &partial,
             Erfassung::Heizkostenverteiler {
                 kwh_je_einheit: dec!(3),
             },
             2026,
-            Month::March,
+            3,
         )
         .unwrap()
         .monat
@@ -695,7 +693,7 @@ mod quantity_tests {
                     kwh_je_einheit: dec!(0)
                 },
                 2026,
-                Month::March
+                3
             ),
             Err(HeizkostenError::Factor)
         );
@@ -709,7 +707,7 @@ mod quantity_tests {
             .unwrap();
         let series = Series::new(Resolution::Year, DayBoundary::Strom, vec![iv]).unwrap();
         assert_eq!(
-            verbrauchsinformation(&series, Erfassung::Waermemenge, 2026, Month::March),
+            verbrauchsinformation(&series, Erfassung::Waermemenge, 2026, 3),
             Err(HeizkostenError::Straddles { at: year.start() })
         );
     }
@@ -721,7 +719,7 @@ mod quantity_tests {
         let ivs = (0..31)
             .map(|i| {
                 let day = DayBoundary::Strom
-                    .day(time::macros::date!(2026 - 03 - 01) + time::Duration::days(i))
+                    .day(date(2026, 3, 1).checked_add(Span::new().days(i)).unwrap())
                     .unwrap();
                 MeterInterval::new(day.start(), day.end(), dec!(1), QualityFlag::Measured)
                     .unwrap()
@@ -731,7 +729,7 @@ mod quantity_tests {
         let series = Series::new(Resolution::Day, DayBoundary::Strom, ivs).unwrap();
         assert_ne!(series.unit(), Some(Unit::KiloWattHour));
         assert_eq!(
-            verbrauchsinformation(&series, Erfassung::Waermemenge, 2026, Month::March),
+            verbrauchsinformation(&series, Erfassung::Waermemenge, 2026, 3),
             Err(HeizkostenError::Unit)
         );
     }

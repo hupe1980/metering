@@ -13,8 +13,9 @@
 //! the rate; gap filling is [`crate::vee::substitute`]. No prediction
 //! interval: daily sums are autocorrelated, so one would overstate confidence.
 
+use jiff::civil::Date;
+use jiff::{SignedDuration, Timestamp};
 use rust_decimal::Decimal;
-use time::{Date, OffsetDateTime};
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -72,7 +73,7 @@ pub enum ForecastError {
     PriorYear,
     /// The profile has no value for a slot of the observation or the year.
     #[error("the load profile has no value at {0}")]
-    ProfileMissing(OffsetDateTime),
+    ProfileMissing(Timestamp),
     /// The profile's sum over the observed slots is not positive.
     #[error("the load profile's share of the observed slots is not positive")]
     ProfileZero,
@@ -150,12 +151,11 @@ pub struct AnnualForecast {
 /// ```rust
 /// use metering::billing::forecast::project_annual_consumption;
 /// use metering::prelude::*;
-/// use time::{Duration, macros::date};
 ///
 /// // Fourteen days at 1 kWh per quarter-hour = 96 kWh/day.
-/// let base = DayBoundary::Strom.day(date!(2026 - 01 - 01)).unwrap().start();
+/// let base = DayBoundary::Strom.day(date(2026, 1, 1)).unwrap().start();
 /// let slots = (0..14 * 96)
-///     .map(|i| MeterInterval::quarter_hour(base + Duration::minutes(15 * i), dec!(1), QualityFlag::Measured))
+///     .map(|i| MeterInterval::quarter_hour(base + SignedDuration::from_mins(15 * i), dec!(1), QualityFlag::Measured))
 ///     .collect::<Result<Vec<_>, _>>()?;
 /// let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots)?;
 ///
@@ -179,8 +179,8 @@ pub fn project_annual_consumption(
         .daily_rate()?
         .round_dp_with_strategy(FORECAST_DP, FORECAST_STRATEGY);
 
-    let target_year = window.last_day.year();
-    let target_year_days = time::util::days_in_year(target_year);
+    // 365 or 366: always positive.
+    let target_year_days = window.last_day.days_in_year().unsigned_abs();
     let annual = daily_average
         .checked_mul(Decimal::from(target_year_days))
         .ok_or(ForecastError::Overflow)?;
@@ -265,8 +265,11 @@ impl Window {
         if matches!(resolution, Resolution::Month | Resolution::Year) {
             return Err(ForecastError::Resolution(resolution));
         }
-        let days = u32::try_from((last_day - first_day).whole_days() + 1)
+        let span = first_day
+            .until(last_day)
             .map_err(|_| ForecastError::Calendar)?;
+        let days =
+            u32::try_from(i64::from(span.get_days()) + 1).map_err(|_| ForecastError::Calendar)?;
         Ok(Self {
             boundary,
             resolution,
@@ -286,7 +289,7 @@ impl Window {
         Self::new(boundary, series.resolution(), day(first)?, day(last)?)
     }
 
-    fn start(&self) -> Result<OffsetDateTime, ForecastError> {
+    fn start(&self) -> Result<Timestamp, ForecastError> {
         Ok(self
             .boundary
             .day(self.first_day)
@@ -294,7 +297,7 @@ impl Window {
             .start())
     }
 
-    fn end(&self) -> Result<OffsetDateTime, ForecastError> {
+    fn end(&self) -> Result<Timestamp, ForecastError> {
         Ok(self
             .boundary
             .day(self.last_day)
@@ -316,7 +319,7 @@ impl Window {
             if day == self.last_day {
                 break;
             }
-            day = day.next_day().ok_or(ForecastError::Calendar)?;
+            day = day.tomorrow().map_err(|_| ForecastError::Calendar)?;
         }
         let mut energy = Decimal::ZERO;
         let mut billable = 0u32;
@@ -387,7 +390,7 @@ pub struct SlpProjection {
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal"))]
     pub profile_year: Decimal,
     /// The Berlin calendar year of the last billable interval.
-    pub target_year: i32,
+    pub target_year: i16,
     /// Projected annual consumption (kWh), rounded to [`FORECAST_DP`].
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal"))]
     pub projected_annual_kwh: Decimal,
@@ -469,8 +472,8 @@ const QUARTER_HOUR_SECS: u32 = 900;
 fn profile_sum(
     profile: &DynamicSlpProfile,
     calendar: &SlpCalendar,
-    from: OffsetDateTime,
-    to: OffsetDateTime,
+    from: Timestamp,
+    to: Timestamp,
 ) -> Result<Decimal, ForecastError> {
     let mut sum = Decimal::ZERO;
     let mut at = from;
@@ -479,7 +482,9 @@ fn profile_sum(
             .value_at(at, calendar)
             .ok_or(ForecastError::ProfileMissing(at))?;
         sum = sum.checked_add(v).ok_or(ForecastError::Overflow)?;
-        at += time::Duration::seconds(i64::from(QUARTER_HOUR_SECS));
+        at = at
+            .checked_add(SignedDuration::from_secs(i64::from(QUARTER_HOUR_SECS)))
+            .map_err(|_| ForecastError::Calendar)?;
     }
     Ok(sum)
 }
@@ -643,8 +648,9 @@ pub fn annual_energy_error(forecast_kwh: Decimal, actual_kwh: Decimal) -> Option
 mod tests {
     use super::*;
     use crate::series::interval::QualityFlag;
+    use jiff::Span;
+    use jiff::civil::date;
     use rust_decimal::dec;
-    use time::{Duration, macros::date};
 
     /// Quarter-hours over `days` Berlin days from `start`, valued by
     /// `kwh(day_index)`.
@@ -652,17 +658,12 @@ mod tests {
         let mut out = Vec::new();
         for d in 0..days {
             let day = DayBoundary::Strom
-                .day(start.checked_add(Duration::days(d)).unwrap())
+                .day(start.checked_add(Span::new().days(d)).unwrap())
                 .unwrap();
-            let n = day.count(Resolution::QUARTER_HOUR).unwrap();
-            for i in 0..i64::from(n) {
+            for slot in day.intervals(Resolution::QUARTER_HOUR) {
                 out.push(
-                    MeterInterval::quarter_hour(
-                        day.start() + Duration::minutes(15 * i),
-                        kwh(d),
-                        QualityFlag::Measured,
-                    )
-                    .unwrap(),
+                    MeterInterval::quarter_hour(slot.start(), kwh(d), QualityFlag::Measured)
+                        .unwrap(),
                 );
             }
         }
@@ -679,8 +680,7 @@ mod tests {
 
     #[test]
     fn a_flat_fortnight_projects_the_flat_year() {
-        let f =
-            project_annual_consumption(&flat(date!(2026 - 01 - 01), 14, dec!(1)), None).unwrap();
+        let f = project_annual_consumption(&flat(date(2026, 1, 1), 14, dec!(1)), None).unwrap();
         assert_eq!(f.observed_days, 14);
         assert_eq!(f.daily_average_kwh, dec!(96));
         assert_eq!(f.projected_annual_kwh, dec!(96) * dec!(365));
@@ -695,18 +695,17 @@ mod tests {
             Err(ForecastError::Empty)
         );
         assert_eq!(
-            project_annual_consumption(&flat(date!(2026 - 01 - 01), 6, dec!(1)), None),
+            project_annual_consumption(&flat(date(2026, 1, 1), 6, dec!(1)), None),
             Err(ForecastError::TooShort { days: 6 })
         );
-        assert!(project_annual_consumption(&flat(date!(2026 - 01 - 01), 7, dec!(1)), None).is_ok());
+        assert!(project_annual_consumption(&flat(date(2026, 1, 1), 7, dec!(1)), None).is_ok());
     }
 
     #[test]
     fn projection_scales_to_the_real_year_length() {
         let common =
-            project_annual_consumption(&flat(date!(2026 - 01 - 01), 14, dec!(1)), None).unwrap();
-        let leap =
-            project_annual_consumption(&flat(date!(2028 - 01 - 01), 14, dec!(1)), None).unwrap();
+            project_annual_consumption(&flat(date(2026, 1, 1), 14, dec!(1)), None).unwrap();
+        let leap = project_annual_consumption(&flat(date(2028, 1, 1), 14, dec!(1)), None).unwrap();
         assert_eq!(common.target_year_days, 365);
         assert_eq!(leap.target_year_days, 366);
         assert_eq!(
@@ -719,8 +718,7 @@ mod tests {
     /// its 23-hour day holds four fewer slots — expected as well as observed.
     #[test]
     fn a_window_across_dst_counts_calendar_days_and_real_slots() {
-        let f =
-            project_annual_consumption(&flat(date!(2026 - 03 - 23), 14, dec!(1)), None).unwrap();
+        let f = project_annual_consumption(&flat(date(2026, 3, 23), 14, dec!(1)), None).unwrap();
         assert_eq!(f.observed_days, 14);
         assert_eq!(f.expected_slots, 14 * 96 - 4);
         assert_eq!(f.billable_slots, f.expected_slots);
@@ -732,10 +730,10 @@ mod tests {
     /// January window *heavy*, so the projection must come **down**.
     #[test]
     fn a_heavy_window_is_corrected_down() {
-        let prior = series(days_with(date!(2025 - 01 - 01), 365, |d| {
+        let prior = series(days_with(date(2025, 1, 1), 365, |d| {
             if d < 31 { dec!(2) } else { dec!(1) }
         }));
-        let observed = flat(date!(2026 - 01 - 05), 14, dec!(2));
+        let observed = flat(date(2026, 1, 5), 14, dec!(2));
         let uncorrected = project_annual_consumption(&observed, None).unwrap();
         let corrected = project_annual_consumption(&observed, Some(&prior)).unwrap();
 
@@ -773,12 +771,12 @@ mod tests {
                 dec!(1.1),
                 dec!(1.35),
                 dec!(1.55),
-            ][usize::from(u8::from(date.month())) - 1]
+            ][usize::try_from(date.month()).unwrap() - 1]
         };
-        let year = |y: i32, days: i64| {
-            let start = Date::from_calendar_date(y, time::Month::January, 1).unwrap();
+        let year = |y: i16, days: i64| {
+            let start = date(y, 1, 1);
             series(days_with(start, days, |d| {
-                level(start.checked_add(Duration::days(d)).unwrap())
+                level(start.checked_add(Span::new().days(d)).unwrap())
             }))
         };
         let prior = year(2025, 365);
@@ -798,7 +796,7 @@ mod tests {
     /// Missing slots lower the observed days, not the rate.
     #[test]
     fn a_gap_lowers_the_coverage_not_the_rate() {
-        let mut slots = days_with(date!(2026 - 01 - 01), 14, |_| dec!(1));
+        let mut slots = days_with(date(2026, 1, 1), 14, |_| dec!(1));
         slots.drain(96..192); // a whole day missing
         let f = project_annual_consumption(&series(slots), None).unwrap();
         assert_eq!(f.observed_days, 14);
@@ -806,7 +804,7 @@ mod tests {
         assert_eq!(f.daily_average_kwh, dec!(96), "the rate is unchanged");
 
         // Non-billable slots are the same as missing ones.
-        let mut slots = days_with(date!(2026 - 01 - 01), 14, |_| dec!(1));
+        let mut slots = days_with(date(2026, 1, 1), 14, |_| dec!(1));
         for iv in slots.iter_mut().take(96) {
             *iv = iv.clone().with_quality(QualityFlag::Faulty);
         }
@@ -816,7 +814,7 @@ mod tests {
 
     #[test]
     fn coverage_below_the_threshold_is_refused() {
-        let mut slots = days_with(date!(2026 - 01 - 01), 10, |_| dec!(1));
+        let mut slots = days_with(date(2026, 1, 1), 10, |_| dec!(1));
         // Drop 97 of 960: 863 left, 89.9 %.
         slots.drain(100..197);
         assert_eq!(
@@ -827,7 +825,7 @@ mod tests {
             })
         );
         // 864 of 960 is exactly 90 %, and passes.
-        let mut slots = days_with(date!(2026 - 01 - 01), 10, |_| dec!(1));
+        let mut slots = days_with(date(2026, 1, 1), 10, |_| dec!(1));
         slots.drain(100..196);
         assert!(project_annual_consumption(&series(slots), None).is_ok());
     }
@@ -836,20 +834,18 @@ mod tests {
     /// not move a flat reference off 1.
     #[test]
     fn a_gap_in_the_prior_window_does_not_move_the_factor() {
-        let mut prior = days_with(date!(2025 - 01 - 01), 60, |_| dec!(1));
+        let mut prior = days_with(date(2025, 1, 1), 60, |_| dec!(1));
         prior.drain(96..192);
-        let f = project_annual_consumption(
-            &flat(date!(2026 - 01 - 01), 14, dec!(1)),
-            Some(&series(prior)),
-        )
-        .unwrap();
+        let f =
+            project_annual_consumption(&flat(date(2026, 1, 1), 14, dec!(1)), Some(&series(prior)))
+                .unwrap();
         assert_eq!(f.seasonal_factor, Some(Decimal::ONE));
     }
 
     #[test]
     fn a_prior_year_that_misses_the_window_is_refused() {
-        let prior = flat(date!(2025 - 08 - 01), 30, dec!(5));
-        let observed = flat(date!(2026 - 01 - 05), 14, dec!(1));
+        let prior = flat(date(2025, 8, 1), 30, dec!(5));
+        let observed = flat(date(2026, 1, 5), 14, dec!(1));
         assert!(matches!(
             project_annual_consumption(&observed, Some(&prior)),
             Err(ForecastError::Coverage { billable: 0, .. })
@@ -859,7 +855,7 @@ mod tests {
     fn g25() -> (DynamicSlpProfile, SlpCalendar) {
         use crate::slp::strom::{LoadProfile, SlpDayType};
         let mut p = DynamicSlpProfile::new(LoadProfile::G25);
-        for month in 1u8..=12 {
+        for month in 1..=12 {
             // Winter months weigh twice the summer ones.
             let v = if (4..=9).contains(&month) {
                 dec!(1)
@@ -879,7 +875,7 @@ mod tests {
     fn the_slp_projection_scales_by_the_profile_share() {
         let (profile, cal) = g25();
         // 2 kWh per winter quarter-hour: exactly the profile.
-        let january = flat(date!(2026 - 01 - 01), 31, dec!(2));
+        let january = flat(date(2026, 1, 1), 31, dec!(2));
         let p = project_annual_slp(&january, &profile, &cal).unwrap();
         // Year: 182 winter days × 96 × 2 + 183 summer days × 96 × 1, minus/plus
         // the DST quarter-hours (March −4 at 2, October +4 at 2): equals the
@@ -888,7 +884,7 @@ mod tests {
         assert_eq!(p.target_year, 2026);
 
         // A gap is missing from both sides, so the projection does not move.
-        let mut slots = days_with(date!(2026 - 01 - 01), 31, |_| dec!(2));
+        let mut slots = days_with(date(2026, 1, 1), 31, |_| dec!(2));
         slots.drain(0..500);
         let gappy = project_annual_slp(&series(slots), &profile, &cal).unwrap();
         assert_eq!(gappy.projected_annual_kwh, p.projected_annual_kwh);
@@ -900,20 +896,20 @@ mod tests {
         let empty = DynamicSlpProfile::new(LoadProfile::G25);
         let cal = SlpCalendar::new(crate::time::holiday::Bundesland::Be);
         assert!(matches!(
-            project_annual_slp(&flat(date!(2026 - 01 - 01), 1, dec!(1)), &empty, &cal),
+            project_annual_slp(&flat(date(2026, 1, 1), 1, dec!(1)), &empty, &cal),
             Err(ForecastError::ProfileMissing(_))
         ));
     }
 
     #[test]
     fn wape_weights_absolute_errors_by_energy() {
-        let actual = series(days_with(date!(2026 - 01 - 01), 1, |_| dec!(2)));
-        let forecast = series(days_with(date!(2026 - 01 - 01), 1, |_| dec!(1.5)));
+        let actual = series(days_with(date(2026, 1, 1), 1, |_| dec!(2)));
+        let forecast = series(days_with(date(2026, 1, 1), 1, |_| dec!(1.5)));
         // Σ|2 − 1,5| ÷ Σ2 = 0,25.
         assert_eq!(wape(&actual, &forecast), Ok(dec!(0.25)));
-        let zero = flat(date!(2026 - 01 - 01), 1, dec!(0));
+        let zero = flat(date(2026, 1, 1), 1, dec!(0));
         assert_eq!(wape(&zero, &forecast), Err(AccuracyError::ZeroActual));
-        let elsewhere = flat(date!(2026 - 02 - 01), 1, dec!(1));
+        let elsewhere = flat(date(2026, 2, 1), 1, dec!(1));
         assert_eq!(wape(&actual, &elsewhere), Err(AccuracyError::NoOverlap));
     }
 
@@ -923,20 +919,20 @@ mod tests {
     fn mase_scales_by_the_seasonal_naive_error() {
         // History: alternate weeks at 1 and 2 kWh per quarter-hour, so the
         // naive "one week earlier" is off by 1 on every slot.
-        let history = series(days_with(date!(2026 - 01 - 05), 21, |d| {
+        let history = series(days_with(date(2026, 1, 5), 21, |d| {
             if (d / 7) % 2 == 0 { dec!(1) } else { dec!(2) }
         }));
-        let actual = flat(date!(2026 - 01 - 26), 1, dec!(1));
-        let forecast = flat(date!(2026 - 01 - 26), 1, dec!(1.25));
+        let actual = flat(date(2026, 1, 26), 1, dec!(1));
+        let forecast = flat(date(2026, 1, 26), 1, dec!(1.25));
         // mean|e| = 0,25, mean|naive| = 1.
         assert_eq!(mase(&history, &actual, &forecast), Ok(dec!(0.25)));
 
-        let constant = flat(date!(2026 - 01 - 05), 14, dec!(1));
+        let constant = flat(date(2026, 1, 5), 14, dec!(1));
         assert_eq!(
             mase(&constant, &actual, &forecast),
             Err(AccuracyError::ZeroBaseline)
         );
-        let short = flat(date!(2026 - 01 - 05), 3, dec!(1));
+        let short = flat(date(2026, 1, 5), 3, dec!(1));
         assert_eq!(
             mase(&short, &actual, &forecast),
             Err(AccuracyError::NoBaseline)

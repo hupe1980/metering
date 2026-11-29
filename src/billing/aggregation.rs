@@ -12,8 +12,9 @@
 //! [`sum_by_direction`] balances them. Tariff registers are
 //! [`Zaehlzeitdefinition::split_energy`](crate::billing::zaehlzeit::Zaehlzeitdefinition::split_energy)'s.
 
+use jiff::Timestamp;
+use jiff::civil::Date;
 use rust_decimal::Decimal;
-use time::OffsetDateTime;
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -42,7 +43,7 @@ pub struct BillingPeriod {
     pub spitzenleistung_kw: Option<Decimal>,
     /// The first interval the Spitzenleistung was reached in.
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339_option"))]
-    pub spitzenleistung_at: Option<OffsetDateTime>,
+    pub spitzenleistung_at: Option<Timestamp>,
     /// Intervals inside the period that contributed.
     pub billable_count: usize,
     /// Intervals inside the period excluded as non-billable.
@@ -70,11 +71,7 @@ pub struct Overflow;
 /// billing on them** (§ 17 Abs. 1, § 17 Abs. 2, Anlage 4). From 01.01.2029 the
 /// BNetzA's *Allgemeine Netzentgeltsystematik Strom* applies. No function
 /// gates on this date.
-pub const STROMNEV_AUSSERKRAFT: time::Date =
-    match time::Date::from_calendar_date(2028, time::Month::December, 31) {
-        Ok(d) => d,
-        Err(_) => unreachable!(),
-    };
+pub const STROMNEV_AUSSERKRAFT: Date = jiff::civil::date(2028, 12, 31);
 
 /// Aggregate the billable intervals of `series` inside `period`.
 ///
@@ -86,12 +83,13 @@ pub const STROMNEV_AUSSERKRAFT: time::Date =
 ///
 /// ```rust
 /// use metering::prelude::*;
-/// use time::{Duration, macros::date};
 ///
-/// let day = DayBoundary::Strom.day(date!(2026 - 06 - 01)).unwrap();
+/// let day = DayBoundary::Strom.day(date(2026, 6, 1)).unwrap();
 /// // The evening's last six hours never arrived.
-/// let slots = (0..72)
-///     .map(|i| MeterInterval::quarter_hour(day.start() + Duration::minutes(15 * i), dec!(0.5), QualityFlag::Measured))
+/// let slots = day
+///     .intervals(Resolution::QUARTER_HOUR)
+///     .take(72)
+///     .map(|slot| MeterInterval::quarter_hour(slot.start(), dec!(0.5), QualityFlag::Measured))
 ///     .collect::<Result<Vec<_>, _>>()?;
 /// let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots)?;
 /// let period = aggregate(&series, day)?;
@@ -178,12 +176,12 @@ impl BillingPeriod {
     ///
     /// ```rust
     /// use metering::prelude::*;
-    /// use time::{Duration, macros::date};
     ///
     /// // A flat 4 kW draw for a day: 96 kWh against a 4 kW peak is 24 hours.
-    /// let day = DayBoundary::Strom.day(date!(2026 - 06 - 01)).unwrap();
-    /// let slots = (0..96)
-    ///     .map(|i| MeterInterval::quarter_hour(day.start() + Duration::minutes(15 * i), dec!(1), QualityFlag::Measured))
+    /// let day = DayBoundary::Strom.day(date(2026, 6, 1)).unwrap();
+    /// let slots = day
+    ///     .intervals(Resolution::QUARTER_HOUR)
+    ///     .map(|slot| MeterInterval::quarter_hour(slot.start(), dec!(1), QualityFlag::Measured))
     ///     .collect::<Result<Vec<_>, _>>()?;
     /// let period = aggregate(&Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots)?, day)?;
     /// assert_eq!(period.spitzenleistung_kw, Some(dec!(4)));
@@ -227,9 +225,9 @@ impl DirectionalEnergy {
 /// ```rust
 /// use metering::{MeterInterval, billing::aggregation::sum_by_direction};
 /// use rust_decimal::dec;
-/// use time::macros::datetime;
 ///
-/// let iv = |code: &str, kwh| MeterInterval::quarter_hour(datetime!(2026-06-01 12:00 UTC), kwh, metering::QualityFlag::Measured).unwrap()
+/// let at: jiff::Timestamp = "2026-06-01T12:00Z".parse()?;
+/// let iv = |code: &str, kwh| MeterInterval::quarter_hour(at, kwh, metering::QualityFlag::Measured).unwrap()
 ///     .with_obis(code.parse().unwrap());
 ///
 /// let grid = [iv("1-0:1.8.0", dec!(9)), iv("1-0:2.8.0", dec!(4))];
@@ -244,6 +242,7 @@ impl DirectionalEnergy {
 /// assert_eq!(measured.import - split.import, dec!(0));
 /// assert_eq!(measured.export - split.export, dec!(0));
 /// assert_eq!(measured.net(), dec!(5));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
 /// A **physical** balance: unlike [`aggregate`], every interval counts,
@@ -267,20 +266,24 @@ mod tests {
     use crate::series::interval::QualityFlag;
     use crate::time::calendar::DayBoundary;
     use crate::time::resolution::Resolution;
+    use jiff::SignedDuration;
+    use jiff::civil::date;
     use rust_decimal::dec;
-    use time::Duration;
-    use time::macros::date;
 
     fn day() -> Period {
-        DayBoundary::Strom.day(date!(2026 - 06 - 01)).unwrap()
+        DayBoundary::Strom.day(date(2026, 6, 1)).unwrap()
     }
 
     fn series(values: &[(i64, Decimal, QualityFlag)]) -> Series {
         let ivs = values
             .iter()
             .map(|(i, v, q)| {
-                MeterInterval::quarter_hour(day().start() + Duration::minutes(15 * i), *v, *q)
-                    .unwrap()
+                MeterInterval::quarter_hour(
+                    day().start() + SignedDuration::from_mins(15 * i),
+                    *v,
+                    *q,
+                )
+                .unwrap()
             })
             .collect();
         Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, ivs).unwrap()
@@ -288,7 +291,7 @@ mod tests {
 
     #[test]
     fn the_stromnev_basis_has_a_stated_end_date() {
-        assert_eq!(STROMNEV_AUSSERKRAFT, date!(2028 - 12 - 31));
+        assert_eq!(STROMNEV_AUSSERKRAFT, date(2028, 12, 31));
     }
 
     #[test]

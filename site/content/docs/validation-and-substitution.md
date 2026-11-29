@@ -42,22 +42,24 @@ ran and `skipped()` the rest, so "found nothing" and "never looked" differ.
 ```rust
 use metering::prelude::*;
 use metering::vee::validation::{Grade, Rule};
-use time::{Duration, macros::{date, datetime}};
 
-let day = DayBoundary::Strom.day(date!(2026 - 06 - 01)).unwrap();
-let slots = (0..96)
-    .map(|i| {
+let day = DayBoundary::Strom.day(date(2026, 6, 1)).unwrap();
+let slots = day
+    .intervals(Resolution::QUARTER_HOUR)
+    .enumerate()
+    .map(|(i, slot)| {
         let kwh = if i == 40 { dec!(-0.3) } else { dec!(1.2) };
-        MeterInterval::quarter_hour(day.start() + Duration::minutes(15 * i), kwh, QualityFlag::Measured)
+        MeterInterval::quarter_hour(slot.start(), kwh, QualityFlag::Measured)
     })
     .collect::<Result<Vec<_>, _>>().unwrap();
 let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots).unwrap();
 
-let report = validate(&series, &Rules::strom(day, datetime!(2026-07-01 0:00 UTC), None));
+let report = validate(&series, &Rules::strom(day, "2026-07-01T00:00Z".parse()?, None));
 assert_eq!(report.grade(), Grade::C);
 assert_eq!(report.by_rule(Rule::Negative).count(), 1);
 assert!(report.skipped().contains(&Rule::Capacity)); // no capacity given
 assert!(report.skipped().contains(&Rule::Seasonal)); // opt-in
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 `Report::coverage` counts delivered intervals; `BillingPeriod::coverage`
@@ -106,16 +108,15 @@ One cut to `SUBSTITUTE_DP`; the remainder goes on the last substitute.
 use metering::prelude::*;
 use metering::time::holiday::Bundesland;
 use metering::vee::substitute::SubstitutionReason;
-use time::{Duration, macros::{date, datetime}};
 
-let day = DayBoundary::Strom.day(date!(2026 - 06 - 01)).unwrap();
-let at = |i: i64| day.start() + Duration::minutes(15 * i);
+let day = DayBoundary::Strom.day(date(2026, 6, 1)).unwrap();
+let at = |i: i64| day.start() + SignedDuration::from_mins(15 * i);
 let slots = (0..96)
     .filter(|i| !(40..44).contains(i)) // one hour missing
     .map(|i| MeterInterval::quarter_hour(at(i), dec!(1), QualityFlag::Measured))
     .collect::<Result<Vec<_>, _>>().unwrap();
 let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots).unwrap();
-let report = validate(&series, &Rules::strom(day, datetime!(2026-07-01 0:00 UTC), None));
+let report = validate(&series, &Rules::strom(day, "2026-07-01T00:00Z".parse()?, None));
 
 // The register advanced 6 kWh over 09:30–11:30 local. Four measured slots hold
 // 4 kWh, so the four substitutes are scaled to share the other 2 kWh.
@@ -127,6 +128,7 @@ let filled = substitute(&series, &report, &policy).unwrap();
 let substituted: Decimal = filled.substitutes.iter().map(|s| s.value).sum();
 assert_eq!(substituted, dec!(2));
 assert!(filled.substitutes.iter().all(|s| s.scaled));
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 A filled series is an ordinary `Series`: re-validate it, then resample.

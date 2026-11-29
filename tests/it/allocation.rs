@@ -11,16 +11,16 @@
 //! — and the property that makes one engine enough: a tenant's grid draw from
 //! the fraction-first community rows is the number its own Berechnungsformel computes.
 
+use jiff::civil::date;
+use jiff::{SignedDuration, Timestamp};
 use metering::allocation::community::{AllocationKey, ShareRounding, allocate};
 use metering::allocation::formula::{Formula, SplitFactor};
 use metering::{DayBoundary, Direction, MeloId, MeterInterval, QualityFlag, Resolution, Series};
 use proptest::prelude::*;
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
-use time::macros::datetime;
-use time::{Duration, OffsetDateTime};
 
-const BASE: OffsetDateTime = datetime!(2026-06-01 0:00 UTC);
+const BASE: Timestamp = crate::support::JUNE_2026;
 
 /// kWh in a quarter-hour, three decimal places, never negative.
 fn arb_kwh() -> impl Strategy<Value = Decimal> + Clone {
@@ -41,7 +41,7 @@ fn series(values: &[Decimal]) -> Series {
         .enumerate()
         .map(|(i, value)| {
             MeterInterval::quarter_hour(
-                BASE + Duration::minutes(15 * i as i64),
+                BASE + SignedDuration::from_mins(15 * i as i64),
                 *value,
                 QualityFlag::Measured,
             )
@@ -220,7 +220,7 @@ fn the_first_unavailable_quarter_names_its_source() {
     use metering::allocation::community::{AllocationError, AllocationSource};
     use metering::series::QuarterError;
 
-    let window = (BASE, BASE + Duration::minutes(45));
+    let window = (BASE, BASE + SignedDuration::from_mins(45));
     let profile = |minutes: &[i64], quality| {
         Series::new(
             Resolution::QUARTER_HOUR,
@@ -228,8 +228,12 @@ fn the_first_unavailable_quarter_names_its_source() {
             minutes
                 .iter()
                 .map(|&m| {
-                    MeterInterval::quarter_hour(BASE + Duration::minutes(m), Decimal::ONE, quality)
-                        .unwrap()
+                    MeterInterval::quarter_hour(
+                        BASE + SignedDuration::from_mins(m),
+                        Decimal::ONE,
+                        quality,
+                    )
+                    .unwrap()
                 })
                 .collect(),
         )
@@ -248,7 +252,7 @@ fn the_first_unavailable_quarter_names_its_source() {
         )
     };
     let missing = QuarterError::Missing {
-        at: BASE + Duration::minutes(15),
+        at: BASE + SignedDuration::from_mins(15),
     };
     // A global omission used to pass the matching-grid check.
     assert_eq!(
@@ -295,8 +299,7 @@ fn the_first_unavailable_quarter_names_its_source() {
 
 #[test]
 fn settlement_covers_only_the_requested_berlin_day() {
-    use time::macros::date;
-    for (date, quarters) in [(date!(2026 - 03 - 29), 92), (date!(2026 - 10 - 25), 100)] {
+    for (date, quarters) in [(date(2026, 3, 29), 92), (date(2026, 10, 25), 100)] {
         let day = DayBoundary::Strom.day(date).unwrap();
         let profile = |kwh, quality| {
             Series::new(
@@ -304,7 +307,7 @@ fn settlement_covers_only_the_requested_berlin_day() {
                 DayBoundary::Strom,
                 (-1..=quarters)
                     .map(|i| {
-                        let at = day.start() + Duration::minutes(i * 15);
+                        let at = day.start() + SignedDuration::from_mins(i * 15);
                         let q = if i < 0 || i == quarters {
                             QualityFlag::Faulty
                         } else {
@@ -347,7 +350,7 @@ fn the_selected_convention_reaches_each_credit_and_the_residual() {
             (ShareRounding::Fraction, 3_333_330, 10),
         ] {
             let rows = allocate(
-                (BASE, BASE + Duration::minutes(15)),
+                (BASE, BASE + SignedDuration::from_mins(15)),
                 &plant,
                 &members,
                 &key,

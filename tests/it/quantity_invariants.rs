@@ -12,6 +12,9 @@
 //! a split reconstructs its total, a mean lies between its extremes — or a
 //! bound the API's own documentation promises.
 
+use crate::support::ts;
+use jiff::civil::date;
+use jiff::{SignedDuration, Timestamp};
 use metering::allocation::session::{
     MeterSample, SessionSplitConfig, merge_sessions, split_session,
 };
@@ -31,11 +34,9 @@ use metering::{
 };
 use proptest::prelude::*;
 use rust_decimal::Decimal;
-use time::macros::{date, datetime};
-use time::{Duration, OffsetDateTime};
 
 /// A Berlin midnight, so daily and monthly grids line up with the generators.
-const BASE: OffsetDateTime = datetime!(2025-12-31 23:00 UTC);
+const BASE: Timestamp = crate::support::BERLIN_2026;
 
 /// kWh in an interval: never negative, three decimals, and drawn from a coarse
 /// grid half the time so ties and exact divisions both occur.
@@ -61,8 +62,9 @@ fn arb_series(len: std::ops::Range<usize>) -> impl Strategy<Value = Vec<MeterInt
         rows.into_iter()
             .enumerate()
             .map(|(i, (value, quality))| {
-                let from = BASE + Duration::minutes(15 * i as i64);
-                MeterInterval::new(from, from + Duration::minutes(15), value, quality).unwrap()
+                let from = BASE + SignedDuration::from_mins(15 * i as i64);
+                MeterInterval::new(from, from + SignedDuration::from_mins(15), value, quality)
+                    .unwrap()
             })
             .collect()
     })
@@ -75,8 +77,9 @@ fn arb_sparse_series() -> impl Strategy<Value = Vec<MeterInterval>> {
         rows.dedup_by_key(|(slot, _, _)| *slot);
         rows.into_iter()
             .map(|(slot, value, quality)| {
-                let from = BASE + Duration::minutes(15 * slot);
-                MeterInterval::new(from, from + Duration::minutes(15), value, quality).unwrap()
+                let from = BASE + SignedDuration::from_mins(15 * slot);
+                MeterInterval::new(from, from + SignedDuration::from_mins(15), value, quality)
+                    .unwrap()
             })
             .collect()
     })
@@ -84,7 +87,7 @@ fn arb_sparse_series() -> impl Strategy<Value = Vec<MeterInterval>> {
 
 /// The Berlin day starting at [`BASE`].
 fn base_day() -> Period {
-    DayBoundary::Strom.day(date!(2026 - 01 - 01)).unwrap()
+    DayBoundary::Strom.day(date(2026, 1, 1)).unwrap()
 }
 
 fn qh(intervals: Vec<MeterInterval>) -> Series {
@@ -105,17 +108,17 @@ proptest! {
         short_hours in 0i64..6,
     ) {
         let series = qh(measured);
-        let rules = Rules::strom(base_day(), datetime!(2027-01-01 0:00 UTC), None);
+        let rules = Rules::strom(base_day(), ts("2027-01-01T00:00Z"), None);
         let report = validate(&series, &rules);
         let policy = Policy::strom(Bundesland::Be, SubstitutionReason::CommunicationFailure)
-            .short(Duration::hours(short_hours));
+            .short(SignedDuration::from_hours(short_hours));
         let filled = substitute(&series, &report, &policy).unwrap();
 
-        let rejected = |at: OffsetDateTime| {
+        let rejected = |at: Timestamp| {
             report.at_least(Severity::Error).any(|f| f.from <= at && at < f.to)
         };
         for i in 0..96 {
-            let at = BASE + Duration::minutes(15 * i);
+            let at = BASE + SignedDuration::from_mins(15 * i);
             let refused = filled.refusals.iter().any(|r| r.from <= at && at < r.to);
             prop_assert!(filled.series.get(at).is_some() || refused, "{at}");
             if let Some(iv) = series.get(at).filter(|_| !rejected(at)) {
@@ -146,9 +149,9 @@ proptest! {
         measured in arb_sparse_series(),
     ) {
         let series = qh(measured);
-        let report = validate(&series, &Rules::strom(base_day(), datetime!(2027-01-01 0:00 UTC), None));
+        let report = validate(&series, &Rules::strom(base_day(), ts("2027-01-01T00:00Z"), None));
         let policy = Policy::strom(Bundesland::Be, SubstitutionReason::CommunicationFailure)
-            .short(Duration::hours(24));
+            .short(SignedDuration::from_hours(24));
         let filled = substitute(&series, &report, &policy).unwrap();
         for s in filled.substitutes.iter().filter(|s| s.method == Method::Interpolation) {
             let a = series.get(s.references[0]).unwrap().value();
@@ -198,7 +201,7 @@ proptest! {
     fn the_register_split_reconstructs_the_arbeitsmenge(series in arb_series(0..96)) {
         let zzd = Zaehlzeitdefinition::modul_3(
             "NB-14A-3",
-            date!(2026 - 01 - 01),
+            date(2026, 1, 1),
             (17 * 60, 20 * 60),
             (22 * 60, 6 * 60),
             &metering::billing::zaehlzeit::Quarter::ALL,
@@ -352,12 +355,12 @@ proptest! {
     fn the_utilisation_hours_are_bounded_by_the_period(
         values in prop::collection::vec(1i64..4_000, 96..=96),
     ) {
-        let period = DayBoundary::Strom.day(date!(2026 - 06 - 01)).unwrap();
+        let period = DayBoundary::Strom.day(date(2026, 6, 1)).unwrap();
         let base = period.start();
         let day: Vec<MeterInterval> = values
             .iter()
             .enumerate()
-            .map(|(i, v)| MeterInterval::new(base + Duration::minutes(15 * i as i64), base + Duration::minutes(15 * i as i64 + 15), Decimal::new(*v, 2), QualityFlag::Measured).unwrap())
+            .map(|(i, v)| MeterInterval::new(base + SignedDuration::from_mins(15 * i as i64), base + SignedDuration::from_mins(15 * i as i64 + 15), Decimal::new(*v, 2), QualityFlag::Measured).unwrap())
             .collect();
 
         let billed = aggregate(&qh(day.clone()), period).unwrap();
@@ -670,13 +673,13 @@ proptest! {
         balanced[6] = Decimal::from(7u32) - raw[..6].iter().copied().sum::<Decimal>();
         if let Some(factors) = WeekdayFactors::new(balanced) {
             for (i, weekday) in [
-                time::Weekday::Monday,
-                time::Weekday::Tuesday,
-                time::Weekday::Wednesday,
-                time::Weekday::Thursday,
-                time::Weekday::Friday,
-                time::Weekday::Saturday,
-                time::Weekday::Sunday,
+                jiff::civil::Weekday::Monday,
+                jiff::civil::Weekday::Tuesday,
+                jiff::civil::Weekday::Wednesday,
+                jiff::civil::Weekday::Thursday,
+                jiff::civil::Weekday::Friday,
+                jiff::civil::Weekday::Saturday,
+                jiff::civil::Weekday::Sunday,
             ]
             .into_iter()
             .enumerate()
@@ -710,7 +713,7 @@ proptest! {
             }))
             .enumerate()
             .map(|(i, value)| {
-                MeterReading::measured(BASE + Duration::minutes(15 * i as i64), value)
+                MeterReading::measured(BASE + SignedDuration::from_mins(15 * i as i64), value)
             })
             .collect();
 
@@ -756,10 +759,10 @@ proptest! {
             .iter()
             .enumerate()
             .map(|(i, v)| {
-                let from = BASE + Duration::minutes(10 * i as i64);
+                let from = BASE + SignedDuration::from_mins(10 * i as i64);
                 PowerQualityInterval {
                     voltage_l1_v: Some(*v),
-                    ..PowerQualityInterval::empty(from, from + Duration::minutes(10))
+                    ..PowerQualityInterval::empty(from, from + SignedDuration::from_mins(10))
                 }
             })
             .collect();
@@ -842,7 +845,12 @@ proptest! {
             .map(|(g, kw)| Anlage::new(F::ALL[*g], *kw))
             .collect();
         let floor = mindestleistung_ems(&set, &cfg).expect("every Anlage exceeds 4,2 kW");
-        prop_assert!(floor >= metering::grid::para14a::MINDESTLEISTUNG_KW, "{floor}");
+        prop_assert!(floor.kw() >= metering::grid::para14a::MINDESTLEISTUNG_KW, "{floor}");
+        // The watt figure is the ceiling: never below the floor, less than a
+        // watt above it.
+        let watts = Decimal::from(floor.watts().expect("a household-sized floor"));
+        let exact = floor.kw() * Decimal::ONE_THOUSAND;
+        prop_assert!(watts >= exact && watts - exact < Decimal::ONE, "{watts} W for {floor}");
 
         // Grouping never yields more steuVE than Anlagen.
         prop_assert!(steuerbare_verbrauchseinrichtungen(&set).unwrap().len() <= set.len());
@@ -1002,11 +1010,11 @@ fn arb_session() -> impl Strategy<Value = Vec<MeterSample>> {
         prop::collection::vec((1i64..2_000, 0i64..1000), 1..24), // steps
     )
         .prop_map(|(offset, rows)| {
-            let mut at = BASE + Duration::seconds(offset);
+            let mut at = BASE + SignedDuration::from_secs(offset);
             let mut reading = Decimal::new(1_000_000, 3);
             let mut samples = vec![MeterSample::new(at, reading)];
             for (step, delta) in rows {
-                at += Duration::seconds(step);
+                at += SignedDuration::from_secs(step);
                 reading += Decimal::new(delta, 3);
                 samples.push(MeterSample::new(at, reading));
             }
@@ -1116,11 +1124,11 @@ proptest! {
     ) {
         let cfg = SessionSplitConfig::quarter_hourly();
         let a = split_session(&samples, &cfg).unwrap();
-        let start = samples[0].at + Duration::seconds(offset);
+        let start = samples[0].at + SignedDuration::from_secs(offset);
         let b = split_session(
             &[
                 MeterSample::new(start, Decimal::ZERO),
-                MeterSample::new(start + Duration::hours(2), second),
+                MeterSample::new(start + SignedDuration::from_hours(2), second),
             ],
             &cfg,
         )
@@ -1133,5 +1141,32 @@ proptest! {
         slots.sort_unstable();
         slots.dedup();
         prop_assert_eq!(merged.len(), slots.len());
+    }
+}
+
+proptest! {
+    /// `demand_kw` is exact on every fixed resolution: converting back to
+    /// energy returns the kWh to the last digit, because `3600 ÷ seconds` is
+    /// a whole number for every step that divides the hour.
+    #[test]
+    fn mean_power_converts_back_to_the_energy_exactly(
+        step in proptest::sample::select(vec![1u8, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30]),
+        milli_kwh in 0i64..100_000_000,
+    ) {
+        let resolution = metering::Resolution::minutes(step).unwrap();
+        let start = crate::support::ts("2026-03-29T01:00Z");
+        let seconds = i64::from(resolution.fixed_seconds().unwrap());
+        let kwh = Decimal::new(milli_kwh, 3);
+        let iv = metering::MeterInterval::new(
+            start,
+            start + SignedDuration::from_secs(seconds),
+            kwh,
+            metering::QualityFlag::Measured,
+        )
+        .unwrap();
+        let kw = iv.demand_kw().unwrap();
+        prop_assert_eq!(kw * Decimal::from(seconds) / Decimal::from(3600), kwh);
+        // And the factor is the integer 3600 ÷ seconds: no digit was rounded.
+        prop_assert_eq!(kw, kwh * Decimal::from(3600 / seconds));
     }
 }

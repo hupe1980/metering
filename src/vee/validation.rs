@@ -27,23 +27,24 @@
 //! ```rust
 //! use metering::prelude::*;
 //! use metering::vee::validation::{Grade, Rule};
-//! use time::{Duration, macros::{date, datetime}};
 //!
-//! let day = DayBoundary::Strom.day(date!(2026 - 06 - 01)).unwrap();
-//! let slots = (0..96)
-//!     .filter(|i| *i != 40) // one quarter-hour never arrived
-//!     .map(|i| MeterInterval::quarter_hour(day.start() + Duration::minutes(15 * i), dec!(1.2), QualityFlag::Measured))
+//! let day = DayBoundary::Strom.day(date(2026, 6, 1)).unwrap();
+//! let slots = day
+//!     .intervals(Resolution::QUARTER_HOUR)
+//!     .enumerate()
+//!     .filter(|(i, _)| *i != 40) // one quarter-hour never arrived
+//!     .map(|(_, slot)| MeterInterval::quarter_hour(slot.start(), dec!(1.2), QualityFlag::Measured))
 //!     .collect::<Result<Vec<_>, _>>()?;
 //! let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots)?;
 //!
-//! let report = validate(&series, &Rules::strom(day, datetime!(2026-07-01 0:00 UTC), None));
+//! let report = validate(&series, &Rules::strom(day, "2026-07-01T00:00Z".parse()?, None));
 //! assert_eq!(report.grade(), Grade::C);
 //! assert_eq!(report.by_rule(Rule::Gap).count(), 1);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+use jiff::{SignedDuration, Timestamp};
 use rust_decimal::{Decimal, dec};
-use time::{Duration, OffsetDateTime};
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -214,10 +215,10 @@ pub struct Finding {
     pub rule: Rule,
     /// First instant concerned (UTC).
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))]
-    pub from: OffsetDateTime,
+    pub from: Timestamp,
     /// End of the span concerned (UTC, exclusive).
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))]
-    pub to: OffsetDateTime,
+    pub to: Timestamp,
     /// The observed quantity: the slot's value, or Σ load curve for
     /// `LAENGSVERGLEICH`.
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal_option"))]
@@ -231,7 +232,7 @@ pub struct Finding {
 }
 
 impl Finding {
-    fn new(rule: Rule, from: OffsetDateTime, to: OffsetDateTime, message: String) -> Self {
+    fn new(rule: Rule, from: Timestamp, to: Timestamp, message: String) -> Self {
         Self {
             rule,
             from,
@@ -261,21 +262,25 @@ impl Finding {
 #[non_exhaustive]
 pub struct Coverage {
     /// Time covered by intervals, clipped to the period.
-    pub covered: Duration,
+    #[cfg_attr(feature = "serde", serde(with = "crate::wire::duration"))]
+    pub covered: SignedDuration,
     /// The period's length.
-    pub expected: Duration,
+    #[cfg_attr(feature = "serde", serde(with = "crate::wire::duration"))]
+    pub expected: SignedDuration,
 }
 
+/// A [`SignedDuration`] as the `(seconds, nanoseconds)` pair [`Coverage`]
+/// has always travelled as — `jiff` brings no `serde` impl of its own here.
 impl Coverage {
     /// Covered over expected, in percent, rounded to [`PERCENT_DP`]. `None` for an empty period.
     #[must_use]
     pub fn pct(&self) -> Option<Decimal> {
-        let expected = self.expected.whole_seconds();
+        let expected = self.expected.as_secs();
         if expected <= 0 {
             return None;
         }
         Some(
-            (Decimal::from(self.covered.whole_seconds()) * Decimal::ONE_HUNDRED
+            (Decimal::from(self.covered.as_secs()) * Decimal::ONE_HUNDRED
                 / Decimal::from(expected))
             .round_dp_with_strategy(PERCENT_DP, PERCENT_STRATEGY),
         )
@@ -300,9 +305,9 @@ pub(crate) fn coverage(
         .map(|iv| {
             let from = iv.from().max(period.start());
             let to = iv.to().min(period.end());
-            (to - from).max(Duration::ZERO)
+            (to - from).max(SignedDuration::ZERO)
         })
-        .fold(Duration::ZERO, |sum, d| sum + d);
+        .fold(SignedDuration::ZERO, |sum, d| sum + d);
     Coverage {
         covered,
         expected: period.duration(),
@@ -325,9 +330,9 @@ pub struct Report {
     /// Fingerprint of the validated series: interval count and span.
     pub(crate) len: usize,
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339_option"))]
-    pub(crate) first: Option<OffsetDateTime>,
+    pub(crate) first: Option<Timestamp>,
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339_option"))]
-    pub(crate) end: Option<OffsetDateTime>,
+    pub(crate) end: Option<Timestamp>,
 }
 
 impl Report {
@@ -387,10 +392,10 @@ impl Report {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rules {
     period: Period,
-    now: OffsetDateTime,
+    now: Timestamp,
     capacity_kw: Option<Decimal>,
     negative: bool,
-    zero_run: Option<Duration>,
+    zero_run: Option<SignedDuration>,
     stale: Option<(usize, Decimal)>,
     spike: Option<usize>,
     threshold: Decimal,
@@ -406,7 +411,7 @@ impl Rules {
     pub fn new(
         sparte: Sparte,
         period: Period,
-        now: OffsetDateTime,
+        now: Timestamp,
         capacity_kw: Option<Decimal>,
     ) -> Self {
         let (zero_hours, stale, floor) = match sparte {
@@ -420,7 +425,7 @@ impl Rules {
             now,
             capacity_kw,
             negative: true,
-            zero_run: Some(Duration::hours(zero_hours)),
+            zero_run: Some(SignedDuration::from_hours(zero_hours)),
             stale,
             spike: Some(12),
             threshold: dec!(6),
@@ -433,13 +438,13 @@ impl Rules {
 
     /// The electricity preset.
     #[must_use]
-    pub fn strom(period: Period, now: OffsetDateTime, capacity_kw: Option<Decimal>) -> Self {
+    pub fn strom(period: Period, now: Timestamp, capacity_kw: Option<Decimal>) -> Self {
         Self::new(Sparte::Strom, period, now, capacity_kw)
     }
 
     /// The gas preset.
     #[must_use]
-    pub fn gas(period: Period, now: OffsetDateTime, capacity_kw: Option<Decimal>) -> Self {
+    pub fn gas(period: Period, now: Timestamp, capacity_kw: Option<Decimal>) -> Self {
         Self::new(Sparte::Gas, period, now, capacity_kw)
     }
 
@@ -459,7 +464,7 @@ impl Rules {
 
     /// Report zero runs at least `min` long.
     #[must_use]
-    pub const fn zero_run(mut self, min: Duration) -> Self {
+    pub const fn zero_run(mut self, min: SignedDuration) -> Self {
         self.zero_run = Some(min);
         self
     }
@@ -604,8 +609,8 @@ pub fn validate(series: &Series, rules: &Rules) -> Report {
 /// `GAP`: every slot of the period with no interval, as maximal runs.
 fn gaps(series: &Series, rules: &Rules, out: &mut Vec<Finding>) {
     let p = rules.period;
-    let mut run: Option<(OffsetDateTime, OffsetDateTime, u32)> = None;
-    let mut close = |run: Option<(OffsetDateTime, OffsetDateTime, u32)>| {
+    let mut run: Option<(Timestamp, Timestamp, u32)> = None;
+    let mut close = |run: Option<(Timestamp, Timestamp, u32)>| {
         if let Some((from, to, n)) = run {
             out.push(
                 Finding::new(Rule::Gap, from, to, gap_message(series, from, to, n))
@@ -626,7 +631,7 @@ fn gaps(series: &Series, rules: &Rules, out: &mut Vec<Finding>) {
     close(run);
 }
 
-fn gap_message(series: &Series, from: OffsetDateTime, to: OffsetDateTime, n: u32) -> String {
+fn gap_message(series: &Series, from: Timestamp, to: Timestamp, n: u32) -> String {
     let span = series.span();
     let place = match span {
         None => "the series is empty",
@@ -639,7 +644,7 @@ fn gap_message(series: &Series, from: OffsetDateTime, to: OffsetDateTime, n: u32
     let mut dst = String::new();
     let (Some(mut day), Some(last)) = (
         boundary.day_of(from),
-        boundary.day_of(to - Duration::nanoseconds(1)),
+        boundary.day_of(to - SignedDuration::from_nanos(1)),
     ) else {
         return format!("{n} slot(s) missing from {from} to {to}, {place}");
     };
@@ -647,12 +652,12 @@ fn gap_message(series: &Series, from: OffsetDateTime, to: OffsetDateTime, n: u32
         if let Some(period) = boundary.day(day)
             && period.kind() == DayKind::LongDay
             && let Some(t) = period.transition()
-            && from < t + Duration::hours(1)
-            && to > t - Duration::hours(1)
+            && from < t + SignedDuration::from_hours(1)
+            && to > t - SignedDuration::from_hours(1)
         {
             dst = format!("; it includes the repeated hour 02:00–03:00 of {day}");
         }
-        let Some(next) = day.next_day() else { break };
+        let Ok(next) = day.tomorrow() else { break };
         day = next;
     }
     format!("{n} slot(s) missing from {from} to {to}, {place}{dst}")
@@ -671,7 +676,7 @@ fn per_interval(series: &Series, rules: &Rules, out: &mut Vec<Finding>, evaluate
         evaluated.push(Rule::Capacity);
     }
     let p = rules.period;
-    let mut grouped: Vec<(Rule, OffsetDateTime, OffsetDateTime)> = Vec::new();
+    let mut grouped: Vec<(Rule, Timestamp, Timestamp)> = Vec::new();
     let mut push = |rule: Rule, iv: &MeterInterval| {
         if let Some(group) = grouped.iter_mut().rev().find(|(r, ..)| *r == rule)
             && group.2 == iv.from()
@@ -735,12 +740,12 @@ fn per_interval(series: &Series, rules: &Rules, out: &mut Vec<Finding>, evaluate
 fn runs(
     series: &Series,
     member: impl Fn(Decimal, Decimal) -> bool,
-    report: impl Fn(usize, Duration) -> bool,
+    report: impl Fn(usize, SignedDuration) -> bool,
     rule: Rule,
     out: &mut Vec<Finding>,
 ) {
-    let mut run: Option<(OffsetDateTime, OffsetDateTime, Decimal, usize)> = None;
-    let mut close = |run: Option<(OffsetDateTime, OffsetDateTime, Decimal, usize)>| {
+    let mut run: Option<(Timestamp, Timestamp, Decimal, usize)> = None;
+    let mut close = |run: Option<(Timestamp, Timestamp, Decimal, usize)>| {
         if let Some((from, to, first, len)) = run
             && report(len, to - from)
         {
@@ -907,23 +912,48 @@ fn laengsvergleich(series: &Series, rules: &Rules, out: &mut Vec<Finding>) -> bo
 mod tests {
     use super::*;
     use crate::series::interval::QualityFlag;
+    use crate::test_support::ts;
     use crate::time::calendar::DayBoundary;
     use crate::time::resolution::Resolution;
-    use time::macros::{date, datetime};
+    use jiff::civil::{Date, date};
 
-    const NOW: OffsetDateTime = datetime!(2027-01-01 0:00 UTC);
+    /// 2027-01-01T00:00Z.
+    const NOW: Timestamp = Timestamp::constant(1_798_761_600, 0);
 
-    fn day(d: time::Date) -> Period {
+    #[test]
+    fn now_is_new_year_2027() {
+        assert_eq!(NOW, ts("2027-01-01T00:00Z"));
+    }
+
+    /// Coverage travels as ISO 8601 durations, exact to the nanosecond.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn coverage_travels_as_iso_8601_durations() {
+        let c = Coverage {
+            covered: SignedDuration::new(-90, -5),
+            expected: SignedDuration::from_hours(23),
+        };
+        let json = serde_json::to_string(&c).unwrap();
+        assert_eq!(
+            json,
+            r#"{"covered":"-PT1M30.000000005S","expected":"PT23H"}"#
+        );
+        assert_eq!(serde_json::from_str::<Coverage>(&json).unwrap(), c);
+        // A number is refused, not read as seconds.
+        assert!(serde_json::from_str::<Coverage>(r#"{"covered":90,"expected":"PT1H"}"#).is_err());
+    }
+
+    fn day(d: Date) -> Period {
         DayBoundary::Strom.day(d).unwrap()
     }
 
     /// Quarter-hours from `start`; `None` is a missing slot.
-    fn series(start: OffsetDateTime, values: &[Option<Decimal>]) -> Series {
+    fn series(start: Timestamp, values: &[Option<Decimal>]) -> Series {
         let ivs = values
             .iter()
             .enumerate()
             .filter_map(|(i, v)| {
-                let from = start + Duration::minutes(15 * i as i64);
+                let from = start + SignedDuration::from_mins(15 * i as i64);
                 v.map(|v| MeterInterval::quarter_hour(from, v, QualityFlag::Measured).unwrap())
             })
             .collect();
@@ -938,7 +968,7 @@ mod tests {
 
     #[test]
     fn a_clean_series_grades_a_and_the_grade_follows_the_findings() {
-        let d = day(date!(2026 - 06 - 03));
+        let d = day(date(2026, 6, 3));
         let report = validate(&series(d.start(), &noisy(96)), &Rules::strom(d, NOW, None));
         assert!(report.is_clean(), "{:?}", report.findings);
         assert_eq!(report.grade(), Grade::A);
@@ -952,7 +982,7 @@ mod tests {
 
     #[test]
     fn head_tail_and_interior_gaps_are_one_finding_each() {
-        let d = day(date!(2026 - 06 - 03));
+        let d = day(date(2026, 6, 3));
         let mut v = noisy(96);
         for i in [0, 1, 50, 95] {
             v[i] = None;
@@ -970,7 +1000,7 @@ mod tests {
 
     #[test]
     fn a_gap_in_the_repeated_hour_says_so() {
-        let d = day(date!(2026 - 10 - 25));
+        let d = day(date(2026, 10, 25));
         let mut v = noisy(100);
         v[12] = None; // 01:00 UTC = the second 02:00 local
         let report = validate(&series(d.start(), &v), &Rules::strom(d, NOW, None));
@@ -991,7 +1021,7 @@ mod tests {
 
     #[test]
     fn coverage_is_clipped_to_the_declared_period() {
-        let d = day(date!(2026 - 06 - 03));
+        let d = day(date(2026, 6, 3));
         let report = validate(&series(d.start(), &noisy(200)), &Rules::strom(d, NOW, None));
         assert!(report.coverage.is_complete());
         assert_eq!(report.coverage.pct(), Some(dec!(100)));
@@ -1001,7 +1031,7 @@ mod tests {
 
     #[test]
     fn a_gap_ends_a_zero_run() {
-        let d = day(date!(2026 - 06 - 03));
+        let d = day(date(2026, 6, 3));
         let z = Some(Decimal::ZERO);
         let mut v = noisy(96);
         v[10..13].copy_from_slice(&[z, z, z]);
@@ -1017,12 +1047,12 @@ mod tests {
         v[13] = z;
         let report = validate(&series(d.start(), &v), &rules);
         let run = report.by_rule(Rule::ZeroRun).next().unwrap();
-        assert_eq!(run.to - run.from, Duration::minutes(105));
+        assert_eq!(run.to - run.from, SignedDuration::from_mins(105));
     }
 
     #[test]
     fn a_frozen_non_zero_value_is_stale_and_zeros_are_not() {
-        let d = day(date!(2026 - 06 - 03));
+        let d = day(date(2026, 6, 3));
         let mut v = noisy(96);
         for slot in v.iter_mut().take(26).skip(20) {
             *slot = Some(dec!(3.3));
@@ -1044,7 +1074,7 @@ mod tests {
 
     #[test]
     fn spikes_use_a_mad_floor_that_is_positive_for_strom() {
-        let d = day(date!(2026 - 06 - 03));
+        let d = day(date(2026, 6, 3));
         let mut v = vec![Some(dec!(1)); 96];
         v[40] = Some(dec!(1.001));
         let rules = Rules::strom(d, NOW, None).without_stale();
@@ -1075,7 +1105,7 @@ mod tests {
 
     #[test]
     fn an_alternating_two_level_load_is_not_a_spike_but_a_tenfold_value_is() {
-        let d = day(date!(2026 - 06 - 03));
+        let d = day(date(2026, 6, 3));
         let mut v: Vec<Option<Decimal>> = (0..96)
             .map(|i| Some(if i % 2 == 0 { dec!(1) } else { dec!(2) }))
             .collect();
@@ -1095,9 +1125,9 @@ mod tests {
 
     #[test]
     fn seasonal_compares_with_the_same_slot_on_comparable_days() {
-        let start = day(date!(2026 - 06 - 01)).start();
-        let target = day(date!(2026 - 06 - 24));
-        let days = (target.start() - start).whole_days() as usize;
+        let start = day(date(2026, 6, 1)).start();
+        let target = day(date(2026, 6, 24));
+        let days = (target.start() - start).as_hours() as usize / 24;
         let mut v = vec![Some(dec!(2)); 96 * (days + 1) - 4];
         let i = 96 * days + 40;
         v[i] = Some(dec!(9));
@@ -1133,7 +1163,7 @@ mod tests {
 
     #[test]
     fn rejected_values_are_errors_and_the_future_blocks() {
-        let d = day(date!(2026 - 06 - 03));
+        let d = day(date(2026, 6, 3));
         let mut v = noisy(96);
         v[3] = Some(dec!(-1));
         v[7] = Some(dec!(40)); // 160 kW
@@ -1151,19 +1181,19 @@ mod tests {
         assert_eq!(report.grade(), Grade::C);
         assert!(report.evaluated.contains(&Rule::Capacity));
 
-        let early = Rules::strom(d, d.start() + Duration::hours(12), None);
+        let early = Rules::strom(d, d.start() + SignedDuration::from_hours(12), None);
         let report = validate(&s, &early);
         let future = report.by_rule(Rule::Future).next().unwrap();
         assert_eq!(
             (future.from, future.to),
-            (d.start() + Duration::hours(12), d.end())
+            (d.start() + SignedDuration::from_hours(12), d.end())
         );
         assert_eq!(report.grade(), Grade::F);
     }
 
     #[test]
     fn the_laengsvergleich_compares_the_sum_with_the_register_advance() {
-        let d = day(date!(2026 - 06 - 03));
+        let d = day(date(2026, 6, 3));
         let s = series(d.start(), &vec![Some(dec!(0.25)); 96]);
         let reading = |at, v| MeterReading::measured(at, v);
         let check = |advance: Decimal| {

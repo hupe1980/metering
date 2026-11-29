@@ -1,11 +1,19 @@
 # Purity: no clock, environment, file, socket or process in the library; a
 # caller passes the instant in. `just purity` (clippy over `--lib`, part of
 # `just ci`) denies these; `just lint` allows them in tests, which read fixtures.
-# `now_local` needs time's `local-offset` feature, off here.
+# Europe/Berlin is compiled in (`jiff::tz::get!`); a runtime zone lookup would
+# read the host's tz database or a bundle whose version the build does not fix.
 disallowed-methods = [
-    { path = "time::OffsetDateTime::now_utc", reason = "take the instant as a parameter" },
-    { path = "time::OffsetDateTime::now_local", reason = "take the instant as a parameter", allow-invalid = true },
-    { path = "time::UtcDateTime::now", reason = "take the instant as a parameter" },
+    { path = "jiff::Timestamp::now", reason = "take the instant as a parameter" },
+    { path = "jiff::ZonedDateTime::now", reason = "take the instant as a parameter" },
+    { path = "jiff::civil::Date::today", reason = "take the instant as a parameter", allow-invalid = true },
+    { path = "jiff::tz::TimeZone::system", reason = "the zone is compiled in: calendar::berlin()" },
+    { path = "jiff::tz::TimeZone::try_system", reason = "the zone is compiled in: calendar::berlin()" },
+    { path = "jiff::tz::TimeZone::get", reason = "the zone is compiled in: calendar::berlin()" },
+    { path = "jiff::tz::db", reason = "the zone is compiled in: calendar::berlin()" },
+    { path = "jiff::Timestamp::in_tz", reason = "looks the zone up at runtime: calendar::to_berlin()" },
+    { path = "jiff::civil::Date::in_tz", reason = "looks the zone up at runtime", allow-invalid = true },
+    { path = "jiff::civil::DateTime::in_tz", reason = "looks the zone up at runtime" },
     { path = "std::time::SystemTime::now", reason = "take the instant as a parameter" },
     { path = "std::time::Instant::now", reason = "no clock in a pure crate" },
     { path = "std::env::var", reason = "no ambient configuration" },

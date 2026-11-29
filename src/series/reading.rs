@@ -16,15 +16,16 @@
 //! ```rust
 //! use metering::series::reading::{LastgangConfig, MeterReading, to_lastgang};
 //! use metering::QualityFlag;
+//! use jiff::{SignedDuration, Timestamp};
 //! use rust_decimal::dec;
-//! use time::macros::datetime;
 //!
 //! // Four quarter-hourly Zählerstände.
+//! let start: Timestamp = "2026-06-01T00:00Z".parse()?;
 //! let zsg: Vec<MeterReading> = [dec!(1000.0), dec!(1002.5), dec!(1004.8), dec!(1007.0)]
 //!     .into_iter()
-//!     .enumerate()
-//!     .map(|(i, value)| MeterReading {
-//!         at: datetime!(2026-06-01 0:00 UTC) + time::Duration::minutes(i as i64 * 15),
+//!     .zip(0..)
+//!     .map(|(value, i)| MeterReading {
+//!         at: start + SignedDuration::from_mins(15 * i),
 //!         value,
 //!         quality: QualityFlag::Measured,
 //!         obis_code: None,
@@ -38,10 +39,11 @@
 //! assert_eq!(lastgang.intervals[0].value(), dec!(2.5));
 //! assert_eq!(lastgang.intervals[1].value(), dec!(2.3));
 //! assert!(lastgang.is_clean());
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+use jiff::{SignedDuration, Timestamp};
 use rust_decimal::Decimal;
-use time::OffsetDateTime;
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -74,7 +76,7 @@ const fn longest_seconds(resolution: Resolution) -> i64 {
 pub struct MeterReading {
     /// When the register held this value (UTC).
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))]
-    pub at: OffsetDateTime,
+    pub at: Timestamp,
     /// The register value. Cumulative and, absent a rollover, non-decreasing.
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal"))]
     pub value: Decimal,
@@ -87,7 +89,7 @@ pub struct MeterReading {
 impl MeterReading {
     /// A measured reading with no OBIS code.
     #[must_use]
-    pub const fn measured(at: OffsetDateTime, value: Decimal) -> Self {
+    pub const fn measured(at: Timestamp, value: Decimal) -> Self {
         Self {
             at,
             value,
@@ -113,10 +115,10 @@ impl MeterReading {
 pub struct Rollover {
     /// Start of the span the wrap happened in (the earlier reading).
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))]
-    pub from: OffsetDateTime,
+    pub from: Timestamp,
     /// End of it — the reading at which the wrap became visible.
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))]
-    pub to: OffsetDateTime,
+    pub to: Timestamp,
     /// Register value before the wrap.
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal"))]
     pub previous: Decimal,
@@ -134,8 +136,8 @@ pub struct Rollover {
 impl Rollover {
     /// How long the span lasted.
     #[must_use]
-    pub fn duration(&self) -> time::Duration {
-        self.to - self.from
+    pub fn duration(&self) -> SignedDuration {
+        self.to.duration_since(self.from)
     }
 }
 
@@ -147,10 +149,10 @@ impl Rollover {
 pub struct Anomaly {
     /// Start of the affected span (the earlier reading).
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))]
-    pub from: OffsetDateTime,
+    pub from: Timestamp,
     /// End of it (the later reading).
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))]
-    pub to: OffsetDateTime,
+    pub to: Timestamp,
     /// Why the difference was refused.
     pub kind: AnomalyKind,
     /// The earlier register value.
@@ -417,11 +419,10 @@ impl Lastgang {
 /// ```rust
 /// use metering::series::reading::{LastgangConfig, MeterReading, to_lastgang};
 /// use rust_decimal::dec;
-/// use time::macros::datetime;
 ///
 /// let zsg = vec![
-///     MeterReading::measured(datetime!(2026-06-01 0:00 UTC), dec!(999998.5)),
-///     MeterReading::measured(datetime!(2026-06-01 0:15 UTC), dec!(1.5)), // wrapped
+///     MeterReading::measured("2026-06-01T00:00Z".parse()?, dec!(999998.5)),
+///     MeterReading::measured("2026-06-01T00:15Z".parse()?, dec!(1.5)), // wrapped
 /// ];
 ///
 /// // Without a register width the drop is an anomaly.
@@ -435,6 +436,7 @@ impl Lastgang {
 /// assert_eq!(wrapped.intervals[0].value(), dec!(3.0));
 /// assert_eq!(wrapped.rollovers.len(), 1);
 /// assert!(wrapped.anomalies.is_empty());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[must_use]
 pub fn to_lastgang(readings: &[MeterReading], config: &LastgangConfig) -> Vec<Lastgang> {
@@ -561,30 +563,32 @@ fn difference(
 /// ```rust
 /// use metering::series::reading::{MeterReading, detect_reading_cadence};
 /// use metering::Resolution;
+/// use jiff::{SignedDuration, Timestamp};
 /// use rust_decimal::dec;
-/// use time::{Duration, macros::datetime};
 ///
+/// let start: Timestamp = "2026-06-01T00:00Z".parse()?;
 /// let zsg: Vec<MeterReading> = (0..8)
 ///     .map(|i| MeterReading::measured(
-///         datetime!(2026-06-01 0:00 UTC) + Duration::minutes(15 * i),
+///         start + SignedDuration::from_mins(15 * i),
 ///         dec!(1000) + rust_decimal::Decimal::from(i),
 ///     ))
 ///     .collect();
 ///
 /// assert_eq!(detect_reading_cadence(&zsg), Some(Resolution::QUARTER_HOUR));
 /// assert_eq!(detect_reading_cadence(&zsg[..1]), None, "one point has no spacing");
+/// # Ok::<(), jiff::Error>(())
 /// ```
 #[must_use]
 pub fn detect_reading_cadence(readings: &[MeterReading]) -> Option<Resolution> {
     if readings.len() < 2 {
         return None;
     }
-    let mut instants: Vec<OffsetDateTime> = readings.iter().map(|r| r.at).collect();
+    let mut instants: Vec<Timestamp> = readings.iter().map(|r| r.at).collect();
     instants.sort_unstable();
 
     let mut gaps: Vec<i64> = instants
         .windows(2)
-        .map(|w| (w[1] - w[0]).whole_seconds())
+        .map(|w| (w[1] - w[0]).as_secs())
         .filter(|&g| g > 0)
         .collect();
     if gaps.is_empty() {
@@ -602,9 +606,9 @@ pub enum ReadingError {
     #[error("the end reading at {end} is not after the start reading at {start}")]
     Reversed {
         /// When the start reading was taken.
-        start: OffsetDateTime,
+        start: Timestamp,
         /// When the end reading was taken.
-        end: OffsetDateTime,
+        end: Timestamp,
     },
     /// The two readings are on different registers.
     #[error("the readings are on different registers ({start:?} and {end:?})")]
@@ -631,16 +635,15 @@ pub enum ReadingError {
 /// ```rust
 /// use metering::series::reading::{LastgangConfig, MeterReading, ReadingError, consumption_between};
 /// use rust_decimal::dec;
-/// use time::macros::datetime;
 ///
-/// let start = MeterReading::measured(datetime!(2025-01-01 0:00 UTC), dec!(14_230));
-/// let end   = MeterReading::measured(datetime!(2026-01-01 0:00 UTC), dec!(17_845));
+/// let start = MeterReading::measured("2025-01-01T00:00Z".parse()?, dec!(14_230));
+/// let end   = MeterReading::measured("2026-01-01T00:00Z".parse()?, dec!(17_845));
 /// assert_eq!(consumption_between(&start, &end, &LastgangConfig::default())?, dec!(3615));
 /// assert!(matches!(
 ///     consumption_between(&end, &start, &LastgangConfig::default()),
 ///     Err(ReadingError::Reversed { .. })
 /// ));
-/// # Ok::<(), ReadingError>(())
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn consumption_between(
     start: &MeterReading,
@@ -688,8 +691,8 @@ impl std::error::Error for Anomaly {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::ts;
     use rust_decimal::dec;
-    use time::{Duration, macros::datetime};
 
     fn zsg(values: &[Decimal]) -> Vec<MeterReading> {
         values
@@ -697,7 +700,7 @@ mod tests {
             .enumerate()
             .map(|(i, &value)| {
                 MeterReading::measured(
-                    datetime!(2026-06-01 0:00 UTC) + Duration::minutes(i as i64 * 15),
+                    ts("2026-06-01T00:00Z") + SignedDuration::from_mins(i as i64 * 15),
                     value,
                 )
             })
@@ -709,9 +712,10 @@ mod tests {
     fn consumption_between_refuses_two_registers() {
         let ht: ObisCode = "1-0:1.8.1".parse().unwrap();
         let nt: ObisCode = "1-0:1.8.2".parse().unwrap();
-        let t = datetime!(2026-06-01 0:00 UTC);
+        let t = ts("2026-06-01T00:00Z");
         let start = MeterReading::measured(t, dec!(1000)).with_obis(ht);
-        let end = MeterReading::measured(t + Duration::days(30), dec!(1200)).with_obis(nt);
+        let end = MeterReading::measured(t + SignedDuration::from_hours(24 * 30), dec!(1200))
+            .with_obis(nt);
         assert_eq!(
             consumption_between(&start, &end, &LastgangConfig::strom()),
             Err(ReadingError::ChannelMismatch {
@@ -719,7 +723,8 @@ mod tests {
                 end: Some(nt),
             })
         );
-        let end_ht = MeterReading::measured(t + Duration::days(30), dec!(1200)).with_obis(ht);
+        let end_ht = MeterReading::measured(t + SignedDuration::from_hours(24 * 30), dec!(1200))
+            .with_obis(ht);
         assert_eq!(
             consumption_between(&start, &end_ht, &LastgangConfig::strom()),
             Ok(dec!(200))
@@ -779,8 +784,8 @@ mod tests {
     #[test]
     fn a_six_digit_register_wrap_is_reconstructed() {
         let readings = vec![
-            MeterReading::measured(datetime!(2026-06-01 0:00 UTC), dec!(999998.5)),
-            MeterReading::measured(datetime!(2026-06-01 0:15 UTC), dec!(1.5)),
+            MeterReading::measured(ts("2026-06-01T00:00Z"), dec!(999998.5)),
+            MeterReading::measured(ts("2026-06-01T00:15Z"), dec!(1.5)),
         ];
         let cfg = LastgangConfig::strom().register_digits(6);
         let result = to_lastgang(&readings, &cfg).remove(0);
@@ -792,9 +797,9 @@ mod tests {
         let rollover = &result.rollovers[0];
         assert_eq!(rollover.register_capacity, dec!(1000000));
         assert_eq!(rollover.delta, dec!(3.0));
-        assert_eq!(rollover.from, datetime!(2026-06-01 0:00 UTC));
-        assert_eq!(rollover.to, datetime!(2026-06-01 0:15 UTC));
-        assert_eq!(rollover.duration(), Duration::minutes(15));
+        assert_eq!(rollover.from, ts("2026-06-01T00:00Z"));
+        assert_eq!(rollover.to, ts("2026-06-01T00:15Z"));
+        assert_eq!(rollover.duration(), SignedDuration::from_mins(15));
         assert!(
             !result.is_clean(),
             "a wrap is explained, but still reported"
@@ -817,8 +822,8 @@ mod tests {
     #[test]
     fn an_implausible_wrap_is_rejected_rather_than_billed() {
         let readings = vec![
-            MeterReading::measured(datetime!(2026-06-01 0:00 UTC), dec!(800000)),
-            MeterReading::measured(datetime!(2026-06-01 0:15 UTC), dec!(0)),
+            MeterReading::measured(ts("2026-06-01T00:00Z"), dec!(800000)),
+            MeterReading::measured(ts("2026-06-01T00:15Z"), dec!(0)),
         ];
         let cfg = LastgangConfig::strom()
             .register_digits(6)
@@ -919,7 +924,7 @@ mod tests {
 
     #[test]
     fn duplicate_timestamps_are_a_zero_length_span() {
-        let at = datetime!(2026-06-01 0:00 UTC);
+        let at = ts("2026-06-01T00:00Z");
         let readings = vec![
             MeterReading::measured(at, dec!(100)),
             MeterReading::measured(at, dec!(102)),
@@ -951,8 +956,8 @@ mod tests {
 
     #[test]
     fn a_jahresabrechnung_is_two_readings() {
-        let start = MeterReading::measured(datetime!(2025-01-01 0:00 UTC), dec!(14_230));
-        let end = MeterReading::measured(datetime!(2026-01-01 0:00 UTC), dec!(17_845));
+        let start = MeterReading::measured(ts("2025-01-01T00:00Z"), dec!(14_230));
+        let end = MeterReading::measured(ts("2026-01-01T00:00Z"), dec!(17_845));
         assert_eq!(
             consumption_between(&start, &end, &LastgangConfig::default()).unwrap(),
             dec!(3615)
@@ -961,8 +966,8 @@ mod tests {
 
     #[test]
     fn consumption_between_reports_the_anomaly_rather_than_a_number() {
-        let start = MeterReading::measured(datetime!(2025-01-01 0:00 UTC), dec!(17_845));
-        let end = MeterReading::measured(datetime!(2026-01-01 0:00 UTC), dec!(14_230));
+        let start = MeterReading::measured(ts("2025-01-01T00:00Z"), dec!(17_845));
+        let end = MeterReading::measured(ts("2026-01-01T00:00Z"), dec!(14_230));
         let err = consumption_between(&start, &end, &LastgangConfig::default()).unwrap_err();
         assert!(matches!(
             &err,
@@ -1003,12 +1008,9 @@ mod tests {
             .to_series(Resolution::QUARTER_HOUR, DayBoundary::Strom)
             .unwrap();
         let hour = DayBoundary::Strom
-            .bucket(datetime!(2026-06-01 0:00 UTC), Resolution::Hour)
+            .bucket(ts("2026-06-01T00:00Z"), Resolution::Hour)
             .unwrap();
-        let report = validate(
-            &series,
-            &Rules::strom(hour, datetime!(2026-07-01 0:00 UTC), None),
-        );
+        let report = validate(&series, &Rules::strom(hour, ts("2026-07-01T00:00Z"), None));
         assert_eq!(
             report.by_rule(Rule::Gap).count(),
             1,
@@ -1039,12 +1041,14 @@ mod tests {
 #[cfg(test)]
 mod channel_and_cadence_tests {
     use super::*;
+    use crate::test_support::ts;
+    use jiff::Span;
+    use jiff::civil::date;
     use rust_decimal::dec;
-    use time::{Duration, macros::datetime};
 
     fn zsg(
-        start: OffsetDateTime,
-        step: Duration,
+        start: Timestamp,
+        step: SignedDuration,
         n: i64,
         code: Option<ObisCode>,
     ) -> Vec<MeterReading> {
@@ -1066,8 +1070,8 @@ mod channel_and_cadence_tests {
     #[test]
     fn a_feed_in_series_is_not_relabelled_as_import() {
         let readings = zsg(
-            datetime!(2026-06-01 0:00 UTC),
-            Duration::minutes(15),
+            ts("2026-06-01T00:00Z"),
+            SignedDuration::from_mins(15),
             4,
             Some(ObisCode::STROM_EINSPEISUNG_TOTAL),
         );
@@ -1081,8 +1085,8 @@ mod channel_and_cadence_tests {
         }
 
         let bezug = zsg(
-            datetime!(2026-06-01 0:00 UTC),
-            Duration::minutes(15),
+            ts("2026-06-01T00:00Z"),
+            SignedDuration::from_mins(15),
             4,
             Some(ObisCode::STROM_BEZUG_TOTAL),
         );
@@ -1102,8 +1106,8 @@ mod channel_and_cadence_tests {
             ObisCode::GAS_VOLUME_M3,                  // gas — D = 29 means nothing there
         ] {
             let readings = zsg(
-                datetime!(2026-06-01 0:00 UTC),
-                Duration::minutes(15),
+                ts("2026-06-01T00:00Z"),
+                SignedDuration::from_mins(15),
                 3,
                 Some(code),
             );
@@ -1112,8 +1116,8 @@ mod channel_and_cadence_tests {
         }
 
         let bare = zsg(
-            datetime!(2026-06-01 0:00 UTC),
-            Duration::minutes(15),
+            ts("2026-06-01T00:00Z"),
+            SignedDuration::from_mins(15),
             3,
             None,
         );
@@ -1129,8 +1133,8 @@ mod channel_and_cadence_tests {
     #[test]
     fn the_three_result_channels_do_what_they_say() {
         let readings = zsg(
-            datetime!(2026-06-01 0:00 UTC),
-            Duration::minutes(15),
+            ts("2026-06-01T00:00Z"),
+            SignedDuration::from_mins(15),
             3,
             Some(ObisCode::STROM_BEZUG_TOTAL),
         );
@@ -1157,11 +1161,11 @@ mod channel_and_cadence_tests {
 
     #[test]
     fn the_cadence_comes_from_the_spacing_of_the_readings() {
-        let base = datetime!(2026-06-01 0:00 UTC);
+        let base = ts("2026-06-01T00:00Z");
         for (step, expected) in [
-            (Duration::minutes(15), Resolution::QUARTER_HOUR),
-            (Duration::minutes(30), Resolution::HALF_HOUR),
-            (Duration::hours(1), Resolution::Hour),
+            (SignedDuration::from_mins(15), Resolution::QUARTER_HOUR),
+            (SignedDuration::from_mins(30), Resolution::HALF_HOUR),
+            (SignedDuration::from_hours(1), Resolution::Hour),
         ] {
             assert_eq!(
                 detect_reading_cadence(&zsg(base, step, 8, None)),
@@ -1172,19 +1176,19 @@ mod channel_and_cadence_tests {
 
         assert_eq!(detect_reading_cadence(&[]), None);
         assert_eq!(
-            detect_reading_cadence(&zsg(base, Duration::ZERO, 1, None)),
+            detect_reading_cadence(&zsg(base, SignedDuration::ZERO, 1, None)),
             None
         );
         assert_eq!(
-            detect_reading_cadence(&zsg(base, Duration::ZERO, 4, None)),
+            detect_reading_cadence(&zsg(base, SignedDuration::ZERO, 4, None)),
             None
         );
     }
 
     #[test]
     fn the_cadence_is_robust_to_gaps_and_disorder() {
-        let base = datetime!(2026-06-01 0:00 UTC);
-        let mut readings = zsg(base, Duration::minutes(15), 12, None);
+        let base = ts("2026-06-01T00:00Z");
+        let mut readings = zsg(base, SignedDuration::from_mins(15), 12, None);
         readings.remove(5); // one missed reading widens a single gap to 30 min
         assert_eq!(
             detect_reading_cadence(&readings),
@@ -1205,9 +1209,7 @@ mod channel_and_cadence_tests {
     fn a_daily_cadence_is_a_calendar_day() {
         let readings: Vec<MeterReading> = (0..6)
             .map(|i| {
-                let day = time::macros::date!(2026 - 10 - 23)
-                    .checked_add(Duration::days(i))
-                    .unwrap();
+                let day = date(2026, 10, 23).checked_add(Span::new().days(i)).unwrap();
                 MeterReading::measured(
                     crate::time::calendar::DayBoundary::Strom
                         .day(day)
@@ -1232,14 +1234,14 @@ mod channel_and_cadence_tests {
         let long_day = vec![
             MeterReading::measured(
                 crate::time::calendar::DayBoundary::Strom
-                    .day(time::macros::date!(2026 - 10 - 25))
+                    .day(date(2026, 10, 25))
                     .unwrap()
                     .start(),
                 dec!(0),
             ),
             MeterReading::measured(
                 crate::time::calendar::DayBoundary::Strom
-                    .day(time::macros::date!(2026 - 10 - 25))
+                    .day(date(2026, 10, 25))
                     .unwrap()
                     .end(),
                 dec!(740),
@@ -1264,8 +1266,8 @@ mod channel_and_cadence_tests {
         assert_eq!(cfg.max_delta, Some(dec!(7.5)), "30 kW × 0.25 h");
 
         let over = vec![
-            MeterReading::measured(datetime!(2026-06-01 0:00 UTC), dec!(0)),
-            MeterReading::measured(datetime!(2026-06-01 0:15 UTC), dec!(8)),
+            MeterReading::measured(ts("2026-06-01T00:00Z"), dec!(0)),
+            MeterReading::measured(ts("2026-06-01T00:15Z"), dec!(8)),
         ];
         assert!(to_lastgang(&over, &cfg).remove(0).intervals.is_empty());
 
@@ -1274,12 +1276,10 @@ mod channel_and_cadence_tests {
             .intervals;
         let series =
             Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, already_formed).unwrap();
-        let day = DayBoundary::Strom
-            .day(time::macros::date!(2026 - 06 - 01))
-            .unwrap();
+        let day = DayBoundary::Strom.day(date(2026, 6, 1)).unwrap();
         let report = validate(
             &series,
-            &Rules::strom(day, datetime!(2026-07-01 0:00 UTC), Some(capacity)),
+            &Rules::strom(day, ts("2026-07-01T00:00Z"), Some(capacity)),
         );
         assert_eq!(
             report.by_rule(Rule::Capacity).count(),

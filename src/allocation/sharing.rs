@@ -35,9 +35,7 @@
 //!   not sufficient on its own.
 //!
 //! This module decides who may take part; dividing the shared energy is
-//! [`community::allocate`](crate::allocation::community::allocate). The stack's
-//! rules for the window, rounding and erasure:
-//! <https://github.com/hupe1980/open-utility-stack/blob/main/contracts/common/energy-sharing.md>
+//! [`community::allocate`](crate::allocation::community::allocate).
 
 use crate::series::Series;
 use crate::time::calendar::Period;

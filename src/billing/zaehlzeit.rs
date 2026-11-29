@@ -8,7 +8,7 @@
 //!
 //! Timestamps are matched in Europe/Berlin local time, so band boundaries are
 //! DST-correct. A gesetzlicher Feiertag can be treated as a non-working day via
-//! [`Zaehlzeitdefinition::holiday_land`]. Energy is split into registers by
+//! [`Zaehlzeitdefinition::in_land`]. Energy is split into registers by
 //! [`Zaehlzeitdefinition::split_energy`].
 //!
 //! ## Example — a §14a Modul 3 definition

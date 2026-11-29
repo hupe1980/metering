@@ -44,12 +44,9 @@ let two_small = [Anlage::new(F::Waermepumpe, dec!(3)); 2];
 assert_eq!(mindestleistung_ems(&two_small, &cfg).unwrap().watts(), Some(4_200));
 ```
 
-The floor comes back as a `Mindestleistung`: `kw()` is the exact figure,
-`watts()` the same figure in whole watts for a consumer that holds power as an
-integer. The watt figure is rounded **up** — the Mindestleistung is *"einen
-mindestens zu gewährenden netzwirksamen Leistungsbezug"*, so a figure below it
-would grant less than the Festlegung does. A scaled connection is not always
-whole watts:
+`kw()` is the exact floor; `watts()` is the same floor in whole watts, rounded
+**up**, since the Mindestleistung is *"einen mindestens zu gewährenden
+netzwirksamen Leistungsbezug"*. A scaled connection is not always whole watts:
 
 ```rust
 use metering::grid::para14a::{Anlage, Para14aConfig, SteuVeFallgruppe as F, mindestleistung_direktansteuerung, steuerbare_verbrauchseinrichtungen};
@@ -129,10 +126,8 @@ assert_eq!(
 );
 ```
 
-The Pauschal-Abrechnung ends on 31.12.2028 (`PAUSCHAL_BESTANDSSCHUTZ_ENDE`);
-the Beschluss finds it *"nicht geeignet, die Ausfallarbeit von
-Redispatch-Maßnahmen mit diesen Anlagen ausreichend genau zu bestimmen"*. The
-solar Pauschal's Anlagenfaktor table (`anlagenfaktor`) is in UTC+1 all year.
+The Pauschal-Abrechnung ends on 31.12.2028 (`PAUSCHAL_BESTANDSSCHUTZ_ENDE`).
+The solar Pauschal's Anlagenfaktor table (`anlagenfaktor`) is in UTC+1 all year.
 
 ## Rollout — § 29 and § 45 MsbG
 

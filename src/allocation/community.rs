@@ -36,9 +36,6 @@
 //! hold refuses the allocation ([`AllocationError::TotalOverflow`]) instead of
 //! rounding. `allocated + residual == pool` holds over the window as on every
 //! row.
-//!
-//! The stack's rules for the window, rounding and erasure:
-//! <https://github.com/hupe1980/open-utility-stack/blob/main/contracts/common/energy-sharing.md>
 
 use std::collections::{BTreeMap, BTreeSet};
 

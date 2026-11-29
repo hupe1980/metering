@@ -6,8 +6,8 @@
 //! mode ([`precision`]), and every rule cites the clause it implements. It
 //! computes kWh, m³ and kW, not money.
 //!
-//! Time is Europe/Berlin, on [`jiff`] — the same `Timestamp`, `civil::Date`
-//! and `SignedDuration` the rest of the stack uses, with the zone compiled in.
+//! Time is Europe/Berlin, on [`jiff`] — its `Timestamp`, `civil::Date` and
+//! `SignedDuration`, with the zone compiled in.
 //! A [`DayBoundary`] — `Strom` at 00:00, `Gas` at 06:00 — names days, months
 //! and years as UTC [`Period`]s of their real length (23, 24 or 25 hours a
 //! day), and [`Period::intervals`] tiles one into its slots. Interval data enters as

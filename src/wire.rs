@@ -15,8 +15,7 @@
 //! early and indistinguishable from it.
 //!
 //! Every timestamp and quantity field names one of these modules rather than
-//! inheriting an impl whose format depends on feature unification;
-//! `tests/it/scanners/serde_wire.rs` enforces it.
+//! inheriting an impl whose format depends on feature unification.
 
 #![cfg(feature = "serde")]
 

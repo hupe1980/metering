@@ -96,10 +96,8 @@ dieser Verordnung entsprechendem Messgerät ermittelt worden sind"* — DVGW G 6
 
 **StromNZV and GasNZV** were repealed with effect from the end of 31 December
 2025 (Art. 15 Abs. 4 des Gesetzes vom 22.12.2023); their substance is in BNetzA
-Festlegungen, which this library cites. § 12 StromNZV (*"Standardisierte
-Lastprofile; Zählerstandsgangmessung"*) was never about Spitzenleistung; the
-Mehr- und Mindermengen of § 13 Abs. 3 are **Jahres**mehr- und -mindermengen
-under GPKE Kap. 8.4.
+Festlegungen, which this library cites. Mehr- und Mindermengen are
+**Jahres**mehr- und -mindermengen under GPKE Kap. 8.4.
 
 ## Deliberately not claimed
 

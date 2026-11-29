@@ -6,7 +6,7 @@ weight = 14
 group = "Reference"
 +++
 
-The rules every module follows. Guides link here rather than restate them.
+The rules every module follows.
 
 ## Purity
 
@@ -18,8 +18,8 @@ Europe/Berlin is compiled in from the IANA database `jiff-tzdb` bundles, so no
 host file is read and no lookup can fail. Runtime dependencies are
 `rust_decimal` (no default features: none of its features enters your graph),
 `bnum`, `thiserror` and `jiff` (with its `static` feature); `serde` is
-optional. No procedural macro: `dec!` is this crate's own declarative macro,
-evaluated in a `const`.
+optional. `dec!` is this crate's own declarative macro, evaluated in a
+`const`.
 
 ## Exactness
 
@@ -47,6 +47,7 @@ kaufmännisch wherever no source states one:
 | **half to even** (*mathematisch*) | `KUNDENWERT_DP` 4, `ALLOCATION_TEMPERATURE_WEIGHT_DP` 4 | Leitfaden SLP Gas, Anlage 5, defines *mathematisch* as half to even |
 | **toward zero** | `FORMULA_QUOTIENT_DP` 6 | a Berechnungsformel quotient or a community’s fraction-first allocation |
 | **toward zero** | `ALLOCATION_DP` 6 | a session’s pro-rata cumulative or a community’s final-quantity allocation |
+| **up** | `MINDESTLEISTUNG_W_DP` 0 (W) | the § 14a floor is *"mindestens zu gewährenden"*; rounding down would grant less |
 
 The SLP-Gas h-value is not rounded (Anlage 5: no rounding after the
 computation). Where the rounding is the market's choice — the G 685 final

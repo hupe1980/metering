@@ -4,6 +4,18 @@ All notable changes to `metering` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the crate follows
 semver, with the `serde` representation explicitly in scope (see the crate docs).
 
+## [0.29.1] — 2026-11-29
+
+### Documentation
+
+- The `allocation::community` and `allocation::sharing` module docs no longer
+  link to an external contract; the rules they state are unchanged.
+- *Design*: the rounding table lists `MINDESTLEISTUNG_W_DP` (whole watts,
+  rounded up), and the page no longer claims the crate has no procedural
+  macro dependency (`thiserror` and `serde`'s derive are).
+- The `zaehlzeit` module docs point at `Zaehlzeitdefinition::in_land`, the
+  builder, rather than the field.
+
 ## [0.29.0] — 2026-11-29
 
 The answers to the 0.28 reports from the consuming crates: a `dec!` that works

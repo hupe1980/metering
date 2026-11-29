@@ -2,9 +2,8 @@
 //!
 //! A quantity is cut where it is formed (a non-terminating quotient, a product
 //! written into a result) and nowhere else, always with a `*_DP` constant and
-//! its `*_STRATEGY` from here; a bare `round_dp(` in `src/` fails
-//! `tests/it/scanners/arithmetic_conventions.rs`. Where no source states a
-//! mode, it is kaufmännisch — half away from zero (DIN 1333).
+//! its `*_STRATEGY` from here. Where no source states a mode, it is
+//! kaufmännisch — half away from zero (DIN 1333).
 //!
 //! | Constant | Places | Mode | Source |
 //! |---|---|---|---|

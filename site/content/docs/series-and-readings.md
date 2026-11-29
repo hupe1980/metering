@@ -132,7 +132,6 @@ the worse of its two readings.
 | `consumption_between(start, end, &config)` | two readings far apart (an annual read); refuses reversed arguments and mismatched registers |
 | `detect_reading_cadence` | the cadence of the readings, for `capacity_kw` |
 
-
 ## Require a complete electricity profile
 
 Pass the **requested** period’s bounds to `series.billable_quarters(period.range())`.

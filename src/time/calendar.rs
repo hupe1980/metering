@@ -11,12 +11,12 @@
 //! Zeit."*
 //!
 //! Instants are [`jiff::Timestamp`]s, dates [`jiff::civil::Date`]s, elapsed
-//! time a [`jiff::SignedDuration`] — the types the rest of the stack already
-//! speaks, so a [`Period`] passes to another `jiff` crate as it is. The
+//! time a [`jiff::SignedDuration`], so a [`Period`] passes to any other `jiff`
+//! crate as it is. The
 //! transitions come from the IANA tz database bundled by `jiff-tzdb`, compiled
 //! into the crate ([`berlin`]): no lookup at runtime, no host database read.
 //!
-//! Day starts per Kap. 3.1 (asserted in `tests/it/published_examples.rs`):
+//! Day starts per Kap. 3.1:
 //!
 //! | Sparte | MEZ | MESZ |
 //! |---|---|---|

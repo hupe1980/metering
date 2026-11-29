@@ -526,7 +526,7 @@ crate::ids::codes::string_codes! {
 ///
 /// ```rust
 /// use metering::{MeterInterval, QualityFlag};
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// let iv = MeterInterval::new(
 ///     "2026-06-01T12:00Z".parse()?,
@@ -788,8 +788,8 @@ impl MeterInterval {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dec;
     use crate::test_support::ts;
-    use rust_decimal::dec;
 
     #[test]
     fn construction_refuses_an_empty_or_reversed_span() {

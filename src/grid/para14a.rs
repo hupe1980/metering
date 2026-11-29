@@ -191,7 +191,7 @@ impl Para14aConfig {
     ///
     /// ```rust
     /// use metering::grid::para14a::Para14aConfig;
-    /// use rust_decimal::dec;
+    /// use metering::dec;
     ///
     /// let cfg = Para14aConfig::VERMUTUNG;
     /// assert_eq!(cfg.gleichzeitigkeitsfaktor(2), Some(dec!(0.80)));
@@ -324,7 +324,7 @@ pub fn steuerbare_verbrauchseinrichtungen(anlagen: &[Anlage]) -> Option<Vec<Steu
 ///
 /// ```rust
 /// use metering::grid::para14a::{Anlage, Para14aConfig, SteuVeFallgruppe as F, mindestleistung_direktansteuerung, steuerbare_verbrauchseinrichtungen};
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// let steuve = steuerbare_verbrauchseinrichtungen(&[Anlage::new(F::Waermepumpe, dec!(20.001))]).unwrap();
 /// let floor = mindestleistung_direktansteuerung(&steuve[0], &Para14aConfig::VERMUTUNG);
@@ -376,7 +376,7 @@ impl core::fmt::Display for Mindestleistung {
 ///
 /// ```rust
 /// use metering::grid::para14a::{Anlage, Para14aConfig, SteuVeFallgruppe as F, mindestleistung_direktansteuerung, steuerbare_verbrauchseinrichtungen};
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// let cfg = Para14aConfig::VERMUTUNG;
 /// let steuve = steuerbare_verbrauchseinrichtungen(&[
@@ -420,7 +420,7 @@ pub fn mindestleistung_direktansteuerung(
 ///
 /// ```rust
 /// use metering::grid::para14a::{Anlage, Para14aConfig, SteuVeFallgruppe as F, mindestleistung_ems};
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// let cfg = Para14aConfig::VERMUTUNG;
 /// let three_heat_pumps = [Anlage::new(F::Waermepumpe, dec!(5)); 3];
@@ -522,7 +522,7 @@ crate::ids::codes::string_codes! {
 ///
 /// ```rust
 /// use metering::grid::para14a::{Verursachungsregel, netzwirksamer_leistungsbezug};
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// let conservative = netzwirksamer_leistungsbezug(
 ///     dec!(10), dec!(6), None, Verursachungsregel::SteuVeZuletzt,
@@ -629,8 +629,8 @@ mod tests {
             None
         );
     }
+    use crate::dec;
     use SteuVeFallgruppe as F;
-    use rust_decimal::dec;
 
     const CFG: Para14aConfig = Para14aConfig::VERMUTUNG;
 

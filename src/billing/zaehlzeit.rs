@@ -525,7 +525,7 @@ impl Zaehlzeitdefinition {
     /// ```rust
     /// use metering::billing::zaehlzeit::{HT, Zaehlzeitdefinition};
     /// use metering::{MeterInterval, QualityFlag};
-    /// use rust_decimal::dec;
+    /// use metering::dec;
     /// use jiff::civil::date;
     ///
     /// let zzd = Zaehlzeitdefinition::ht_nt("NB-1", date(2026, 1, 1), 6 * 60, 22 * 60)?;
@@ -1085,10 +1085,10 @@ fn day_profile(zzd: &Zaehlzeitdefinition, month0: u8, class: (Weekday, bool)) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dec;
     use crate::series::interval::QualityFlag;
     use crate::test_support::ts;
     use jiff::civil::date;
-    use rust_decimal::dec;
 
     const ALL_YEAR: [Quarter; 4] = Quarter::ALL;
 

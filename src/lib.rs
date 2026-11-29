@@ -113,6 +113,13 @@
 
 mod wire;
 
+#[doc(hidden)]
+pub mod decimal;
+
+/// The decimal crate every quantity is expressed in, so a consumer can name
+/// the exact version: `metering::rust_decimal::Decimal`.
+pub use rust_decimal;
+
 /// Instants in unit tests, written as RFC 3339.
 #[cfg(test)]
 pub(crate) mod test_support {
@@ -153,6 +160,7 @@ pub use time::resolution::Resolution;
 /// `jiff` types the API speaks.
 pub mod prelude {
     pub use crate::billing::aggregation::{BillingPeriod, aggregate};
+    pub use crate::dec;
     pub use crate::series::reading::{LastgangConfig, MeterReading, to_lastgang};
     pub use crate::series::resample::resample;
     pub use crate::vee::substitute::{Filled, Policy, substitute};
@@ -163,7 +171,7 @@ pub mod prelude {
     };
     pub use jiff::civil::{Date, date};
     pub use jiff::{SignedDuration, Timestamp};
-    pub use rust_decimal::{Decimal, dec};
+    pub use rust_decimal::Decimal;
 }
 
 /// The README and the guide pages, compiled as doctests: every `rust` block

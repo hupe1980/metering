@@ -75,7 +75,7 @@ impl PowerQualityInterval {
     ///
     /// ```rust
     /// use metering::grid::power_quality::PowerQualityInterval;
-    /// use rust_decimal::dec;
+    /// use metering::dec;
     ///
     /// let iv = PowerQualityInterval {
     ///     voltage_l1_v: Some(dec!(231.4)),
@@ -357,7 +357,7 @@ impl En50160Report {
 ///
 /// ```rust
 /// use metering::grid::power_quality::{En50160Limits, En50160Verdict, PowerQualityInterval, assess_en50160};
-/// use rust_decimal::dec;
+/// use metering::dec;
 /// use jiff::{SignedDuration, Timestamp};
 ///
 /// // ISO week 23 of 2026 (Mon 01.06. 00:00 CEST = Sun 31.05. 22:00 UTC).
@@ -589,7 +589,7 @@ pub const UNSYMMETRIE_LIMIT_KVA: Decimal = Decimal::from_parts(46, 0, 0, false, 
 ///
 /// ```rust
 /// use metering::grid::power_quality::{PhaseApparentPower, Phase};
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// // A single-phase 3,7 kVA wallbox on L1, and nothing else.
 /// let one = PhaseApparentPower::single_phase(Phase::L1, dec!(3.7));
@@ -701,9 +701,9 @@ impl PhaseApparentPower {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dec;
     use crate::test_support::ts;
     use jiff::SignedDuration;
-    use rust_decimal::dec;
 
     /// Monday 2026-06-01 00:00 CEST — the start of ISO week 23.
     fn week_23() -> Timestamp {
@@ -939,7 +939,7 @@ mod tests {
 #[cfg(test)]
 mod unsymmetrie_tests {
     use super::*;
-    use rust_decimal::dec;
+    use crate::dec;
 
     /// The three worked examples of the VDE FNN Hinweis.
     #[test]

@@ -28,7 +28,7 @@ conversion and for Wasser.
 
 ```rust
 use metering::{MeterInterval, QualityFlag};
-use rust_decimal::dec;
+use metering::dec;
 
 let iv = MeterInterval::new("2026-06-01T12:00Z".parse()?, "2026-06-01T12:15Z".parse()?, dec!(2.5), QualityFlag::Measured)
     .unwrap();
@@ -50,7 +50,7 @@ the instant: `SeriesError::Duplicate`, `Overlap`, `Misaligned`,
 ```rust
 use metering::series::SeriesError;
 use metering::{DayBoundary, MeterInterval, QualityFlag, Resolution, Series};
-use rust_decimal::dec;
+use metering::dec;
 
 // 12:07 is not on the quarter-hour grid.
 let off = MeterInterval::new("2026-06-01T12:07Z".parse()?, "2026-06-01T12:22Z".parse()?, dec!(1), QualityFlag::Measured)

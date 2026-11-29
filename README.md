@@ -26,6 +26,10 @@ ISO 8601, exact decimal) in every format; see
 [Design](https://hupe1980.github.io/metering/docs/design/#serde). **MSRV 1.88** (edition 2024), tested in CI; raising it is a
 minor-version bump while 0.x.
 
+`metering` is the only dependency you need. The prelude's `dec!` literal is
+checked at compile time, and the crates the API speaks are re-exported as
+`metering::rust_decimal` and `metering::jiff`.
+
 ## Quick start
 
 A day of quarter-hours with one value missing: validate, substitute, aggregate.
@@ -82,7 +86,7 @@ day: `cargo run --example pipeline`.
 | Gas | `gas` — m³ → kWh_Hs, Zustandszahl (DVGW G 685) | [Gas and units](https://hupe1980.github.io/metering/docs/gas-and-units/) |
 | Heat | `heat` — HeizkostenV § 6a, § 9, § 9a | [Heat](https://hupe1980.github.io/metering/docs/heat/) |
 | Grid | `grid` — § 14a EnWG, Redispatch Ausfallarbeit, EN 50160, rollout | [Grid](https://hupe1980.github.io/metering/docs/grid/) · [Power quality](https://hupe1980.github.io/metering/docs/power-quality/) |
-| Allocation | `allocation` — UTILTS Berechnungsformel, § 42b quarter-hour community settlement, § 42c sharing, sessions | [Allocation](https://hupe1980.github.io/metering/docs/allocation/) |
+| Allocation | `allocation` — UTILTS Berechnungsformel, § 42b community settlement per quarter with exact window totals, § 42c sharing, sessions | [Allocation](https://hupe1980.github.io/metering/docs/allocation/) |
 | EEG | `eeg` — MiSpeL (in effect from 21.10.2026), EEG § 51/§ 51a, EnFG § 46 | [EEG and EnFG](https://hupe1980.github.io/metering/docs/eeg/) |
 
 ## Scope

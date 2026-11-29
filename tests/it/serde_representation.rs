@@ -25,10 +25,10 @@
 use crate::support::ts;
 use jiff::SignedDuration;
 use jiff::civil::date;
+use metering::dec;
 use metering::{
     MeterInterval, ObisCode, QualityFlag, Resolution, Sparte, Unit, vee::validation::Grade,
 };
-use rust_decimal::dec;
 
 /// Serialise to a compact JSON string.
 fn json<T: serde::Serialize>(value: &T) -> String {
@@ -363,8 +363,8 @@ fn allocation_tags_are_pinned() {
 /// `MeterReading`'s field names, like `MeterInterval`'s above.
 #[test]
 fn meter_reading_field_names_are_stable() {
+    use metering::dec;
     use metering::series::reading::MeterReading;
-    use rust_decimal::dec;
 
     let reading = MeterReading::measured(ts("2026-06-01T00:00Z"), dec!(14230.5));
     let encoded = serde_json::to_string(&reading).unwrap();
@@ -635,6 +635,96 @@ fn community_allocation_field_names_are_stable() {
     assert_eq!(value["shares"][0]["consumption"], "1");
     assert_eq!(value["shares"][0]["share"], "10");
     assert_eq!(value["shares"][0]["allocated"], "1");
+}
+
+/// An allocation carries what was asked and its rows. The totals are not on
+/// the wire: reading recomputes them, so stored evidence cannot hold totals
+/// that disagree with its own quarters, and rows that do not tile the window
+/// are refused.
+#[test]
+fn an_allocation_travels_without_its_totals() {
+    use metering::allocation::community::{Allocation, AllocationKey, ShareRounding, allocate};
+    use metering::{DayBoundary, MeloId, Resolution, Series};
+
+    let two = |a, b| {
+        let at = ts("2026-06-01T12:00Z");
+        Series::new(
+            Resolution::QUARTER_HOUR,
+            DayBoundary::Strom,
+            vec![
+                MeterInterval::quarter_hour(at, a, QualityFlag::Measured).unwrap(),
+                MeterInterval::quarter_hour(
+                    at + SignedDuration::from_mins(15),
+                    b,
+                    QualityFlag::Measured,
+                )
+                .unwrap(),
+            ],
+        )
+        .unwrap()
+    };
+    let t1: MeloId = "DE0001234567890000000000000000001".parse().unwrap();
+    let (plant, tenant) = (two(dec!(10), dec!(4)), two(dec!(1), dec!(6)));
+    let out = allocate(
+        plant.span().unwrap(),
+        &plant,
+        &[(t1, &tenant)],
+        &AllocationKey::Proportional,
+        ShareRounding::Quantity,
+    )
+    .unwrap();
+
+    let text = json(&out);
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["from"], "2026-06-01T12:00:00Z");
+    assert_eq!(value["to"], "2026-06-01T12:30:00Z");
+    assert_eq!(value["rounding"], "QUANTITY");
+    assert_eq!(value["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        value.as_object().unwrap().len(),
+        4,
+        "no totals on the wire: {text}"
+    );
+
+    let back: Allocation = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, out);
+    assert_eq!(back.totals().participants[0].allocated, dec!(5));
+    let bytes = postcard::to_allocvec(&out).unwrap();
+    assert_eq!(postcard::from_bytes::<Allocation>(&bytes).unwrap(), out);
+
+    // A row edited in storage moves the totals with it.
+    let mut edited = value.clone();
+    edited["rows"][1]["shares"][0]["allocated"] = "3".into();
+    let back: Allocation = serde_json::from_value(edited).unwrap();
+    assert_eq!(back.totals().participants[0].allocated, dec!(4));
+
+    for broken in [
+        {
+            let mut v = value.clone();
+            v["to"] = "2026-06-01T12:45:00Z".into();
+            v
+        },
+        {
+            let mut v = value.clone();
+            v["rows"].as_array_mut().unwrap().remove(0);
+            v
+        },
+        {
+            let mut v = value.clone();
+            v["rows"].as_array_mut().unwrap().clear();
+            v
+        },
+        {
+            let mut v = value.clone();
+            v["rows"][1]["shares"].as_array_mut().unwrap().clear();
+            v
+        },
+    ] {
+        assert!(
+            serde_json::from_value::<Allocation>(broken.clone()).is_err(),
+            "{broken}"
+        );
+    }
 }
 
 /// Instants travel as **RFC 3339** and dates as **ISO 8601** — the spellings a

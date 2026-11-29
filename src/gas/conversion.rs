@@ -31,7 +31,8 @@
 //!   **Teil 3** *Volumen im Normzustand*, **Teil 6** *Kompressibilitätszahl*.
 //! - **DVGW G 260**: Gasbeschaffenheit, Hs-Bereich für Erdgas H/L.
 
-use rust_decimal::{Decimal, dec};
+use crate::dec;
+use rust_decimal::Decimal;
 
 use crate::series::interval::Unit;
 
@@ -83,7 +84,7 @@ impl GasConversionParams {
     ///
     /// ```rust
     /// use metering::{gas::conversion::GasConversionParams, gas::conversion::normalize_to_kwh};
-    /// use rust_decimal::dec;
+    /// use metering::dec;
     ///
     /// // 100 m³ of Normvolumen at 11.2 kWh/m³ is exactly 1 120 kWh.
     /// let params = GasConversionParams::already_converted(dec!(11.2));
@@ -105,7 +106,7 @@ impl GasConversionParams {
 ///
 /// ```rust
 /// use metering::gas::conversion::gas_m3_to_kwh_hs;
-/// use rust_decimal::Decimal;
+/// use metering::rust_decimal::Decimal;
 ///
 /// // 100 m³ × 10.55 kWh/m³ × 0.9764 = 1 030.102 kWh_Hs, exactly.
 /// let kwh = gas_m3_to_kwh_hs(
@@ -347,7 +348,7 @@ impl ZustandszahlParams {
 ///
 /// ```rust
 /// use metering::gas::conversion::hoehenzonen_luftdruck_mbar;
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// assert_eq!(hoehenzonen_luftdruck_mbar(dec!(253)), Some(dec!(985.64)));
 /// assert_eq!(hoehenzonen_luftdruck_mbar(dec!(0)), Some(dec!(1016)));
@@ -376,7 +377,7 @@ pub fn hoehenzonen_luftdruck_mbar(hoehe_m: Decimal) -> Option<Decimal> {
 ///     G685Rounding, ZustandszahlParams, gas_m3_to_kwh_hs_rounded,
 ///     hoehenzonen_luftdruck_mbar, zustandszahl,
 /// };
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// // A household connection 253 m above sea level, 22 mbar Effektivdruck.
 /// let params = ZustandszahlParams::below_one_bar(
@@ -429,7 +430,8 @@ pub fn zustandszahl(params: &ZustandszahlParams) -> Option<Decimal> {
 ///
 /// ```rust
 /// use metering::{gas::conversion::normalize_to_kwh, gas::conversion::GasConversionParams};
-/// use rust_decimal::{Decimal, dec};
+/// use metering::dec;
+/// use metering::rust_decimal::Decimal;
 ///
 /// // A gas volume needs the Brennwert and the Zustandszahl.
 /// let gas = GasConversionParams::new(dec!(10.55), dec!(0.98));
@@ -503,7 +505,7 @@ pub enum ConversionError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rust_decimal::dec;
+    use crate::dec;
 
     #[test]
     fn gas_conversion_exact() {

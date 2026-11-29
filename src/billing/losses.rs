@@ -16,7 +16,7 @@ use rust_decimal::Decimal;
 ///
 /// ```rust
 /// use metering::billing::losses::NetworkLosses;
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// let l = NetworkLosses::new(dec!(1_000_000), dec!(955_000)).unwrap();
 /// assert_eq!(l.verlust_kwh(), dec!(45_000));
@@ -88,7 +88,7 @@ impl NetworkLosses {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rust_decimal::dec;
+    use crate::dec;
 
     #[test]
     fn a_typical_distribution_grid_shows_single_digit_losses() {

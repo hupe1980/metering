@@ -9,6 +9,7 @@ mod allocation;
 mod berechnungsformel;
 mod billing;
 mod calendar;
+mod decimal_literal;
 mod eeg;
 mod order_independence;
 mod parameters;

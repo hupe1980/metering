@@ -18,9 +18,10 @@ pub mod classification;
 pub mod substitute;
 pub mod validation;
 
+use crate::dec;
 use jiff::Timestamp;
 use jiff::civil::{Date, Weekday};
-use rust_decimal::{Decimal, dec};
+use rust_decimal::Decimal;
 
 use crate::series::Series;
 use crate::series::interval::{MeterInterval, QualityFlag};

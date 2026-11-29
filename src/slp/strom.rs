@@ -26,8 +26,9 @@
 
 use std::collections::BTreeMap;
 
+use crate::dec;
 use jiff::Timestamp;
-use rust_decimal::{Decimal, dec};
+use rust_decimal::Decimal;
 
 use crate::precision::{
     DYNAMIZATION_DP, DYNAMIZATION_STRATEGY, DYNAMIZED_VALUE_DP, DYNAMIZED_VALUE_STRATEGY,
@@ -392,7 +393,7 @@ impl DynamicSlpProfile {
     /// ```rust
     /// use metering::slp::strom::{DynamicSlpProfile, Dynamization, LoadProfile, SlpDayType};
     /// use metering::time::holiday::{Bundesland, SlpCalendar};
-    /// use rust_decimal::dec;
+    /// use metering::dec;
     ///
     /// let mut h25 = DynamicSlpProfile::new(LoadProfile::H25).dynamization(Dynamization::BDEW);
     /// h25.insert(6, SlpDayType::SonnFeiertag, vec![dec!(100); 96])?;

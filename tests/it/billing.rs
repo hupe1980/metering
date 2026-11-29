@@ -12,10 +12,11 @@ use jiff::{SignedDuration, Timestamp};
 use metering::billing::aggregation::{BillingPeriod, aggregate};
 use metering::billing::imbalance::ImbalanceSaldo;
 use metering::billing::zaehlzeit::{HT, NT, ST, Zaehlzeitdefinition};
+use metering::dec;
 use metering::gas::conversion::{GasConversionParams, gas_m3_to_kwh_hs};
 use metering::vee::classification::Messtyp;
 use metering::{DayBoundary, MeterInterval, QualityFlag, Resolution, Series};
-use rust_decimal::{Decimal, dec};
+use rust_decimal::Decimal;
 
 /// Aggregate `intervals` as one Strom series over the year they fall in.
 fn bill(intervals: &[MeterInterval]) -> BillingPeriod {

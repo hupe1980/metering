@@ -224,7 +224,7 @@ impl DirectionalEnergy {
 ///
 /// ```rust
 /// use metering::{MeterInterval, billing::aggregation::sum_by_direction};
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// let at: jiff::Timestamp = "2026-06-01T12:00Z".parse()?;
 /// let iv = |code: &str, kwh| MeterInterval::quarter_hour(at, kwh, metering::QualityFlag::Measured).unwrap()
@@ -263,12 +263,12 @@ pub fn sum_by_direction(intervals: &[MeterInterval]) -> DirectionalEnergy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dec;
     use crate::series::interval::QualityFlag;
     use crate::time::calendar::DayBoundary;
     use crate::time::resolution::Resolution;
     use jiff::SignedDuration;
     use jiff::civil::date;
-    use rust_decimal::dec;
 
     fn day() -> Period {
         DayBoundary::Strom.day(date(2026, 6, 1)).unwrap()

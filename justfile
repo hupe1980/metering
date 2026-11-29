@@ -16,7 +16,7 @@ default:
     @just --list
 
 # ✅ The CI gate, exactly — the `gate` job in .github/workflows/ci.yml runs `just ci`
-ci: fmt-check lint purity test doc example package deny
+ci: fmt-check lint purity test downstream doc example package deny
     @echo "✅ all checks passed"
 
 # 🧊 No clock, no env, no I/O in the library: clippy.toml's disallowed methods/types
@@ -44,6 +44,10 @@ check:
 test:
     cargo test
     cargo test --all-features
+
+# 📦 A consumer depending only on metering: the exported macros resolve their own paths
+downstream:
+    cargo test --manifest-path downstream/Cargo.toml
 
 # ▶️  Run the end-to-end pipeline example (it asserts its own invariants)
 example:

@@ -528,6 +528,28 @@ impl ObisCode {
         }
     }
 
+    /// The direction of an electricity **Wirkarbeit Lastgang** — Bezug
+    /// (`1-0:1.29.x`) or Lieferung (`1-0:2.29.x`) — and `None` for every other
+    /// code: Blindarbeit, a Zählerstand or Vorschub, a maximum, gas, heat.
+    ///
+    /// One call for "active energy per interval, in which direction"; its
+    /// [`unit`](Self::unit) is always kWh.
+    ///
+    /// ```rust
+    /// use metering::{Direction, ObisCode, Unit};
+    ///
+    /// assert_eq!(ObisCode::STROM_BEZUG_LASTGANG.lastgang_direction(), Some(Direction::Import));
+    /// assert_eq!(ObisCode::STROM_EINSPEISUNG_LASTGANG.lastgang_direction(), Some(Direction::Export));
+    /// assert_eq!(ObisCode::STROM_BEZUG_LASTGANG.unit(), Some(Unit::KiloWattHour));
+    /// assert_eq!("1-0:3.29.0".parse::<ObisCode>()?.lastgang_direction(), None, "Blindarbeit");
+    /// assert_eq!(ObisCode::STROM_BEZUG_TOTAL.lastgang_direction(), None, "a Zählerstand");
+    /// # Ok::<(), metering::ParseError>(())
+    /// ```
+    #[must_use]
+    pub const fn lastgang_direction(self) -> Option<crate::series::interval::Direction> {
+        if self.d == 29 { self.direction() } else { None }
+    }
+
     /// `true` when this code counts Bezug — see [`direction`](Self::direction).
     #[must_use]
     pub const fn is_import(self) -> bool {
@@ -1035,6 +1057,27 @@ mod tests {
 #[cfg(test)]
 mod mako_semantics_tests {
     use super::*;
+
+    #[test]
+    fn lastgang_direction_answers_only_wirkarbeit_lastgang() {
+        use crate::series::interval::Direction;
+        for a in [1, 7, 6, 8] {
+            for c in 1..=8 {
+                for d in [6, 8, 9, 29] {
+                    let code: ObisCode = format!("{a}-0:{c}.{d}.0").parse().unwrap();
+                    let expected = match (a, c, d) {
+                        (1, 1, 29) => Some(Direction::Import),
+                        (1, 2, 29) => Some(Direction::Export),
+                        _ => None,
+                    };
+                    assert_eq!(code.lastgang_direction(), expected, "{code}");
+                    if expected.is_some() {
+                        assert_eq!(code.unit(), Some(Unit::KiloWattHour), "{code}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn direction_is_group_c_across_every_messart() {

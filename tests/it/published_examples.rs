@@ -9,9 +9,10 @@
 use crate::support::ts;
 use jiff::SignedDuration;
 use jiff::civil::date;
+use metering::dec;
 use metering::vee::validation::{Grade, Rule, Rules, validate};
 use metering::{DayBoundary, MeterInterval, ObisCode, QualityFlag, Resolution, Series};
-use rust_decimal::{Decimal, dec};
+use rust_decimal::Decimal;
 
 /// EDI@Energy *Allgemeine Festlegungen* 6.1d, Kap. 3.1, p. 29: the only
 /// `HHMM` values a spartenspezifische prozessuale Zeitangabe may carry —

@@ -20,7 +20,8 @@
 //! register passed as Wirkarbeit inflates the Freigrenze. Pricing is the
 //! Preisblatt's business. Start at [`ReactiveBalance`].
 
-use rust_decimal::{Decimal, dec};
+use crate::dec;
+use rust_decimal::Decimal;
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -93,7 +94,7 @@ impl<'de> Deserialize<'de> for ReactiveLimit {
 ///
 /// ```rust
 /// use metering::billing::reactive::{ReactiveBalance, ReactiveLimit};
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// // 100 000 kWh with 62 000 kvarh against the 50 % rule: 12 000 kvarh over.
 /// let b = ReactiveBalance::new(dec!(100000), dec!(62000), ReactiveLimit::HALF).unwrap();

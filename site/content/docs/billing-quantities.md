@@ -101,7 +101,7 @@ An interval across a band boundary is `straddling`.
 use metering::billing::zaehlzeit::{HT, Zaehlzeitdefinition};
 use metering::{MeterInterval, QualityFlag};
 use jiff::civil::date;
-use rust_decimal::dec;
+use metering::dec;
 
 let zzd = Zaehlzeitdefinition::ht_nt("NB-1", date(2026, 1, 1), 6 * 60, 22 * 60).unwrap();
 let midday = MeterInterval::quarter_hour("2026-01-05T09:00Z".parse()?, dec!(3), QualityFlag::Measured).unwrap();
@@ -123,7 +123,7 @@ Netzbetreiber's (§ 17 Abs. 1 StromNEV); `ReactiveLimit::HALF` and
 
 ```rust
 use metering::billing::reactive::{ReactiveBalance, ReactiveLimit};
-use rust_decimal::dec;
+use metering::dec;
 
 let b = ReactiveBalance::new(dec!(100000), dec!(62000), ReactiveLimit::HALF).unwrap();
 assert_eq!(b.blindmehrarbeit_kvarh(), dec!(12000.0));

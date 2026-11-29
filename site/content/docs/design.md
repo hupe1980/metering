@@ -16,8 +16,10 @@ The rules every module follows. Guides link here rather than restate them.
 `std::fs` in the library, and with them every runtime time-zone lookup:
 Europe/Berlin is compiled in from the IANA database `jiff-tzdb` bundles, so no
 host file is read and no lookup can fail. Runtime dependencies are
-`rust_decimal`, `bnum`, `thiserror` and `jiff` (with its `static` feature);
-`serde` is optional.
+`rust_decimal` (no default features: none of its features enters your graph),
+`bnum`, `thiserror` and `jiff` (with its `static` feature); `serde` is
+optional. No procedural macro: `dec!` is this crate's own declarative macro,
+evaluated in a `const`.
 
 ## Exactness
 

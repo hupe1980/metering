@@ -626,7 +626,7 @@ pub fn mase(
 ///
 /// ```rust
 /// use metering::billing::forecast::annual_energy_error;
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// assert_eq!(annual_energy_error(dec!(3600), dec!(3500)), Some(dec!(0.0286)));
 /// assert_eq!(annual_energy_error(dec!(3600), dec!(0)), None);
@@ -647,10 +647,10 @@ pub fn annual_energy_error(forecast_kwh: Decimal, actual_kwh: Decimal) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dec;
     use crate::series::interval::QualityFlag;
     use jiff::Span;
     use jiff::civil::date;
-    use rust_decimal::dec;
 
     /// Quarter-hours over `days` Berlin days from `start`, valued by
     /// `kwh(day_index)`.

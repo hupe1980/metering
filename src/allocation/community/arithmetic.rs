@@ -106,6 +106,27 @@ pub(super) fn residual(pool: Decimal, allocated: &[Decimal]) -> Option<Decimal> 
     decimal(units(pool, scale).checked_sub(taken)?, scale)
 }
 
+/// The exact sum of signed values at their common scale; `None` when the sum
+/// is not a Decimal. A slice of a month's quarters adds a dozen bits to the
+/// 190 a Decimal needs, far inside `U512`.
+pub(super) fn sum(values: &[Decimal]) -> Option<Decimal> {
+    let scale = values.iter().map(Decimal::scale).max().unwrap_or(0);
+    let (mut positive, mut negative) = (U512::ZERO, U512::ZERO);
+    for value in values {
+        let units = units(*value, scale);
+        if value.is_sign_negative() {
+            negative += units;
+        } else {
+            positive += units;
+        }
+    }
+    if positive >= negative {
+        decimal(positive - negative, scale)
+    } else {
+        decimal(negative - positive, scale).map(|magnitude| -magnitude)
+    }
+}
+
 /// Offer the remaining pool by weight; re-offer what a cap refused. Keep the
 /// running pool in exact units even when individual caps have sub-micro kWh.
 pub(super) fn cascade(
@@ -159,8 +180,8 @@ pub(super) fn cascade(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dec;
     use proptest::prelude::*;
-    use rust_decimal::dec;
 
     #[test]
     fn three_way_split_distinguishes_quantity_from_fraction() {

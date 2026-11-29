@@ -11,8 +11,9 @@
 //! the witterungsbereinigte comparison of § 6a Abs. 3.
 //! Source: HeizkostenV (`gesetze-im-internet.de`, as in force).
 
+use crate::dec;
 use jiff::{SignedDuration, Timestamp};
-use rust_decimal::{Decimal, dec};
+use rust_decimal::Decimal;
 
 use crate::series::Series;
 use crate::series::interval::Unit;
@@ -100,7 +101,7 @@ impl WarmWaterAdjustments {
 ///
 /// ```rust
 /// use metering::{heat::heizkosten::warm_water_heat_kwh, heat::heizkosten::WarmWaterAdjustments};
-/// use rust_decimal::Decimal;
+/// use metering::rust_decimal::Decimal;
 ///
 /// // 40 m³ of warm water at 60 °C
 /// let q = warm_water_heat_kwh(
@@ -281,7 +282,7 @@ pub struct Brennstoffmenge {
 ///
 /// ```rust
 /// use metering::heat::heizkosten::{Brennstoff, Heizwert, brennstoffverbrauch};
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// // 5 000 kWh of warm-water heat from Erdgas H at the fallback 10 kWh/m³.
 /// let b = brennstoffverbrauch(dec!(5000), Heizwert::Hilfsweise(Brennstoff::ErdgasH)).unwrap();

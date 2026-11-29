@@ -128,7 +128,7 @@ pub struct WorstCaseEstimate {
 ///
 /// ```rust
 /// use metering::eeg::zeitgleichheit::worst_case_estimate;
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// let e = worst_case_estimate(dec!(2.5), 2028).unwrap();
 /// assert_eq!(e.hours, 8_784);
@@ -148,11 +148,11 @@ pub fn worst_case_estimate(max_power_kw: Decimal, year: i16) -> Option<WorstCase
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dec;
     use crate::series::interval::MeterInterval;
     use crate::test_support::ts;
     use crate::time::resolution::Resolution;
     use jiff::SignedDuration;
-    use rust_decimal::dec;
 
     fn series(values: &[Decimal]) -> Series {
         let t = ts("2026-03-29T00:00Z");

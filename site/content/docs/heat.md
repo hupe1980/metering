@@ -66,7 +66,7 @@ first and the statutory table as fallback.
 use metering::heat::heizkosten::{
     Brennstoff, Heizwert, WarmWaterAdjustments, brennstoffverbrauch, warm_water_heat_kwh,
 };
-use rust_decimal::dec;
+use metering::dec;
 
 // 40 m³ of warm water at 60 °C: 2,5 × 40 × 50.
 let q = warm_water_heat_kwh(dec!(40), dec!(60), WarmWaterAdjustments::NONE).unwrap();
@@ -86,7 +86,7 @@ bites when the share *"überschreitet"* it. The estimate itself is your figure.
 
 ```rust
 use metering::heat::heizkosten::{Schaetzgrundlage, SchaetzungError, verbrauchsschaetzung};
-use rust_decimal::dec;
+use metering::dec;
 
 let ok = verbrauchsschaetzung(Schaetzgrundlage::VergleichbareZeitraeume, dec!(4200), dec!(25), dec!(100)).unwrap();
 assert_eq!(ok.anteil_prozent, dec!(25));

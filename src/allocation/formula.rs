@@ -45,7 +45,7 @@
 //! ```rust
 //! use metering::allocation::formula::{Formula, SplitFactor};
 //! use metering::{DayBoundary, Direction, MeloId, MeterInterval, QualityFlag, Resolution, Series};
-//! use rust_decimal::dec;
+//! use metering::dec;
 //!
 //! let plant: MeloId = "DE0001234567890000000000000000001".parse()?;
 //! let tenant: MeloId = "DE0001234567890000000000000000002".parse()?;

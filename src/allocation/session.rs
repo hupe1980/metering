@@ -223,7 +223,7 @@ struct Segment {
 /// ```rust
 /// use metering::allocation::session::{MeterSample, SessionSplitConfig, split_session};
 /// use metering::QualityFlag;
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// // Meter start 12:07, clock-aligned values at 12:15 and 12:30, stop 12:37.
 /// let samples = [
@@ -401,7 +401,7 @@ fn cumulative(
 ///
 /// ```rust
 /// use metering::allocation::session::{MeterSample, SessionSplitConfig, merge_sessions, split_session};
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// let cfg = SessionSplitConfig::quarter_hourly();
 /// let session = |from, to, kwh| {
@@ -455,11 +455,11 @@ pub fn merge_sessions(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dec;
     use crate::series::interval::Direction;
     use crate::test_support::ts;
     use jiff::SignedDuration;
     use jiff::civil::date;
-    use rust_decimal::dec;
 
     fn cfg() -> SessionSplitConfig {
         SessionSplitConfig::quarter_hourly()

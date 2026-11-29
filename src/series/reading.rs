@@ -17,7 +17,7 @@
 //! use metering::series::reading::{LastgangConfig, MeterReading, to_lastgang};
 //! use metering::QualityFlag;
 //! use jiff::{SignedDuration, Timestamp};
-//! use rust_decimal::dec;
+//! use metering::dec;
 //!
 //! // Four quarter-hourly Zählerstände.
 //! let start: Timestamp = "2026-06-01T00:00Z".parse()?;
@@ -418,7 +418,7 @@ impl Lastgang {
 ///
 /// ```rust
 /// use metering::series::reading::{LastgangConfig, MeterReading, to_lastgang};
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// let zsg = vec![
 ///     MeterReading::measured("2026-06-01T00:00Z".parse()?, dec!(999998.5)),
@@ -564,7 +564,7 @@ fn difference(
 /// use metering::series::reading::{MeterReading, detect_reading_cadence};
 /// use metering::Resolution;
 /// use jiff::{SignedDuration, Timestamp};
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// let start: Timestamp = "2026-06-01T00:00Z".parse()?;
 /// let zsg: Vec<MeterReading> = (0..8)
@@ -634,7 +634,7 @@ pub enum ReadingError {
 ///
 /// ```rust
 /// use metering::series::reading::{LastgangConfig, MeterReading, ReadingError, consumption_between};
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// let start = MeterReading::measured("2025-01-01T00:00Z".parse()?, dec!(14_230));
 /// let end   = MeterReading::measured("2026-01-01T00:00Z".parse()?, dec!(17_845));
@@ -691,8 +691,8 @@ impl std::error::Error for Anomaly {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dec;
     use crate::test_support::ts;
-    use rust_decimal::dec;
 
     fn zsg(values: &[Decimal]) -> Vec<MeterReading> {
         values
@@ -1041,10 +1041,10 @@ mod tests {
 #[cfg(test)]
 mod channel_and_cadence_tests {
     use super::*;
+    use crate::dec;
     use crate::test_support::ts;
     use jiff::Span;
     use jiff::civil::date;
-    use rust_decimal::dec;
 
     fn zsg(
         start: Timestamp,

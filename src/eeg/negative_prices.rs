@@ -369,10 +369,10 @@ pub fn negative_span_energy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dec;
     use crate::series::interval::{MeterInterval, QualityFlag};
     use crate::test_support::ts;
     use jiff::civil::date;
-    use rust_decimal::dec;
 
     #[test]
     fn the_monthly_table_is_the_statutes() {

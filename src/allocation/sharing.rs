@@ -33,6 +33,11 @@
 //!   an RLM meter bound into a communication network via a Smart-Meter-Gateway.
 //! - **Nr. 15 moderne Messeinrichtung (mME)**: no gateway, no interval series;
 //!   not sufficient on its own.
+//!
+//! This module decides who may take part; dividing the shared energy is
+//! [`community::allocate`](crate::allocation::community::allocate). The stack's
+//! rules for the window, rounding and erasure:
+//! <https://github.com/hupe1980/open-utility-stack/blob/main/contracts/common/energy-sharing.md>
 
 use crate::series::Series;
 use crate::time::calendar::Period;
@@ -540,10 +545,10 @@ crate::ids::codes::string_codes! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dec;
     use crate::series::interval::{MeterInterval, QualityFlag};
     use crate::time::calendar::DayBoundary;
     use jiff::civil::date;
-    use rust_decimal::dec;
 
     fn cap(
         zt: Option<Zaehlertyp>,

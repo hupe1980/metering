@@ -7,12 +7,13 @@
 use crate::support::ts;
 use jiff::civil::{Date, date};
 use jiff::{SignedDuration, Span, Timestamp};
+use metering::dec;
 use metering::vee::validation::{Rule, Rules, validate};
 use metering::{
     DayBoundary, MeterInterval, QualityFlag, Resolution, Series, series::resample::resample,
     time::calendar,
 };
-use rust_decimal::{Decimal, dec};
+use rust_decimal::Decimal;
 
 fn quarter_hour(from: Timestamp, kwh: Decimal) -> MeterInterval {
     MeterInterval::new(

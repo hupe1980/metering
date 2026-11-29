@@ -16,8 +16,9 @@
 //!
 //! Every numbered intermediate is in the result as `fN` for formula (N).
 
+use crate::dec;
 use jiff::Timestamp;
-use rust_decimal::{Decimal, dec};
+use rust_decimal::Decimal;
 
 use super::{Abgrenzungsfall, Einspeisung, Gate};
 use crate::eeg::{EegError, Row, add, align, coincident, mul, share, sub, sum};

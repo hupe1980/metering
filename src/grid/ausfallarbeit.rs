@@ -38,9 +38,10 @@
 //! the caller's input; the Wind-Bin-Verfahren for Windenergieanlagen auf See is
 //! not covered. The Pauschal-Abrechnung ends with [`PAUSCHAL_BESTANDSSCHUTZ_ENDE`].
 
+use crate::dec;
 use jiff::civil::{self, Date};
 use jiff::{SignedDuration, Timestamp};
-use rust_decimal::{Decimal, dec};
+use rust_decimal::Decimal;
 
 use crate::precision::{AUSFALLARBEIT_DP, AUSFALLARBEIT_STRATEGY};
 use crate::series::interval::{MeterInterval, QualityFlag};
@@ -183,7 +184,7 @@ pub const PAUSCHAL_BESTANDSSCHUTZ_ENDE: Date = civil::date(2028, 12, 31);
 ///
 /// ```rust
 /// use metering::grid::ausfallarbeit::{Redispatchfall, Redispatchrichtung, leistungslimitierung_kw};
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// // Told to cap at 300 kW, ran at 420: a negative call takes the maximum.
 /// assert_eq!(
@@ -264,7 +265,7 @@ impl Viertelstunde {
 ///
 /// ```rust
 /// use metering::grid::ausfallarbeit::{Viertelstunde, anlagenfaktor};
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// let q = |t: &str| Viertelstunde::new(t.parse().unwrap()).unwrap();
 /// // 12:00 UTC+1 on a June day is the middle summer band.
@@ -366,7 +367,7 @@ pub enum Fluktuierend {
 ///
 /// ```rust
 /// use metering::grid::ausfallarbeit::{Fluktuierend, spitz_fluktuierend_kwh};
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// // A 3 MW turbine: the power curve says 2 000 kW, the reference quarter-hours
 /// // ran at 90 % of theirs (KF = 0,9), capped to 600 kW.

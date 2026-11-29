@@ -31,7 +31,7 @@ Gleichzeitigkeitsfaktor.
 
 ```rust
 use metering::grid::para14a::{Anlage, Para14aConfig, SteuVeFallgruppe as F, mindestleistung_ems};
-use rust_decimal::dec;
+use metering::dec;
 
 let cfg = Para14aConfig::VERMUTUNG;
 
@@ -53,7 +53,7 @@ whole watts:
 
 ```rust
 use metering::grid::para14a::{Anlage, Para14aConfig, SteuVeFallgruppe as F, mindestleistung_direktansteuerung, steuerbare_verbrauchseinrichtungen};
-use rust_decimal::dec;
+use metering::dec;
 
 let steuve = steuerbare_verbrauchseinrichtungen(&[Anlage::new(F::Waermepumpe, dec!(20.001))]).unwrap();
 let floor = mindestleistung_direktansteuerung(&steuve[0], &Para14aConfig::VERMUTUNG);
@@ -74,7 +74,7 @@ which needs the rest of the installation's draw).
 
 ```rust
 use metering::grid::para14a::{Verursachungsregel, netzwirksamer_leistungsbezug};
-use rust_decimal::dec;
+use metering::dec;
 
 // 10 kW at the Netzanschluss, 6 kW of it steuVE.
 assert_eq!(
@@ -118,7 +118,7 @@ marktbedingte Anpassung or Nichtbeanspruchbarkeit, and cut once to
 
 ```rust
 use metering::grid::ausfallarbeit::{Fluktuierend, spitz_fluktuierend_kwh};
-use rust_decimal::dec;
+use metering::dec;
 
 // A 3 MW turbine: the curve says 2 000 kW, the reference quarter-hours ran at
 // 90 % of theirs (KF = 0,9), and the measure capped it at 600 kW.
@@ -144,7 +144,7 @@ Abs. 5 lifts it — only it — for a permanent 0 % feed-in declared in Textform
 
 ```rust
 use metering::grid::rollout::{FeedInWaiver, Jahresverbrauch, Messstelle, RolloutObligation, classify_rollout_obligation};
-use rust_decimal::dec;
+use metering::dec;
 
 let roof = Messstelle::new(Jahresverbrauch::Prognose(dec!(2000))).installierte_leistung(dec!(12));
 let a = classify_rollout_obligation(&roof);

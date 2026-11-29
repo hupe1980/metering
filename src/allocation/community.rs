@@ -1,7 +1,10 @@
 //! § 42b EnWG Gemeinschaftliche Gebäudeversorgung: one plant's generation
 //! divided across the participants, per interval, with the rest reported.
 //!
-//! Start at [`allocate`]; a tenant's view is [`AllocationRow::share`], and its
+//! Start at [`allocate`]. It returns an [`Allocation`]: the window and the
+//! rounding it was asked for, a row per quarter, and exact [`Totals`] over the
+//! window. A tenant's quarter is [`AllocationRow::share`], its window
+//! [`Allocation::participant`], and its
 //! [`net_grid_draw`](Share::net_grid_draw) under [`ShareRounding::Fraction`] follows
 //! [`Formula::constant_share`](crate::allocation::formula::Formula::constant_share)
 //! or [`Formula::proportional_share`](crate::allocation::formula::Formula::proportional_share).
@@ -28,6 +31,14 @@
 //!
 //! Negative consumption or generation is clamped to zero for that quarter.
 //! [`Share::clamped`] and [`AllocationRow::clamped`] report the adjustment.
+//!
+//! The window totals are exact sums of the rows; one that a `Decimal` cannot
+//! hold refuses the allocation ([`AllocationError::TotalOverflow`]) instead of
+//! rounding. `allocated + residual == pool` holds over the window as on every
+//! row.
+//!
+//! The stack's rules for the window, rounding and erasure:
+//! <https://github.com/hupe1980/open-utility-stack/blob/main/contracts/common/energy-sharing.md>
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -172,6 +183,224 @@ impl AllocationRow {
     }
 }
 
+// ── the allocation ────────────────────────────────────────────────────────────
+
+/// A community allocation over one window: what was asked, a row per
+/// quarter, and the exact totals over the window.
+///
+/// Dereferences to its rows, so `allocation[0]`, `allocation.len()` and
+/// `for row in &allocation` read the quarters directly.
+///
+/// With `serde`, the wire carries the window, the rounding and the rows;
+/// reading one back recomputes the totals, so stored evidence cannot carry
+/// totals that disagree with its own quarters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    serde(try_from = "RawAllocation", into = "RawAllocation")
+)]
+pub struct Allocation {
+    window: (Timestamp, Timestamp),
+    rounding: ShareRounding,
+    rows: Vec<AllocationRow>,
+    totals: Totals,
+}
+
+impl Allocation {
+    /// The requested window, inclusive start and exclusive end.
+    #[must_use]
+    pub const fn window(&self) -> (Timestamp, Timestamp) {
+        self.window
+    }
+
+    /// The rounding policy the shares were truncated under.
+    #[must_use]
+    pub const fn rounding(&self) -> ShareRounding {
+        self.rounding
+    }
+
+    /// One row per quarter of the window, in time order.
+    #[must_use]
+    pub fn rows(&self) -> &[AllocationRow] {
+        &self.rows
+    }
+
+    /// The rows, by value.
+    #[must_use]
+    pub fn into_rows(self) -> Vec<AllocationRow> {
+        self.rows
+    }
+
+    /// The totals over the window.
+    #[must_use]
+    pub const fn totals(&self) -> &Totals {
+        &self.totals
+    }
+
+    /// One participant's totals over the window.
+    #[must_use]
+    pub fn participant(&self, participant: &MeloId) -> Option<&ParticipantTotal> {
+        self.totals
+            .participants
+            .iter()
+            .find(|t| t.participant == *participant)
+    }
+}
+
+impl std::ops::Deref for Allocation {
+    type Target = [AllocationRow];
+
+    fn deref(&self) -> &[AllocationRow] {
+        &self.rows
+    }
+}
+
+impl IntoIterator for Allocation {
+    type Item = AllocationRow;
+    type IntoIter = std::vec::IntoIter<AllocationRow>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.rows.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Allocation {
+    type Item = &'a AllocationRow;
+    type IntoIter = std::slice::Iter<'a, AllocationRow>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.rows.iter()
+    }
+}
+
+/// Exact sums over the window. No total is rounded: one that a `Decimal`
+/// cannot hold refuses the allocation ([`AllocationError::TotalOverflow`]).
+///
+/// `allocated + residual == pool` holds exactly, as on every row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Totals {
+    /// Σ the plant's metered generation, signed as supplied.
+    pub generation: Decimal,
+    /// Σ the pool divided in each quarter, `max(0, generation)`.
+    pub pool: Decimal,
+    /// Σ the energy credited to the participants.
+    pub allocated: Decimal,
+    /// Σ the generation no participant took.
+    pub residual: Decimal,
+    /// Per participant, in the order supplied.
+    pub participants: Vec<ParticipantTotal>,
+}
+
+/// One participant's sums over the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ParticipantTotal {
+    /// The participant.
+    pub participant: MeloId,
+    /// Σ the metered consumption, signed as supplied.
+    pub consumption: Decimal,
+    /// Σ the energy credited from the plant.
+    pub allocated: Decimal,
+    /// Σ what was still drawn from the public grid, [`Share::net_grid_draw`].
+    pub net_grid_draw: Decimal,
+}
+
+impl Totals {
+    /// Sum `rows`, which share one roster in one order.
+    fn of(rows: &[AllocationRow]) -> Result<Self, AllocationError> {
+        let overflow = |meter| AllocationError::TotalOverflow { meter };
+        let column = |f: &dyn Fn(&AllocationRow) -> Decimal| {
+            arithmetic::sum(&rows.iter().map(f).collect::<Vec<_>>())
+        };
+        let plant = || overflow(AllocationSource::Plant);
+        let generation = column(&|r| r.generation).ok_or_else(plant)?;
+        let pool = column(&AllocationRow::pool).ok_or_else(plant)?;
+        let residual = column(&|r| r.residual).ok_or_else(plant)?;
+        let roster = rows.first().map_or(&[][..], |r| &r.shares[..]);
+        let participants = roster
+            .iter()
+            .enumerate()
+            .map(|(i, first)| {
+                let who = || overflow(AllocationSource::Participant(first.participant));
+                let share = |f: fn(&Share) -> Decimal| column(&|r| f(&r.shares[i]));
+                Ok(ParticipantTotal {
+                    participant: first.participant,
+                    consumption: share(|s| s.consumption).ok_or_else(who)?,
+                    allocated: share(|s| s.allocated).ok_or_else(who)?,
+                    net_grid_draw: share(Share::net_grid_draw).ok_or_else(who)?,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let allocated =
+            arithmetic::sum(&participants.iter().map(|p| p.allocated).collect::<Vec<_>>())
+                .ok_or_else(plant)?;
+        Ok(Self {
+            generation,
+            pool,
+            allocated,
+            residual,
+            participants,
+        })
+    }
+}
+
+#[cfg(feature = "serde")]
+#[derive(Serialize, Deserialize)]
+struct RawAllocation {
+    #[serde(with = "crate::wire::rfc3339")]
+    from: Timestamp,
+    #[serde(with = "crate::wire::rfc3339")]
+    to: Timestamp,
+    rounding: ShareRounding,
+    rows: Vec<AllocationRow>,
+}
+
+#[cfg(feature = "serde")]
+impl From<Allocation> for RawAllocation {
+    fn from(a: Allocation) -> Self {
+        Self {
+            from: a.window.0,
+            to: a.window.1,
+            rounding: a.rounding,
+            rows: a.rows,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<RawAllocation> for Allocation {
+    type Error = String;
+
+    fn try_from(raw: RawAllocation) -> Result<Self, Self::Error> {
+        let mut at = raw.from;
+        for row in &raw.rows {
+            if row.from != at || row.to <= row.from {
+                return Err(format!("the rows do not tile the window at {at}"));
+            }
+            at = row.to;
+        }
+        if at != raw.to || raw.rows.is_empty() {
+            return Err(format!(
+                "the rows do not cover the window [{}, {})",
+                raw.from, raw.to
+            ));
+        }
+        let roster = |r: &AllocationRow| r.shares.iter().map(|s| s.participant).collect::<Vec<_>>();
+        if raw.rows.windows(2).any(|w| roster(&w[0]) != roster(&w[1])) {
+            return Err("the rows do not share one roster".into());
+        }
+        let totals = Totals::of(&raw.rows).map_err(|e| e.to_string())?;
+        Ok(Self {
+            window: (raw.from, raw.to),
+            rounding: raw.rounding,
+            rows: raw.rows,
+            totals,
+        })
+    }
+}
+
 // ── errors ────────────────────────────────────────────────────────────────────
 
 /// The generation or consumption profile responsible for a settlement refusal.
@@ -244,11 +473,19 @@ pub enum AllocationError {
         /// The interval start.
         at: Timestamp,
     },
+    /// A total over the window cannot be represented exactly as a decimal:
+    /// the plant's (generation, pool, credited, residual) or a participant's.
+    #[error("the window total of the {meter} cannot be represented")]
+    TotalOverflow {
+        /// Plant generation or participant consumption.
+        meter: AllocationSource,
+    },
 }
 
 // ── allocate ──────────────────────────────────────────────────────────────────
 
-/// Allocate a complete electricity `window` (inclusive start, exclusive end).
+/// Allocate a complete electricity `window` (inclusive start, exclusive end)
+/// into an [`Allocation`]: one row per quarter and the totals over the window.
 /// Supply the plant's export and each named participant's import in kWh under
 /// one agreement valid throughout the window. [`Series::billable_quarters`]
 /// selects the observations to settle. Extra history outside the window is ignored.
@@ -257,12 +494,13 @@ pub enum AllocationError {
 ///
 /// An invalid key refuses the request. For invalid meter evidence the earliest
 /// failing instant wins, then the plant, then the lowest participant ID.
-/// Arithmetic outside the representable range returns [`AllocationError::Overflow`].
+/// Arithmetic outside the representable range returns [`AllocationError::Overflow`]
+/// for a quarter and [`AllocationError::TotalOverflow`] for a window total.
 ///
 /// ```rust
 /// use metering::allocation::community::{AllocationKey, ShareRounding, allocate};
 /// use metering::{DayBoundary, MeloId, MeterInterval, QualityFlag, Resolution, Series};
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// let one = |kwh| -> Result<Series, Box<dyn std::error::Error>> {
 ///     let iv = MeterInterval::quarter_hour("2026-06-01T12:00Z".parse()?, kwh, QualityFlag::Measured)?;
@@ -273,12 +511,16 @@ pub enum AllocationError {
 /// let (plant, a, b) = (one(dec!(10))?, one(dec!(1))?, one(dec!(3))?);
 ///
 /// let window = ("2026-06-01T12:00Z".parse()?, "2026-06-01T12:15Z".parse()?);
-/// let rows = allocate(window, &plant, &[(t1, &a), (t2, &b)], &AllocationKey::Proportional, ShareRounding::Quantity)?;
-/// let row = &rows[0];
+/// let out = allocate(window, &plant, &[(t1, &a), (t2, &b)], &AllocationKey::Proportional, ShareRounding::Quantity)?;
+/// let row = &out[0];
 /// assert_eq!(row.allocated(), dec!(4));        // both capped by their own draw
 /// assert_eq!(row.residual, dec!(6));           // fed the grid
 /// assert!(row.share(&t1).unwrap().capped());
 /// assert_eq!(row.allocated() + row.residual, row.pool());
+///
+/// assert_eq!(out.rounding(), ShareRounding::Quantity);
+/// assert_eq!(out.participant(&t2).unwrap().allocated, dec!(3)); // over the window
+/// assert_eq!(out.totals().allocated + out.totals().residual, out.totals().pool);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn allocate(
@@ -287,7 +529,7 @@ pub fn allocate(
     participants: &[(MeloId, &Series)],
     key: &AllocationKey,
     rounding: ShareRounding,
-) -> Result<Vec<AllocationRow>, AllocationError> {
+) -> Result<Allocation, AllocationError> {
     let ids = check_key(participants, key)?;
     let sources = std::iter::once((AllocationSource::Plant, plant)).chain(
         participants
@@ -348,7 +590,13 @@ pub fn allocate(
             quality,
         });
     }
-    Ok(rows)
+    let totals = Totals::of(&rows)?;
+    Ok(Allocation {
+        window,
+        rounding,
+        rows,
+        totals,
+    })
 }
 
 /// The participants in order, once the key is checked against them.
@@ -460,11 +708,11 @@ fn divide(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dec;
     use crate::test_support::ts;
     use crate::time::calendar::DayBoundary;
     use crate::time::resolution::Resolution;
     use jiff::SignedDuration;
-    use rust_decimal::dec;
 
     fn t0() -> Timestamp {
         ts("2026-06-01T00:00Z")

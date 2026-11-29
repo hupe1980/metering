@@ -27,7 +27,7 @@
 //!
 //! ```rust
 //! use metering::slp::gas::{SigLinDe, allocation_temperature, gas_daily_quantity};
-//! use rust_decimal::dec;
+//! use metering::dec;
 //!
 //! // The Leitfaden's worked example (§ 4.1.2): −0,2399 °C.
 //! let theta = allocation_temperature(dec!(-2.0), dec!(0.5), dec!(3.4), dec!(3.6)).unwrap();
@@ -42,8 +42,9 @@
 //! assert!(q > dec!(90), "a 4 °C day draws well above the h = 1 level");
 //! ```
 
+use crate::dec;
 use jiff::civil::{Date, Weekday};
-use rust_decimal::{Decimal, dec};
+use rust_decimal::Decimal;
 
 use crate::precision::{KUNDENWERT_DP, KUNDENWERT_STRATEGY};
 
@@ -376,8 +377,8 @@ pub fn gas_daily_quantity(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dec;
     use jiff::civil::date;
-    use rust_decimal::dec;
 
     fn h(p: &SigLinDe, theta: f64) -> f64 {
         p.h_f64(theta).expect("inside the fitted range")

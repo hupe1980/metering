@@ -368,3 +368,122 @@ fn the_selected_convention_reaches_each_credit_and_the_residual() {
         }
     }
 }
+
+fn exact_sum(values: impl Iterator<Item = Decimal>) -> Decimal {
+    // Every generated value has three places and the sums stay small, so
+    // Decimal's own addition is exact here and serves as the oracle.
+    values.fold(Decimal::ZERO, |a, v| a.checked_add(v).unwrap())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// The window totals are the sums of the rows, the window identity holds,
+    /// and the result names what was asked.
+    #[test]
+    fn window_totals_are_the_sums_of_the_rows(
+        (plant, tenants) in arb_community(arb_signed_kwh()),
+        key in 0usize..2,
+        quantity in any::<bool>(),
+    ) {
+        let parts = participants(&tenants);
+        let key = if key == 0 { AllocationKey::Proportional } else { AllocationKey::EqualShares };
+        let rounding = if quantity { ShareRounding::Quantity } else { ShareRounding::Fraction };
+        let window = plant.span().unwrap();
+        let out = allocate(window, &plant, &parts, &key, rounding).unwrap();
+        prop_assert_eq!(out.window(), window);
+        prop_assert_eq!(out.rounding(), rounding);
+
+        let t = out.totals();
+        prop_assert_eq!(t.generation, exact_sum(out.iter().map(|r| r.generation)));
+        prop_assert_eq!(t.pool, exact_sum(out.iter().map(|r| r.pool())));
+        prop_assert_eq!(t.residual, exact_sum(out.iter().map(|r| r.residual)));
+        prop_assert_eq!(t.allocated + t.residual, t.pool, "window conservation");
+        prop_assert_eq!(t.participants.len(), parts.len());
+        for (i, (id, _)) in parts.iter().enumerate() {
+            let p = out.participant(id).unwrap();
+            prop_assert_eq!(&t.participants[i], p, "in the order supplied");
+            prop_assert_eq!(p.consumption, exact_sum(out.iter().map(|r| r.shares[i].consumption)));
+            prop_assert_eq!(p.allocated, exact_sum(out.iter().map(|r| r.shares[i].allocated)));
+            prop_assert_eq!(p.net_grid_draw, exact_sum(out.iter().map(|r| r.shares[i].net_grid_draw())));
+        }
+        prop_assert_eq!(t.allocated, exact_sum(t.participants.iter().map(|p| p.allocated)));
+    }
+}
+
+/// Two quarters of `Decimal::MAX` consumption fit in each row and not in
+/// the window: the participant's total is refused, never saturated.
+#[test]
+fn a_window_total_beyond_the_decimal_range_is_refused() {
+    use metering::allocation::community::{AllocationError, AllocationSource};
+    let plant = series(&[Decimal::ZERO, Decimal::ZERO]);
+    let tenant = series(&[Decimal::MAX, Decimal::MAX]);
+    let err = allocate(
+        plant.span().unwrap(),
+        &plant,
+        &[(melo(1), &tenant)],
+        &AllocationKey::Proportional,
+        ShareRounding::Quantity,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        AllocationError::TotalOverflow {
+            meter: AllocationSource::Participant(melo(1))
+        }
+    );
+}
+
+/// Mixed scales: a sum that fits is kept to the last digit, and one that
+/// needs more than 28 significant digits — where Decimal's own `+` would
+/// round — is refused.
+#[test]
+fn mixed_scale_totals_are_exact_or_refused() {
+    use metering::allocation::community::{AllocationError, AllocationSource};
+    let total = |values: &[Decimal]| {
+        let plant = series(&vec![Decimal::ZERO; values.len()]);
+        let tenant = series(values);
+        allocate(
+            plant.span().unwrap(),
+            &plant,
+            &[(melo(1), &tenant)],
+            &AllocationKey::Proportional,
+            ShareRounding::Quantity,
+        )
+        .map(|out| out.totals().participants[0].consumption)
+    };
+    assert_eq!(
+        total(&[Decimal::new(1, 27), Decimal::ONE]),
+        Ok(Decimal::from_str_exact("1.000000000000000000000000001").unwrap())
+    );
+    let (big, small) = (
+        Decimal::from(10_i64.pow(18)) * Decimal::from(100),
+        Decimal::new(1, 20),
+    );
+    assert_eq!(big + small, big, "Decimal's own addition rounds this sum");
+    assert_eq!(
+        total(&[big, small]),
+        Err(AllocationError::TotalOverflow {
+            meter: AllocationSource::Participant(melo(1))
+        })
+    );
+}
+
+/// No participant: the plant's totals alone, all of the pool residual.
+#[test]
+fn an_empty_roster_leaves_the_whole_pool_residual() {
+    let plant = series(&[Decimal::new(25, 1), Decimal::new(-1, 0)]);
+    let out = allocate(
+        plant.span().unwrap(),
+        &plant,
+        &[],
+        &AllocationKey::EqualShares,
+        ShareRounding::Quantity,
+    )
+    .unwrap();
+    let t = out.totals();
+    assert_eq!(t.generation, Decimal::new(15, 1));
+    assert_eq!(t.pool, Decimal::new(25, 1));
+    assert_eq!(t.residual, t.pool);
+    assert!(t.participants.is_empty());
+}

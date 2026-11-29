@@ -17,9 +17,10 @@
 //! Anlage 2 has no privilegierungsfähige Speicherverluste and no
 //! Fremdtankstrom.
 
+use crate::dec;
 use jiff::Timestamp;
 use jiff::civil::Date;
-use rust_decimal::{Decimal, dec};
+use rust_decimal::Decimal;
 
 use super::{Einspeisung, Gate, Pauschalfall};
 use crate::eeg::{EegError, add, align, mul, share, sub, sum};
@@ -96,7 +97,7 @@ impl Pauschalgrenzen {
     ///
     /// ```rust
     /// use metering::eeg::mispel::pauschal::{Pauschalbasis, Pauschalgrenzen};
-    /// use rust_decimal::dec;
+    /// use metering::dec;
     ///
     /// // Anl. 2 p. 13: 8 kWp, 10 kWh.
     /// let g = Pauschalgrenzen::new(Pauschalbasis::Stromspeicher { kapazitaet_kwh: dec!(10) }, dec!(8))?;

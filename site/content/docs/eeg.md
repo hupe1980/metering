@@ -34,7 +34,7 @@ Per quarter-hour the Speichervorrang and gates, per month the sums, then every
 
 ```rust
 use metering::eeg::mispel::pauschal::{Pauschalbasis, Pauschalgrenzen};
-use rust_decimal::dec;
+use metering::dec;
 
 // Anlage 2, p. 13: 8 kWp of PV and a 10 kWh storage.
 let g = Pauschalgrenzen::new(Pauschalbasis::Stromspeicher { kapazitaet_kwh: dec!(10) }, dec!(8)).unwrap();

@@ -102,6 +102,10 @@ assert_eq!(bezug.direction(), Some(Direction::Import));
 assert_eq!(bezug.unit(), Some(Unit::KiloWattHour));
 assert_eq!(bezug.as_lastgang(), Some(ObisCode::STROM_BEZUG_LASTGANG));
 
+// Accept only a Wirkarbeit Lastgang, and learn its direction, in one call.
+assert_eq!(bezug.lastgang_direction(), None); // a Zählerstand
+assert_eq!(ObisCode::STROM_BEZUG_LASTGANG.lastgang_direction(), Some(Direction::Import));
+
 // A Brennwert's E names the averaging period, not a tariff.
 assert_eq!(ObisCode::GAS_BRENNWERT_MONATSMITTEL.tariff(), None);
 assert_eq!(ObisCode::GAS_BRENNWERT_MONATSMITTEL.default_resolution(), Some(Resolution::Month));

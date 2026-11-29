@@ -243,11 +243,11 @@ pub(crate) fn mul(a: Decimal, b: Decimal) -> Result<Decimal, EegError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dec;
     use crate::series::interval::MeterInterval;
     use crate::test_support::ts;
     use crate::time::calendar::DayBoundary;
     use jiff::SignedDuration;
-    use rust_decimal::dec;
 
     fn qh(values: &[(i64, Decimal)]) -> Series {
         let t = ts("2026-06-01T00:00Z");

@@ -32,7 +32,7 @@ use serde::Serialize;
 ///
 /// ```rust
 /// use metering::billing::imbalance::ImbalanceSaldo;
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// // 1050 kWh measured against a 1000 kWh profile → Mindermenge 50 kWh,
 /// // which the network operator invoices.
@@ -135,7 +135,7 @@ impl ImbalanceSaldo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rust_decimal::dec;
+    use crate::dec;
 
     fn saldo(actual: Decimal, bilanziert: Decimal) -> ImbalanceSaldo {
         ImbalanceSaldo::new(actual, bilanziert).unwrap()

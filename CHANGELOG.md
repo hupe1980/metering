@@ -4,6 +4,47 @@ All notable changes to `metering` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the crate follows
 semver, with the `serde` representation explicitly in scope (see the crate docs).
 
+## [0.29.0] — 2026-11-29
+
+The answers to the 0.28 reports from the consuming crates: a `dec!` that works
+in a crate depending only on `metering`, one call for a Lastgang's direction,
+and the community allocation's window totals.
+
+### Changed — breaking
+
+- **`dec!` is this crate's own macro**, `metering::dec!` (and in the prelude).
+  It expands through `$crate`, so a crate with no direct `rust_decimal`
+  dependency compiles it, and it is evaluated in a `const`. It takes a plain
+  decimal literal: an exponent, a radix prefix or a type suffix is a compile
+  error, as is a value `Decimal::from_str_exact` refuses. The
+  `rust_decimal_macros` dependency is gone.
+- **`rust_decimal` is a dependency without default features.** Its defaults
+  enabled `rust_decimal/serde` in every build that used `metering`, even
+  without this crate's `serde` feature. A consumer that relied on that for
+  its own `Decimal` fields enables the feature itself.
+- **`community::allocate` returns an `Allocation`** instead of
+  `Vec<AllocationRow>`. It dereferences to the rows, so `out[0]`, `out.len()`
+  and `for row in &out` are unchanged. It adds `window()`, `rounding()`,
+  `totals()`, `participant(&MeloId)`, `rows()` and `into_rows()`.
+- **`AllocationError::TotalOverflow { meter }`** is a new variant: a window
+  total that a `Decimal` cannot hold, for the plant or a participant.
+- **`serde`**: an `Allocation` is `{"from", "to", "rounding", "rows"}`.
+  Reading one recomputes its totals, and rows that do not tile the window or
+  do not share one roster are refused.
+
+### Added
+
+- `metering::rust_decimal`, re-exported, beside `metering::jiff`.
+- `community::Totals` and `community::ParticipantTotal`: exact sums over the
+  window of generation, pool, credited energy, residual, and per participant
+  consumption, credited energy and net grid draw. `allocated + residual ==
+  pool` holds over the window as on every row.
+- `ObisCode::lastgang_direction` and `Series::lastgang_direction`: the
+  direction of an electricity Wirkarbeit Lastgang (`1-0:1.29.x`,
+  `1-0:2.29.x`), `None` for every other channel and for a series without one.
+- The community and sharing module docs link the stack's energy-sharing
+  contract.
+
 ## [0.28.0] — 2026-11-29
 
 The date-time stack is `jiff` 1, as in the crates `metering` is used beside.

@@ -14,8 +14,13 @@ cargo add metering --features serde
 ```
 
 MSRV 1.88, edition 2024; [`serde`](@/docs/design.md#serde) is optional. The
-prelude holds the core nouns, the pipeline entry points, `Decimal` with `dec!`,
-and `jiff`'s `Timestamp`, `SignedDuration`, `Date` and `date`.
+prelude holds the core nouns, the pipeline entry points, `Decimal` with
+`dec!`, and `jiff`'s `Timestamp`, `SignedDuration`, `Date` and `date`.
+
+`metering` is the only dependency you need. `dec!(20.001)` is checked at
+compile time and works in a `const`. The decimal and date-time crates are
+re-exported as `metering::rust_decimal` and `metering::jiff`, so you can name
+the exact versions the API uses without adding them to your own manifest.
 
 **Instants are UTC, periods are local** (Europe/Berlin) — the market's split,
 EDI@Energy *Allgemeine Festlegungen* 6.1d, Kap. 3: *"Die Angabe von Zeiten in

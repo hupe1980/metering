@@ -33,7 +33,7 @@ self-referencing step, a cycle, an empty step, and an unreferenced step.
 use metering::allocation::formula::{Formula, SplitFactor};
 use metering::{DayBoundary, Direction, MeloId, MeterInterval, QualityFlag, Resolution, Series};
 use jiff::Timestamp;
-use rust_decimal::dec;
+use metering::dec;
 
 let plant: MeloId = "DE0001234567890000000000000000001".parse().unwrap();
 let tenant: MeloId = "DE0001234567890000000000000000002".parse().unwrap();
@@ -82,12 +82,27 @@ For proportional and equal keys, choose where to truncate to six places toward
 zero. `ShareRounding::Fraction` cuts the fraction before multiplying by the pool,
 as in the Berechnungsformel. `ShareRounding::Quantity` cuts the nominal kWh.
 Each participant’s consumption caps its credit. Any uncredited generation
-remains in the residual.
+remains in the residual. The constant key multiplies by its agreed factor
+exactly, with no cut; a cascading key truncates each quantity it offers.
+
+`allocate` returns an `Allocation`, which you index like its rows. It also
+records the window and the rounding it was computed under, and holds exact
+totals over the window: per participant (`consumption`, `allocated`,
+`net_grid_draw`) and for the plant (`generation`, `pool`, `allocated`,
+`residual`). A month is settled in one call; sum nothing yourself. A total
+that a `Decimal` cannot hold refuses with `AllocationError::TotalOverflow`
+naming the plant or the participant. It is never rounded to fit. With
+`serde`, an `Allocation` stores its window, rounding and rows, and reading it
+back recomputes the totals.
+
+The rules the services in this stack follow around the arithmetic (windows,
+refusal codes, erasure) are the
+[energy-sharing contract](https://github.com/hupe1980/open-utility-stack/blob/main/contracts/common/energy-sharing.md).
 
 ```rust
 use metering::allocation::community::{AllocationKey, ShareRounding, allocate};
 use metering::{DayBoundary, MeloId, MeterInterval, QualityFlag, Resolution, Series};
-use rust_decimal::dec;
+use metering::dec;
 
 let window = ("2026-06-01T12:00Z".parse()?, "2026-06-01T12:15Z".parse()?);
 let one = |kwh| {
@@ -102,11 +117,15 @@ let ids: [MeloId; 3] = [
     "DE0001234567890000000000000000003".parse()?,
 ];
 let participants: Vec<_> = ids.into_iter().zip(&imports).collect();
-let rows = allocate(window, &plant, &participants, &AllocationKey::EqualShares, ShareRounding::Quantity)?;
-let row = &rows[0];
+let out = allocate(window, &plant, &participants, &AllocationKey::EqualShares, ShareRounding::Quantity)?;
+let row = &out[0];
 assert_eq!(row.shares[0].allocated, dec!(3.333333));
 assert_eq!(row.residual, dec!(0.000001));
 assert_eq!(row.allocated() + row.residual, row.pool());
+
+let tenant = out.participant(&ids[0]).unwrap();       // the window, for one invoice
+assert_eq!((tenant.allocated, tenant.net_grid_draw), (dec!(3.333333), dec!(0.666667)));
+assert_eq!(out.rounding(), ShareRounding::Quantity);   // the evidence names its policy
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
@@ -139,7 +158,7 @@ readings is `Measured`; one split pro rata is `Estimated`. Slots come from
 ```rust
 use metering::allocation::session::{MeterSample, SessionSplitConfig, split_session};
 use metering::QualityFlag;
-use rust_decimal::dec;
+use metering::dec;
 
 // Meter start 12:07, clock-aligned values at 12:15 and 12:30, stop 12:37.
 let samples = [

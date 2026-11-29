@@ -298,8 +298,9 @@ fn the_scanners_catch_planted_violations() {
 /// `metering::precision` is the behaviour, pinned here.
 #[test]
 fn every_precision_constant_resolves_its_ties_as_documented() {
+    use metering::dec;
     use metering::precision::*;
-    use rust_decimal::{Decimal, RoundingStrategy, dec};
+    use rust_decimal::{Decimal, RoundingStrategy};
 
     fn r(x: Decimal, dp: u32, s: RoundingStrategy) -> Decimal {
         x.round_dp_with_strategy(dp, s)

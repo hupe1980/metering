@@ -17,8 +17,9 @@ use metering::allocation::formula::{
     Component, FactorKind, FlowDirection, Formula, FormulaError, LossFactor, MeloOperand, Operand,
     Operator, Sign, SplitFactor, Step, StepId,
 };
+use metering::dec;
 use metering::{DayBoundary, Direction, MeloId, MeterInterval, QualityFlag, Resolution, Series};
-use rust_decimal::{Decimal, dec};
+use rust_decimal::Decimal;
 use std::collections::BTreeMap;
 
 const BASE: Timestamp = crate::support::JUNE_2026_10H;

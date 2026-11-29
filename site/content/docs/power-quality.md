@@ -26,7 +26,7 @@ are other values of the type. `assess_en50160` reports **per ISO week** (Monday
 ```rust
 use metering::grid::power_quality::{En50160Limits, En50160Verdict, PowerQualityInterval, assess_en50160};
 use jiff::{SignedDuration, Timestamp};
-use rust_decimal::dec;
+use metering::dec;
 
 // ISO week 23 of 2026: Monday 1 June 00:00 CEST is Sunday 22:00 UTC.
 let start: Timestamp = "2026-05-31T22:00Z".parse()?;
@@ -68,7 +68,7 @@ Leistungsgrenzwert von 4,6 kVA festgelegt"*.
 
 ```rust
 use metering::grid::power_quality::{Phase, PhaseApparentPower};
-use rust_decimal::dec;
+use metering::dec;
 
 // A 22 kVA wallbox charging single-phase at 7,2 kVA breaches it.
 let single = PhaseApparentPower::single_phase(Phase::L1, dec!(7.2));

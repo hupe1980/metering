@@ -1,0 +1,14 @@
+# A consumer whose one dependency is `metering`. Integration tests and doctests
+# link every dependency of the crate they test, so only a separate crate can
+# see a macro that expands to a path its caller does not have. `just downstream`.
+[package]
+name    = "metering-downstream"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+metering = { path = ".." }
+
+# Its own workspace root, so cargo does not adopt it into the parent's.
+[workspace]

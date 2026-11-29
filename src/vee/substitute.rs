@@ -935,11 +935,11 @@ fn scale(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dec;
     use crate::time::calendar::DayBoundary;
     use crate::time::resolution::Resolution;
     use crate::vee::validation::{Grade, Rules, validate};
     use jiff::civil::{Date, Weekday, date};
-    use rust_decimal::dec;
 
     /// 2027-01-01T00:00Z.
     const NOW: Timestamp = Timestamp::constant(1_798_761_600, 0);

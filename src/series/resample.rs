@@ -128,11 +128,11 @@ pub fn resample(series: &Series, target: Resolution) -> Result<Series, ResampleE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dec;
     use crate::test_support::ts;
     use crate::time::calendar::DayBoundary;
     use jiff::civil::date;
     use jiff::{SignedDuration, Timestamp};
-    use rust_decimal::dec;
 
     fn qh(start: Timestamp, n: i64, v: Decimal) -> Series {
         let ivs = (0..n)

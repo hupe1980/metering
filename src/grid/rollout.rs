@@ -269,7 +269,7 @@ impl Jahresverbrauch {
 ///
 /// ```rust
 /// use metering::grid::rollout::{Jahresverbrauch, Messstelle, RolloutObligation, classify_rollout_obligation};
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// // A heat-pump household whose last three years average 7 000 kWh.
 /// let hp = Messstelle::new(Jahresverbrauch::Erfasst([dec!(6500), dec!(7000), dec!(7500)]))
@@ -333,7 +333,7 @@ impl Messstelle {
 ///
 /// ```rust
 /// use metering::grid::rollout::{FeedInWaiver, Jahresverbrauch, Messstelle, RolloutObligation, classify_rollout_obligation};
-/// use rust_decimal::dec;
+/// use metering::dec;
 ///
 /// // A 12 kW roof: due under Nr. 2b, but only to the extent the § 45 quotas need it.
 /// let roof = Messstelle::new(Jahresverbrauch::Prognose(dec!(2000))).installierte_leistung(dec!(12));
@@ -512,7 +512,7 @@ pub fn next_milestone(today: Date) -> Option<&'static RolloutMilestone> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rust_decimal::dec;
+    use crate::dec;
 
     fn messstelle(consumption: Decimal, kw: Option<Decimal>, steuve: bool) -> Messstelle {
         let m = Messstelle::new(Jahresverbrauch::Prognose(consumption)).vereinbarung_14a(steuve);

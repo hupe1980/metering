@@ -12,7 +12,7 @@
 //!
 //! ```rust
 //! use metering::{DayBoundary, MeterInterval, QualityFlag, Resolution, Series};
-//! use rust_decimal::dec;
+//! use metering::dec;
 //! use jiff::{SignedDuration, Timestamp};
 //!
 //! let start = "2026-06-01T00:00Z".parse::<Timestamp>()?;
@@ -36,7 +36,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::obis::ObisCode;
-use crate::series::interval::{MeterInterval, QualityFlag, Unit};
+use crate::series::interval::{Direction, MeterInterval, QualityFlag, Unit};
 use crate::time::calendar::DayBoundary;
 use crate::time::resolution::Resolution;
 
@@ -276,6 +276,14 @@ impl Series {
         self.channel()?.unit()
     }
 
+    /// The direction of the channel when it is an electricity Wirkarbeit
+    /// Lastgang ([`ObisCode::lastgang_direction`]); `None` for any other
+    /// channel and for a series that names none.
+    #[must_use]
+    pub fn lastgang_direction(&self) -> Option<Direction> {
+        self.channel()?.lastgang_direction()
+    }
+
     /// The interval starting at `from`, if present.
     #[must_use]
     pub fn get(&self, from: Timestamp) -> Option<&MeterInterval> {
@@ -371,9 +379,9 @@ impl<'a> IntoIterator for &'a Series {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dec;
     use crate::test_support::ts;
     use jiff::civil::date;
-    use rust_decimal::dec;
 
     fn qh(from: Timestamp) -> MeterInterval {
         MeterInterval::quarter_hour(from, dec!(1), QualityFlag::Measured).unwrap()
@@ -464,6 +472,23 @@ mod tests {
         let s = series(vec![a]).unwrap();
         assert_eq!(s.channel(), Some(ObisCode::STROM_BEZUG_LASTGANG));
         assert_eq!(s.unit(), Some(Unit::KiloWattHour));
+    }
+
+    #[test]
+    fn the_lastgang_direction_comes_from_the_channel() {
+        let t = ts("2026-06-01T00:00Z");
+        let on = |code| series(vec![qh(t).with_obis(code)]).unwrap();
+        assert_eq!(
+            on(ObisCode::STROM_EINSPEISUNG_LASTGANG).lastgang_direction(),
+            Some(Direction::Export)
+        );
+        let blind: ObisCode = "1-0:3.29.0".parse().unwrap();
+        assert_eq!(on(blind).lastgang_direction(), None);
+        assert_eq!(
+            series(vec![qh(t)]).unwrap().lastgang_direction(),
+            None,
+            "no channel"
+        );
     }
 
     #[test]

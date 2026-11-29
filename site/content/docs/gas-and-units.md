@@ -14,7 +14,7 @@ basis](@/docs/regulatory-basis.md#almost-nothing-here-is-a-measured-value).
 
 ```rust
 use metering::gas::conversion::{GasConversionParams, gas_m3_to_kwh_hs, normalize_to_kwh};
-use rust_decimal::dec;
+use metering::dec;
 
 // 100 m³ × 10.55 kWh/m³ × 0.9764, exactly.
 assert_eq!(gas_m3_to_kwh_hs(dec!(100), dec!(10.55), dec!(0.9764)), Some(dec!(1030.102000)));
@@ -41,7 +41,7 @@ use metering::gas::conversion::{
     G685Rounding, ZustandszahlParams, gas_m3_to_kwh_hs_rounded, hoehenzonen_luftdruck_mbar, zustandszahl,
 };
 use metering::precision::G685_STRATEGY;
-use rust_decimal::dec;
+use metering::dec;
 
 // A household connection 253 m above sea level, 22 mbar Effektivdruck.
 let params = ZustandszahlParams::below_one_bar(hoehenzonen_luftdruck_mbar(dec!(253)).unwrap(), dec!(22)).unwrap();
@@ -64,7 +64,7 @@ parameters; an unknown unit is an error.
 
 ```rust
 use metering::gas::conversion::normalize_to_kwh;
-use rust_decimal::dec;
+use metering::dec;
 
 assert_eq!(normalize_to_kwh(dec!(3.6), "GJ", None, None).unwrap(), dec!(1000));
 assert_eq!(normalize_to_kwh(dec!(48), "kW", None, Some(900)).unwrap(), dec!(12));
@@ -93,7 +93,7 @@ when a table is missing.
 use metering::slp::strom::{DynamicSlpProfile, Dynamization, LoadProfile, SlpDayType};
 use metering::time::holiday::{Bundesland, SlpCalendar};
 use jiff::Timestamp;
-use rust_decimal::dec;
+use metering::dec;
 
 let mut h25 = DynamicSlpProfile::new(LoadProfile::H25).dynamization(Dynamization::BDEW);
 h25.insert(6, SlpDayType::SonnFeiertag, vec![dec!(100); 96]).unwrap();
@@ -118,7 +118,7 @@ Q(D)  = Kundenwert · h(ϑ_allok) · F_WT
 
 ```rust
 use metering::slp::gas::{SigLinDe, allocation_temperature, gas_daily_quantity};
-use rust_decimal::dec;
+use metering::dec;
 
 // The Leitfaden's worked example: −0,2399 °C.
 let theta = allocation_temperature(dec!(-2.0), dec!(0.5), dec!(3.4), dec!(3.6)).unwrap();

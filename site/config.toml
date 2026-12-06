@@ -30,6 +30,6 @@ author = "hupe1980"
 [link_checker]
 # Links into the repository tree resolve only after merge; internal links are
 # still checked.
-skip_prefixes = ["https://github.com/hupe1980/metering/blob/"]
+skip_prefixes = ["https://github.com/hupe1980/metering/blob/", "https://github.com/hupe1980/metering/security/"]
 # docs.rs and crates.io rate-limit CI runners; a 429 is not a broken link.
 skip_anchor_prefixes = ["https://docs.rs/", "https://crates.io/"]

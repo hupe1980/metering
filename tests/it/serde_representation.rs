@@ -248,6 +248,34 @@ fn vee_tags_are_pinned() {
     assert_eq!(SubstitutionReason::CommunicationFailure.code(), "Z75");
 }
 
+/// `metering::vee::eichfrist`: the device kind is its Anlage 7 Ordnungsnummer;
+/// the period and the start are tagged objects with ISO dates.
+#[test]
+fn eichfrist_shapes_are_pinned() {
+    use metering::vee::eichfrist::{Eichfrist, Fristbeginn, Messgeraet};
+
+    tags_are_codes!(Messgeraet);
+    assert_eq!(json(&Messgeraet::ElektronischerZaehler), r#""6.3""#);
+    assert_eq!(json(&Eichfrist::Jahre(8)), r#"{"JAHRE":8}"#);
+    assert_eq!(json(&Eichfrist::Unbefristet), r#""UNBEFRISTET""#);
+    assert_eq!(
+        json(&Fristbeginn::Eichung(date(2026, 3, 1))),
+        r#"{"EICHUNG":"2026-03-01"}"#
+    );
+    let late = Fristbeginn::Nacheichung {
+        eichung: date(2027, 3, 15),
+        bisheriges_ende: date(2026, 12, 31),
+        ungenutzt: false,
+    };
+    assert_eq!(
+        json(&late),
+        r#"{"NACHEICHUNG":{"eichung":"2027-03-15","bisheriges_ende":"2026-12-31","ungenutzt":false}}"#
+    );
+    round_trip(Eichfrist::Monate(6));
+    round_trip(Fristbeginn::Kennzeichnungsjahr(2026));
+    round_trip(late);
+}
+
 /// `metering::series`: the reading anomaly and the flow direction.
 #[test]
 fn series_tags_are_pinned() {

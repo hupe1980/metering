@@ -94,13 +94,13 @@
 //! | Group | Modules |
 //! |---|---|
 //! | Series, time, IDs | [`series`] (intervals, [`Series`], readings, resampling), [`time`] (calendar, holidays, resolution), [`ids`] (MaLo, MeLo, EIC, BDEW codes, OBIS) |
-//! | VEE | [`vee`] — validation and grading, substitute values, Messtyp |
+//! | VEE | [`vee`] — validation and grading, substitute values, Messtyp, Eichfrist |
 //! | Billing | [`billing`] — aggregation, Zählzeiten, reactive energy, imbalance, losses, forecast |
 //! | SLP | [`slp`] — `strom` (BDEW SLP), `gas` (SigLinDe) |
 //! | Gas, heat | [`gas`] (DVGW G 685 conversion), [`heat`] (HeizkostenV) |
-//! | Grid | [`grid`] — § 14a EnWG, Ausfallarbeit, EN 50160, rollout |
+//! | Grid | [`grid`] — § 14a EnWG, EN 50160, rollout |
 //! | Allocation | [`allocation`] — UTILTS Berechnungsformel, § 42b community, § 42c sharing, sessions |
-//! | EEG | [`eeg`] — MiSpeL, EEG § 51/§ 51a, EnFG § 46 |
+//! | EEG | [`eeg`] — MiSpeL, EnFG § 46 |
 //! | Cross-cutting | [`precision`] (every rounding), [`error`], [`prelude`] |
 //!
 //! Start with the [guides](https://hupe1980.github.io/metering); the

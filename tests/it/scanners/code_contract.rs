@@ -145,11 +145,9 @@ fn every_coded_enum_holds_the_contract() {
     assert_contract!(QualityFlag);
     assert_contract!(Direction);
 
-    // Redispatch — BilAReM Kap. 3
-    use metering::grid::ausfallarbeit::{Abrechnungsvariante, Redispatchfall, Redispatchrichtung};
-    assert_contract!(Redispatchrichtung);
-    assert_contract!(Redispatchfall);
-    assert_contract!(Abrechnungsvariante);
+    // Eichfrist — MessEV Anlage 7
+    use metering::vee::eichfrist::Messgeraet;
+    assert_contract!(Messgeraet);
 
     // identifiers and channels
     assert_contract!(Issuer);

@@ -4,6 +4,34 @@ All notable changes to `metering` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the crate follows
 semver, with the `serde` representation explicitly in scope (see the crate docs).
 
+## [0.30.0] — 2026-12-06
+
+The Eichfrist, and two modules removed.
+
+### Removed — breaking
+
+- **`grid::ausfallarbeit`** (Redispatch 2.0, BilAReM Kap. 3) with
+  `precision::AUSFALLARBEIT_DP` and `AUSFALLARBEIT_STRATEGY`.
+- **`eeg::negative_prices`** (EEG § 51, § 51a) with `EegError::NotQuarterHour`
+  and `EegError::Missing`, which only it returned.
+
+### Added
+
+- **`vee::eichfrist`**: until when a meter's values may be billed.
+  `Gueltigkeit::new(Messgeraet::ElektronischerZaehler, Fristbeginn::Kennzeichnungsjahr(2026))`
+  ends on 31.12.2034. It covers MessEV § 34 Abs. 1–3 (the year-end and
+  month-end rules, the presumed marking year, a late re-verification counted
+  from the old end, a restart after more than a year of disuse), the Anlage 7
+  periods for water, gas, electricity, heat and gas-quality devices as
+  `Messgeraet` (coded by Ordnungsnummer, `"6.3"`), MessEG § 37 Abs. 2
+  (`ended_early`) and § 38 (`with_application`). It answers `last_day`, `end`,
+  `covers`, `covers_day` and `covers_interval`, all judged in Europe/Berlin.
+- `SECURITY.md`; `#![forbid(unsafe_code)]` in the downstream check crate.
+
+### Documentation
+
+- The site has a status section. The VEE guide covers the Eichfrist.
+
 ## [0.29.1] — 2026-11-29
 
 ### Documentation

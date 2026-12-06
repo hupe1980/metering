@@ -12,9 +12,11 @@
 //! Structural defects — order, duplicates, overlaps, misaligned intervals,
 //! mixed channels — are refused by [`Series::new`] and never reach this module.
 //!
-//! [`classification`] holds the Messtyp code list.
+//! [`classification`] holds the Messtyp code list; [`eichfrist`] says until
+//! when a device's values may be billed at all.
 
 pub mod classification;
+pub mod eichfrist;
 pub mod substitute;
 pub mod validation;
 

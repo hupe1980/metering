@@ -41,7 +41,7 @@ kaufmännisch wherever no source states one:
 
 | Strategy | Constants | Why |
 |---|---|---|
-| **half away from zero** (kaufmännisch, DIN 1333) | `PERCENT_DP` 2, `BENUTZUNGSDAUER_DP` 2, `FORECAST_DP` 3, `SEASONAL_FACTOR_DP` 4, `FORECAST_ACCURACY_DP` 4, `AUSFALLARBEIT_DP` 3, `SUBSTITUTE_DP` 6 | no source states a mode |
+| **half away from zero** (kaufmännisch, DIN 1333) | `PERCENT_DP` 2, `BENUTZUNGSDAUER_DP` 2, `FORECAST_DP` 3, `SEASONAL_FACTOR_DP` 4, `FORECAST_ACCURACY_DP` 4, `SUBSTITUTE_DP` 6 | no source states a mode |
 | half away from zero | `DYNAMIZATION_DP` 4, `DYNAMIZED_VALUE_DP` 3 | BDEW AWH SLP Strom 2025 states the places, not a mode |
 | half away from zero | `G685_ZUSTANDSZAHL_DP` 4, `G685_BRENNWERT_DP` 3 | published Netzbetreiber G 685 Merkblätter |
 | **half to even** (*mathematisch*) | `KUNDENWERT_DP` 4, `ALLOCATION_TEMPERATURE_WEIGHT_DP` 4 | Leitfaden SLP Gas, Anlage 5, defines *mathematisch* as half to even |
@@ -125,7 +125,7 @@ would change every `Decimal` in your build graph. `ObisCode` travels as its IEC
 
 | Non-exhaustive | Exhaustive (closed by definition) |
 |---|---|
-| errors; market and statutory code lists (`SubstitutionReason`, `QualityFlag`, `Sparte`, `Holiday`, `Bundesland`, `Rule`, …); findings, configurations and result structs | `Direction`, `DayBoundary`, `DayKind`, `Resolution`, `Quarter`, `SlpDayType`, the Berechnungsformel's operators and steps, the Redispatch directions and cases |
+| errors; market and statutory code lists (`SubstitutionReason`, `QualityFlag`, `Sparte`, `Holiday`, `Bundesland`, `Rule`, …); findings, configurations and result structs | `Direction`, `DayBoundary`, `DayKind`, `Resolution`, `Quarter`, `SlpDayType`, the Berechnungsformel's operators and steps |
 
 Structs with private fields are built through validating constructors —
 `MeterInterval::new`, `Series::new`, `Formula::new` — so an invalid value

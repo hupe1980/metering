@@ -1,6 +1,8 @@
 //! What a consumer writes after `use metering::prelude::*;`, with nothing
 //! from the decimal stack in its own manifest.
 
+#![forbid(unsafe_code)]
+
 use metering::prelude::*;
 
 /// A literal in a `const` item.

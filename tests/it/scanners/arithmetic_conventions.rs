@@ -394,14 +394,6 @@ fn every_precision_constant_resolves_its_ties_as_documented() {
         dec!(-0.0001)
     );
     assert_eq!(
-        r(dec!(166.6665), AUSFALLARBEIT_DP, AUSFALLARBEIT_STRATEGY),
-        dec!(166.667)
-    );
-    assert_eq!(
-        r(dec!(-166.6665), AUSFALLARBEIT_DP, AUSFALLARBEIT_STRATEGY),
-        dec!(-166.667)
-    );
-    assert_eq!(
         r(dec!(0.0000025), SUBSTITUTE_DP, SUBSTITUTE_STRATEGY),
         dec!(0.000003)
     );

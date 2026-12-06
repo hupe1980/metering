@@ -24,7 +24,6 @@ Re-verified October 2026.
 | EDI@Energy *Codeliste TUM-/BDEW-SLP Gas* | 1.1 | — | — |
 | SLP-Gas Leitfaden (BDEW/VKU/GEODE) | KoV **XV**, Stand 27.03.2026 | 01.10.2026 | — |
 | BNetzA **MiSpeL** (618-25-02) | adopted 01.10.2026 | 21.10.2026 (`geltung::WIRKSAM_AB`); with the operators' consent until 30.09.2027; Pauschaloption: from the month after the EU state-aid approval of § 19 Abs. 3c EEG | — |
-| BNetzA BK6-23-241, BilAReM | Beschluss 07.05.2026 | Anlage: 01.10.2026 | Pauschal-Abrechnung: 31.12.2028 |
 | StromNEV § 17, Anlage 4 | consolidated | — | **31.12.2028** |
 | StromNZV, GasNZV | — | — | **repealed** with the end of 31.12.2025 |
 
@@ -89,9 +88,8 @@ dieser Verordnung entsprechendem Messgerät ermittelt worden sind"* — DVGW G 6
 | Wertestatus, Ersatzwertbildungsverfahren, Grund | EDI@Energy **MSCONS MIG 2.5**: `QTY` (`220` Wahrer Wert, `67` Ersatzwert, `187` Prognosewert, `Z18` Vorläufiger Wert, `20` Nicht verwendbarer Wert); `STS+Z32` (`Z92` Interpolation, `Z93` Haltewert (Gas), `Z95` Historische Messwerte (Gas), `ZJ2` Statistische Methode (Strom)); `STS+Z40` (`SubstitutionReason`) |
 | Plausibilisierung, Ersatzwertverfahren | VDN *MeteringCode 2006* Anlage 7 and A8.2.2; cross-checked against § 55 Abs. 2 ElWG (AT), NL Meetcode § 5.4.3, Elexon BSCP502 § 4.1.5/§ 4.2, CPUC VEE Rev. 2.0 § 4.1 |
 | Berechnungsformel | EDI@Energy UTILTS AHB 1.1 / MIG 1.1e (PID 25001); BDEW AWH *Beispiele von Berechnungsformeln für das Solarpaket 1* v1.1 |
-| Ausfallarbeit | § 13a Abs. 1a, 2 EnWG; BNetzA BK6-23-241 with BilAReM Kap. 3; BDEW *Leitfaden zur Berechnung der Ausfallarbeit Redispatch 2.0* |
 | MiSpeL | BNetzA Festlegung 618-25-02 (01.10.2026), Anlage 1 (Abgrenzungsoption) and Anlage 2 (Pauschaloption); § 21 EnFG, § 19 EEG |
-| Negative Preise; Zeitgleichheit | EEG § 51 Abs. 1 and 3, § 51a; EnFG § 46 Abs. 3 and 5 |
+| Zeitgleichheit | EnFG § 46 Abs. 3 and 5 |
 | Heizkosten | HeizkostenV § 6a Abs. 2, § 9 Abs. 2 and 3, § 9a |
 
 **StromNZV and GasNZV** were repealed with effect from the end of 31 December
@@ -126,7 +124,7 @@ Dated regulatory changes and the modules they touch.
 | 30.09.2027 | MiSpeL consent window ends: from 01.10.2027 the Festlegung applies without the operators' consent | `eeg::mispel::geltung` |
 | 31.12.2027 | GasNEV expires | not cited — no gas Leistungspreis is modelled |
 | 01.06.2028 | § 42c sharing into adjacent Bilanzierungsgebiete | `allocation::sharing` |
-| 31.12.2028 | StromNEV expires (`STROMNEV_AUSSERKRAFT`); Redispatch Pauschal-Abrechnung ends (`PAUSCHAL_BESTANDSSCHUTZ_ENDE`) | `billing::aggregation`, `billing::reactive`, `grid::ausfallarbeit` |
+| 31.12.2028 | StromNEV expires (`STROMNEV_AUSSERKRAFT`) | `billing::aggregation`, `billing::reactive` |
 | 31.12.2032 | § 29 Abs. 3 MsbG moderne Messeinrichtung everywhere (`MME_DEADLINE`) | `grid::rollout` |
 | rolling | BNetzA Datenformat-Mitteilungen (latest Nr. 58) and GPKE-Mitteilungen (latest Nr. 73) | EDI@Energy versions above |
 

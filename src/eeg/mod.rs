@@ -1,14 +1,12 @@
-//! EEG and EnFG quantities: negative-price quarter-hours, Zeitgleichheit, and
-//! the BNetzA MiSpeL Festlegung for storage and charge points.
+//! EEG and EnFG quantities: Zeitgleichheit and the BNetzA MiSpeL Festlegung for storage and charge points.
 //!
 //! | Module | Rule | What leaves it |
 //! |---|---|---|
-//! | [`negative_prices`] | EEG § 51, § 51a | zero-value quarter-hours, the extension of the Vergütungszeitraum, the § 51 Abs. 3 energy |
 //! | [`zeitgleichheit`] | EnFG § 46 Abs. 3 and 5 | the per-interval coincident quantity, the worst-case estimate |
 //! | [`mispel`] | MiSpeL Tenor, Anlage 1 and 2 | from when the Festlegung governs; the Abgrenzungs- and Pauschaloption quantities, formula by formula |
 //!
 //! Quantities only: where a rule turns on the sign of a price (AW¼ > 0,
-//! SP¼ ≥ 0, a negative spot price), the caller passes which quarter-hours
+//! SP¼ ≥ 0), the caller passes which quarter-hours
 //! pass the test, never the price.
 //!
 //! EnFG § 46 Abs. 5 counts electricity
@@ -29,7 +27,6 @@ use crate::series::interval::QualityFlag;
 use crate::time::resolution::Resolution;
 
 pub mod mispel;
-pub mod negative_prices;
 pub mod zeitgleichheit;
 
 /// Why an EEG, EnFG or MiSpeL quantity could not be computed.
@@ -85,20 +82,6 @@ pub enum EegError {
         formula: &'static str,
         /// What is zero.
         what: &'static str,
-    },
-    /// An instant is not the start of a quarter-hour of the Berlin grid.
-    #[error("{at} is not the start of a quarter-hour")]
-    NotQuarterHour {
-        /// The instant.
-        at: Timestamp,
-    },
-    /// A quarter-hour the computation needs is missing from a series.
-    #[error("series {series} has no value for the quarter-hour starting {at}")]
-    Missing {
-        /// The series.
-        series: &'static str,
-        /// The quarter-hour start.
-        at: Timestamp,
     },
     /// A date or instant lies outside the supported calendar years, or a
     /// date range is reversed or spans two years.

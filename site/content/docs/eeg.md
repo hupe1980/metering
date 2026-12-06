@@ -1,6 +1,6 @@
 +++
 title = "EEG and EnFG"
-description = "MiSpeL (BNetzA 618-25-02, in effect from 21.10.2026) for storage and charge points, the EEG § 51/§ 51a negative-price quarter-hours, and EnFG § 46 Zeitgleichheit."
+description = "MiSpeL (BNetzA 618-25-02, in effect from 21.10.2026) for storage and charge points and EnFG § 46 Zeitgleichheit."
 weight = 13
 [extra]
 group = "Specialised"
@@ -9,11 +9,10 @@ group = "Specialised"
 | Module | Rule | What leaves it |
 |---|---|---|
 | `eeg::mispel` | MiSpeL Tenor, Anlage 1 and 2 | from which day the Festlegung governs; the Abgrenzungs- and Pauschaloption quantities, formula by formula |
-| `eeg::negative_prices` | EEG § 51, § 51a | zero-value quarter-hours, the extension of the Vergütungszeitraum, the § 51 Abs. 3 energy |
 | `eeg::zeitgleichheit` | EnFG § 46 Abs. 3 and 5 | the per-interval coincident quantity, the worst-case estimate |
 
 **Quantities only.** Where a rule turns on the sign of a price (AW¼ > 0,
-SP¼ ≥ 0, a negative spot price) you pass **which** quarter-hours pass, never
+SP¼ ≥ 0) you pass **which** quarter-hours pass, never
 the price. Inputs are quarter-hourly series on one grid; a mismatch is refused
 with the first instant where the grids part.
 
@@ -79,30 +78,6 @@ hold the Rumpfjahr's limits, `kalenderjahr` the whole year's.
 consent and the state-aid approval date. **Out:** the money formulas (41)–(44)
 of case A9 and the § 22 EnFG heat-pump quantity of the A7 and P5 footnotes.
 **No rounding** — the Festlegung states none; its tables are rounded for display.
-
-## EEG § 51 and § 51a — negative prices
-
-§ 51 Abs. 1: *"Für Zeiträume, in denen der Spotmarktpreis negativ ist,
-verringert sich der anzulegende Wert auf null."* § 51a extends the
-Vergütungszeitraum by those quarter-hours (year of commissioning plus 19),
-rounded **up** to whole days; for a Solaranlage halved and rounded up to
-Volllastviertelstunden, spent month by month against the statutory table.
-
-```rust
-use metering::eeg::negative_prices::{extension_days, solar_extension, volllastviertelstunden};
-use jiff::civil::date;
-
-assert_eq!(extension_days(97), 2); // up, never to nearest
-assert_eq!(volllastviertelstunden(1001), 501);
-
-// 500 Volllastviertelstunden from an end on 15 April: the rest of April's
-// budget, then May's.
-let e = solar_extension(date(2045, 4, 15), volllastviertelstunden(1000)).unwrap();
-assert_eq!(e.end, date(2045, 5, 31));
-```
-
-`negative_span_energy` gives the § 51 Abs. 3 energy per uninterrupted span (the
-5 % reduction is money). Whether § 51 applies to a plant is your fact.
 
 ## EnFG § 46 — Zeitgleichheit
 

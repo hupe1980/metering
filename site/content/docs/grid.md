@@ -1,8 +1,8 @@
 +++
-title = "Grid: § 14a, Ausfallarbeit, rollout"
-description = "The § 14a EnWG Mindestleistung with the Ziff. 2.4.2 grouping and the netzwirksamer Leistungsbezug; Redispatch 2.0 Ausfallarbeit including the fluctuating Spitzabrechnung; the § 29 MsbG rollout duty."
+title = "Grid: § 14a and rollout"
+description = "The § 14a EnWG Mindestleistung with the Ziff. 2.4.2 grouping and the netzwirksamer Leistungsbezug; the § 29 MsbG rollout duty."
 weight = 10
-aliases = ["/docs/paragraph-14a/", "/docs/redispatch/"]
+aliases = ["/docs/paragraph-14a/"]
 [extra]
 group = "Specialised"
 +++
@@ -86,48 +86,6 @@ assert_eq!(
 
 Without a sub-measurement (optional per Ziff. 4.7), the device's
 Netzanschlussleistung is the conservative substitute.
-
-## Redispatch 2.0 — Ausfallarbeit
-
-BNetzA **BK6-23-241** (Beschluss 07.05.2026), Anlage *BilAReM* Kap. 3,
-applicable from 01.10.2026. Per quarter-hour and Technische Ressource, signed:
-*"bei negativem Redispatch ist die Ausfallarbeit positiv, bei positivem
-Redispatch ist die Ausfallarbeit negativ (Mehrarbeit)"*.
-
-| Abrechnungsvariante | Function |
-|---|---|
-| Spitzabrechnung, fluctuating (Wind Kap. 3.2.2.1, Solar 3.2.4.1) | `spitz_fluktuierend_kwh` |
-| vereinfachte Spitzabrechnung (3.2.2.2, 3.2.4.2) | the same formula, weather data from a provider or a reference plant |
-| Spitzabrechnung, nicht-fluktuierend (3.3.1) | `spitz_nicht_fluktuierend_kwh` |
-| Pauschal-Abrechnung (3.2.2.3, 3.2.4.3, 3.3.2) | `pauschal_wind_kwh`, `pauschal_solar_kwh`, `pauschal_nicht_fluktuierend_kwh` |
-
-`leistungslimitierung_kw` gives `P_lim` for the Aufforderungs- and
-Duldungsfall; `p0_kw` the last fully measured quarter-hour before the measure.
-
-### The fluctuating Spitzabrechnung
-
-Theoretical power: wind `KF × P_theo` (the power curve at the measured wind
-speed, `P_theo` your input, corrected by the four reference quarter-hours);
-solar `P_VZ,ist ÷ G_VZ × G_i`, bounded by the inverter. Both are capped at the
-Nennleistung (a larger product is *"nicht plausibel"*), bounded by any
-marktbedingte Anpassung or Nichtbeanspruchbarkeit, and cut once to
-`AUSFALLARBEIT_DP`.
-
-```rust
-use metering::grid::ausfallarbeit::{Fluktuierend, spitz_fluktuierend_kwh};
-use metering::dec;
-
-// A 3 MW turbine: the curve says 2 000 kW, the reference quarter-hours ran at
-// 90 % of theirs (KF = 0,9), and the measure capped it at 600 kW.
-let wind = Fluktuierend::Wind { p_theo_kw: dec!(2000), p_vz_ist_kw: dec!(1800), p_vz_theo_kw: dec!(2000) };
-assert_eq!(
-    spitz_fluktuierend_kwh(wind, dec!(3000), None, None, dec!(600)),
-    Some(dec!(300.000)), // (0,9 × 2 000 − 600) × ¼ h
-);
-```
-
-The Pauschal-Abrechnung ends on 31.12.2028 (`PAUSCHAL_BESTANDSSCHUTZ_ENDE`).
-The solar Pauschal's Anlagenfaktor table (`anlagenfaktor`) is in UTC+1 all year.
 
 ## Rollout — § 29 and § 45 MsbG
 

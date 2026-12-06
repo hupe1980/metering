@@ -39,4 +39,25 @@
 {{ section.content | safe }}
 </section>
 
+<section class="scope" id="status">
+  <h2>Status</h2>
+  <div class="cards">
+    <article>
+      <h3>Pre-1.0</h3>
+      <p>A minor release may break the API or the serde wire format. Every break is listed in the changelog.</p>
+      <p><a href="{{ config.extra.repo }}/blob/main/CHANGELOG.md">Changelog →</a></p>
+    </article>
+    <article>
+      <h3>Sources in force</h3>
+      <p>Each rule cites its clause. The regulatory basis lists the versions applied and the dates still to come.</p>
+      <p><a href="{{ get_url(path='@/docs/regulatory-basis.md') }}">Regulatory basis →</a></p>
+    </article>
+    <article>
+      <h3>Security</h3>
+      <p>No <code>unsafe</code>, no I/O, no clock. Report a wrong number or a panic privately through GitHub.</p>
+      <p><a href="{{ config.extra.repo }}/security/policy">Security policy →</a></p>
+    </article>
+  </div>
+</section>
+
 {% endblock %}

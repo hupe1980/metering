@@ -12,7 +12,6 @@
 //! | [`FORECAST_DP`] | 3 | half away from zero | none stated — kaufmännisch |
 //! | [`SEASONAL_FACTOR_DP`] | 4 | half away from zero | none stated — kaufmännisch |
 //! | [`FORECAST_ACCURACY_DP`] | 4 | half away from zero | none stated — kaufmännisch |
-//! | [`AUSFALLARBEIT_DP`] | 3 | half away from zero | BilAReM Kap. 3 states none — kaufmännisch |
 //! | [`SUBSTITUTE_DP`] | 6 | half away from zero | none stated — kaufmännisch |
 //! | [`ALLOCATION_DP`] | 6 | **toward zero** | none stated — a session cumulative or a community share truncated as a quantity |
 //! | [`FORMULA_QUOTIENT_DP`] | 6 | **toward zero** | none stated (UTILTS AHB 1.1 / MIG 1.1e); a Z81/Z80 quotient |
@@ -62,13 +61,6 @@ pub const SEASONAL_FACTOR_STRATEGY: RoundingStrategy = KAUFMAENNISCH;
 pub const FORECAST_ACCURACY_DP: u32 = 4;
 /// Mode for [`FORECAST_ACCURACY_DP`].
 pub const FORECAST_ACCURACY_STRATEGY: RoundingStrategy = KAUFMAENNISCH;
-
-/// Decimal places of an Ausfallarbeit whose theoretical power is a quotient
-/// (the fluctuating Spitzabrechnung's `KF` and `P_VZ,ist ÷ G_VZ`), in kWh:
-/// **3** — a watt-hour.
-pub const AUSFALLARBEIT_DP: u32 = 3;
-/// Mode for [`AUSFALLARBEIT_DP`].
-pub const AUSFALLARBEIT_STRATEGY: RoundingStrategy = KAUFMAENNISCH;
 
 /// Decimal places of a substitute value written into a series: **6**.
 pub const SUBSTITUTE_DP: u32 = 6;

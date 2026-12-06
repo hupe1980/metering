@@ -80,14 +80,14 @@ day: `cargo run --example pipeline`.
 | Group | Modules | Guide |
 |---|---|---|
 | Series, time, IDs | `series` (intervals, `Series`, readings, resampling), `time` (`DayBoundary`, `Period`, holidays), `ids` (MaLo, MeLo, EIC, BDEW codes, OBIS) | [Time](https://hupe1980.github.io/metering/docs/time-and-calendar/) · [Series and readings](https://hupe1980.github.io/metering/docs/series-and-readings/) · [Identifiers](https://hupe1980.github.io/metering/docs/identifiers/) |
-| VEE | `vee` — validation, grading, Ersatzwertbildung with MSCONS codes | [Validation and substitution](https://hupe1980.github.io/metering/docs/validation-and-substitution/) |
+| VEE | `vee` — validation, grading, Ersatzwertbildung with MSCONS codes, the Eichfrist (MessEV § 34, Anlage 7) | [Validation and substitution](https://hupe1980.github.io/metering/docs/validation-and-substitution/) |
 | Billing | `billing` — Arbeitsmenge, Spitzenleistung, tariff registers and § 14a Modul 3, Blindmehrarbeit, Mehr-/Mindermengen, losses, forecast | [Billing quantities](https://hupe1980.github.io/metering/docs/billing-quantities/) |
 | SLP | `slp` — BDEW SLP Strom, SigLinDe SLP Gas | [Gas and units](https://hupe1980.github.io/metering/docs/gas-and-units/) |
 | Gas | `gas` — m³ → kWh_Hs, Zustandszahl (DVGW G 685) | [Gas and units](https://hupe1980.github.io/metering/docs/gas-and-units/) |
 | Heat | `heat` — HeizkostenV § 6a, § 9, § 9a | [Heat](https://hupe1980.github.io/metering/docs/heat/) |
-| Grid | `grid` — § 14a EnWG, Redispatch Ausfallarbeit, EN 50160, rollout | [Grid](https://hupe1980.github.io/metering/docs/grid/) · [Power quality](https://hupe1980.github.io/metering/docs/power-quality/) |
+| Grid | `grid` — § 14a EnWG, EN 50160, rollout | [Grid](https://hupe1980.github.io/metering/docs/grid/) · [Power quality](https://hupe1980.github.io/metering/docs/power-quality/) |
 | Allocation | `allocation` — UTILTS Berechnungsformel, § 42b community settlement per quarter with exact window totals, § 42c sharing, sessions | [Allocation](https://hupe1980.github.io/metering/docs/allocation/) |
-| EEG | `eeg` — MiSpeL (in effect from 21.10.2026), EEG § 51/§ 51a, EnFG § 46 | [EEG and EnFG](https://hupe1980.github.io/metering/docs/eeg/) |
+| EEG | `eeg` — MiSpeL (in effect from 21.10.2026), EnFG § 46 | [EEG and EnFG](https://hupe1980.github.io/metering/docs/eeg/) |
 
 ## Scope
 
@@ -96,7 +96,7 @@ day: `cargo run --example pipeline`.
 | Money — prices, Netzentgelte, Umlagen, invoices | the output is kWh, m³ and kW | your billing layer |
 | EDIFACT / XML market messages | parsing a MSCONS or UTILTS is not arithmetic | [`mako`](https://github.com/hupe1980/mako) |
 | Fristen — counting Werktage to a deadline | a process-engine concern; the holiday calendar here serves SLP day types and tariff registers | your process engine |
-| SMGW certificates, device inventory | PKI and asset tracking, not quantities | your device management |
+| SMGW certificates, device inventory, due-date scheduling | PKI and asset tracking, not quantities; the Eichfrist span is here, the reminder is not | your device management |
 
 The [regulatory basis](https://hupe1980.github.io/metering/docs/regulatory-basis/)
 lists every source and the version in force. Nothing here is legal advice.
@@ -115,5 +115,5 @@ The Rust blocks in this README and on the guide pages run as doctests.
 ## Contributing and license
 
 Issues and pull requests welcome; a change to a regulated calculation cites the
-provision it implements. Licensed under [Apache-2.0](LICENSE-APACHE) or
+provision it implements. Report a security issue privately: [SECURITY.md](SECURITY.md). Licensed under [Apache-2.0](LICENSE-APACHE) or
 [MIT](LICENSE-MIT) at your option.

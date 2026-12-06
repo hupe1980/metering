@@ -1,6 +1,6 @@
 +++
 title = "Validation and substitution"
-description = "Plausibilisierung and Ersatzwertbildung: the rules, the grade, and the substitution policy — interpolation up to 2 h, comparable days beyond, a register anchor — with their sources and MSCONS codes."
+description = "Plausibilisierung, Ersatzwertbildung and the Eichfrist: validation rules and grade, substitution with MSCONS codes, and until when a meter's values may be billed (MessEV § 34, Anlage 7)."
 weight = 6
 aliases = ["/docs/validation/", "/docs/substitute-values/"]
 [extra]
@@ -132,3 +132,44 @@ assert!(filled.substitutes.iter().all(|s| s.scaled));
 ```
 
 A filled series is an ordinary `Series`: re-validate it, then resample.
+
+## Eichfrist
+
+A value from a device past its Eichfrist may not be billed (MessEG § 37 Abs. 1).
+`vee::eichfrist` computes the span from the device kind and the start.
+
+| Input | Rule |
+|---|---|
+| `Messgeraet` — the MessEV Anlage 7 kind, coded by Ordnungsnummer (`"6.3"`) | its period: 8 years for an electronic meter, 5 for a gas meter, none for an SMGW |
+| `Eichfrist` — `Jahre`, `Monate`, `Unbefristet` | for a kind Anlage 7 does not list: `Eichfrist::STANDARD`, two years (§ 34 Abs. 1) |
+| `Fristbeginn` | the Eichung day, the placing on the market, the marking year, or a re-verification |
+| `ended_early(at)` | MessEG § 37 Abs. 2: the instant the device lost its Eichfrist |
+| `with_application(applied, checked)` | MessEG § 38: applied for ten weeks before the end, covered until the check |
+
+A period of a year or more ends on 31 December, a shorter one at the month's
+end (MessEV § 34 Abs. 2 and 3). A late re-verification counts from the old
+end; it restarts on the day of Eichung only after more than a year of disuse.
+
+```rust
+use metering::prelude::*;
+use metering::vee::eichfrist::{Fristbeginn, Gueltigkeit, Messgeraet};
+
+// An electronic meter marked 2026, re-verified late on 15 March 2035.
+let g = Gueltigkeit::new(
+    Messgeraet::ElektronischerZaehler,
+    Fristbeginn::Nacheichung {
+        eichung: date(2035, 3, 15),
+        bisheriges_ende: date(2034, 12, 31),
+        ungenutzt: false,
+    },
+)?;
+assert_eq!(g.last_day(), Some(date(2042, 12, 31))); // not 2043
+
+// Coverage is judged at Berlin midnight: the last quarter-hour of 2042 is in.
+let slot = DayBoundary::Strom.day(date(2042, 12, 31)).unwrap().end();
+assert!(g.covers_interval(slot - SignedDuration::from_mins(15), slot));
+assert!(!g.covers(slot));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+A Heizkostenverteiler has no Eichfrist (`ObisCode::is_heat_cost_allocator`).

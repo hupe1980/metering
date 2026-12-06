@@ -12,6 +12,7 @@ use metering::eeg::mispel::geltung::Umstaende;
 use metering::gas::conversion::{G685Rounding, GasConversionParams, ZustandszahlParams};
 use metering::grid::para14a::{Para14aConfig, Verursachungsregel};
 use metering::grid::power_quality::En50160Limits;
+use metering::vee::eichfrist::{Eichfrist, Fristbeginn};
 
 /// Whether `T: Default`, decided at compile time without naming the bound at
 /// the call site: an inherent associated constant applies only where its
@@ -54,6 +55,8 @@ fn parameter_types_have_no_default() {
         ),
         ("ReactiveLimit", implements_default!(ReactiveLimit)),
         ("En50160Limits", implements_default!(En50160Limits)),
+        ("Eichfrist", implements_default!(Eichfrist)),
+        ("Fristbeginn", implements_default!(Fristbeginn)),
     ]
     .into_iter()
     .filter_map(|(name, has)| has.then_some(name))

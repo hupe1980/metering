@@ -41,6 +41,7 @@
       "name": "{{ config.title }}",
       "description": {{ config.description | json_encode() | safe }},
       "codeRepository": "{{ config.extra.repo }}",
+      "sameAs": ["{{ config.extra.crate }}", "{{ config.extra.api_docs }}"],
       "programmingLanguage": "Rust",
       "license": ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apache-2.0.html"],
       "keywords": "Rust, energy metering, Germany, smart meter, MSCONS, Lastgang, Ersatzwertbildung, Eichfrist, Energy Sharing, Europe/Berlin",

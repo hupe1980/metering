@@ -15,8 +15,9 @@
 //! assert!(!g.covers_day(date(2035, 1, 1)));
 //!
 //! // Why: the presumed marking year, then the year end.
-//! let (_, start) = g.start().unwrap();
-//! assert_eq!(start.citation(), "MessEV § 34 Abs. 2 Satz 2");
+//! let start = g.start().unwrap();
+//! assert_eq!(start.event_day, date(2026, 12, 31)); // the presumed day, not counted
+//! assert_eq!(start.rule.citation(), "MessEV § 34 Abs. 2 Satz 2");
 //! assert_eq!(g.end_rule().unwrap().citation(), "MessEV § 34 Abs. 2 Satz 1");
 //! // The last day to apply for Eichung in time (MessEG § 38).
 //! assert_eq!(g.latest_application_day(), Some(date(2034, 10, 22)));
@@ -238,25 +239,43 @@ impl Messgeraet {
         }
     }
 
-    /// A short German name from the Anlage 7 row, for display beside
-    /// [`as_str`](Self::as_str).
+    /// A German name for display beside [`as_str`](Self::as_str): every
+    /// device kind and flow bound the Anlage 7 row names, without its
+    /// operating conditions (filter, battery, comparison schedule), which
+    /// stay your fact.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Kaltwasserzaehler => "Kaltwasserzähler",
+            Self::Kaltwasserzaehler => "Kaltwasserzähler und ihre mechanischen Zusatzeinrichtungen",
             Self::Warmwasserzaehler => "Warmwasserzähler",
             Self::WasserZusatzeinrichtung => "Elektronische Zusatzeinrichtung für Wasserzähler",
             Self::Kondensatwasserzaehler => "Kondensatwasserzähler",
-            Self::WasserMesswertuebertragung => "Messwertübertragung an Wasserzählern",
-            Self::Gaszaehler => "Gaszähler",
-            Self::GaszaehlerKlein => "Balgengaszähler bis 10 m³/h",
-            Self::GaszaehlerMittel => "Balgengaszähler über 10 bis unter 25 m³/h",
+            Self::WasserMesswertuebertragung => {
+                "Messwertübertragung mit Messwertgebern an Wasserzählern"
+            }
+            Self::Gaszaehler => "Gaszähler außer 5.6.2 bis 5.6.13, ausgenommen Wirkdruckgaszähler",
+            Self::GaszaehlerKlein => {
+                "Balgengaszähler bis 10 m³/h, dauergeschmierte Turbinenradgaszähler, \
+                 Ultraschallgaszähler ab 1 600 m³/h"
+            }
+            Self::GaszaehlerMittel => {
+                "Balgengaszähler über 10 bis unter 25 m³/h, Turbinenradgaszähler mit \
+                 Schmierungseinrichtung bis 4 000 m³/h, Wirbelgaszähler"
+            }
             Self::GaszaehlerGross => "Balgen- und Drehkolbengaszähler 25 bis 1 600 m³/h",
-            Self::TurbinenradgaszaehlerGross => "Turbinenradgaszähler über 4 000 m³/h",
-            Self::GaszaehlerSehrGross => "Drehkolbengaszähler über 1 600 m³/h",
-            Self::GaszaehlerMitVergleichszaehler => "Gaszähler mit Vergleichszähler",
+            Self::TurbinenradgaszaehlerGross => {
+                "Turbinenradgaszähler mit Schmierungseinrichtung über 4 000 bis unter 16 000 m³/h"
+            }
+            Self::GaszaehlerSehrGross => {
+                "Drehkolbengaszähler über 1 600 m³/h, Turbinenradgaszähler mit \
+                 Schmierungseinrichtung ab 16 000 m³/h"
+            }
+            Self::GaszaehlerMitVergleichszaehler => {
+                "Drehkolben-, Turbinenrad-, Wirbel- und Ultraschallgaszähler ab 1 600 m³/h \
+                 mit Vergleichszähler"
+            }
             Self::Wirkdruckgaszaehler => "Wirkdruckgaszähler",
-            Self::Mengenumwerter => "Mengenumwerter für Gase",
+            Self::Mengenumwerter => "Temperatur-, Zustands- und Dichte-Mengenumwerter für Gase",
             Self::GasZusatzeinrichtungMechanisch => {
                 "Mechanische Zusatzeinrichtung für Gasmessgeräte"
             }
@@ -265,22 +284,33 @@ impl Messgeraet {
             }
             Self::GasGebergeraet => "Gebergerät für Gasmessgeräte",
             Self::GasUmschalteinrichtung => "Umschalt- und Zuschalteinrichtung für Gaszähler",
-            Self::Induktionszaehler => "Elektrizitätszähler mit Induktionsmesswerk",
-            Self::InduktionszaehlerSonderbauart => {
-                "Induktionszähler als Messwandler- oder Mehrtarifzähler"
+            Self::Induktionszaehler => {
+                "Wechselstromzähler mit Induktionsmesswerk, einschließlich Doppeltarifzähler"
             }
-            Self::ElektronischerZaehler => "Elektronischer Elektrizitätszähler",
+            Self::InduktionszaehlerSonderbauart => {
+                "Induktionszähler als Messwandler-, mechanischer Mehrtarif-, Maximum- oder \
+                 Überverbrauchszähler; mechanische Zusatzeinrichtungen für Elektrizitätszähler"
+            }
+            Self::ElektronischerZaehler => {
+                "Elektronischer Elektrizitätszähler und elektronische Zusatzeinrichtungen"
+            }
             Self::Gleichstromzaehler => "Gleichstromzähler",
             Self::ElektronischerGleichstromzaehler => "Elektronischer Gleichstromzähler",
-            Self::Messwandler => "Messwandler",
-            Self::Ladeeinrichtung => "Messgerät an Ladepunkten",
-            Self::SmartMeterGateway => "Smart-Meter-Gateway",
+            Self::Messwandler => "Messwandler für Elektrizitätszähler",
+            Self::Ladeeinrichtung => {
+                "Messgeräte und Zusatzeinrichtungen an Ladepunkten und für Elektrofahrzeuge"
+            }
+            Self::SmartMeterGateway => "Smart-Meter-Gateway und Kommunikationsadapter",
             Self::Waermezaehler => "Wärme- und Kältezähler",
-            Self::Heisswasserzaehler => "Heißwasserzähler für Wärmetauscher-Kreislaufsysteme",
-            Self::WaermeZusatzeinrichtung => "Elektronische Zusatzeinrichtung für Wärmezähler",
-            Self::Brennwertmessgeraet => "Brennwertmessgerät",
-            Self::BrennwertMengenumwerter => "Brennwert-Mengenumwerter",
-            Self::Gasdruckregelgeraet => "Gasdruckregelgerät",
+            Self::Heisswasserzaehler => {
+                "Warm- und Heißwasserzähler für Wärmetauscher-Kreislaufsysteme"
+            }
+            Self::WaermeZusatzeinrichtung => {
+                "Elektronische Zusatzeinrichtung für Wärme- und Kältezähler"
+            }
+            Self::Brennwertmessgeraet => "Brennwertmessgerät für Gase",
+            Self::BrennwertMengenumwerter => "Brennwert-Mengenumwerter für Gase",
+            Self::Gasdruckregelgeraet => "Gasdruckregelgerät zur thermischen Gasabrechnung",
         }
     }
 
@@ -365,7 +395,22 @@ pub enum Fristbeginn {
     },
 }
 
-/// Which sentence fixed the start of the period — [`Gueltigkeit::start`].
+/// Where the period runs from — [`Gueltigkeit::start`].
+///
+/// [`event_day`](Self::event_day) is the day of the event itself: under
+/// § 187 Abs. 1 BGB it is not counted, so the first day of the period is the
+/// next one. Nothing shifts it before it is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Beginn {
+    /// The day of the Eichung, of the placing on the market, the presumed
+    /// 31 December of the marking year, or the last day of the previous
+    /// period.
+    pub event_day: Date,
+    /// The sentence that fixed it.
+    pub rule: Beginnregel,
+}
+
+/// Which sentence fixed the start of the period — [`Beginn::rule`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Beginnregel {
     /// The day of Eichung (MessEV § 34 Abs. 1 Satz 2), also for a
@@ -375,7 +420,7 @@ pub enum Beginnregel {
     Inverkehrbringen,
     /// Placed on the market in the marking year (MessEV § 34 Abs. 2 Satz 2),
     /// for a period of a year or more. Every day of that year gives the same
-    /// end; the start reports 31 December.
+    /// end; the event day is 31 December.
     Kennzeichnungsjahr,
     /// Placed on the market at the end of the marking year (MessEV § 34
     /// Abs. 3 Satz 2), for a period under twelve months.
@@ -486,7 +531,7 @@ pub enum EichfristError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Gueltigkeit {
     /// The day the period is counted from (not itself counted), and why.
-    start: Option<(Date, Beginnregel)>,
+    start: Option<Beginn>,
     /// How the last day was fixed.
     end_rule: Option<Endregel>,
     /// The Eichfrist's last day; `None` when not limited.
@@ -553,7 +598,10 @@ impl Gueltigkeit {
             .ok_or(EichfristError::Calendar)?
             .end();
         Ok(Self {
-            start: Some((event, start_rule)),
+            start: Some(Beginn {
+                event_day: event,
+                rule: start_rule,
+            }),
             end_rule: Some(end_rule),
             last_day: Some(last_day),
             statutory_end: Some(statutory_end),
@@ -590,11 +638,10 @@ impl Gueltigkeit {
         self
     }
 
-    /// The day the period is counted from, not itself counted (§ 187 Abs. 1
-    /// BGB), and the sentence that fixed it; `None` when the device kind is
-    /// not limited.
+    /// The event the period runs from and the sentence that fixed it;
+    /// `None` when the device kind is not limited.
     #[must_use]
-    pub const fn start(&self) -> Option<(Date, Beginnregel)> {
+    pub const fn start(&self) -> Option<Beginn> {
         self.start
     }
 
@@ -1042,7 +1089,8 @@ mod tests {
     }
 
     fn start(frist: impl Into<Eichfrist>, beginn: Fristbeginn) -> (Date, Beginnregel) {
-        Gueltigkeit::new(frist, beginn).unwrap().start().unwrap()
+        let b = Gueltigkeit::new(frist, beginn).unwrap().start().unwrap();
+        (b.event_day, b.rule)
     }
 
     #[test]
@@ -1163,10 +1211,109 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), Messgeraet::ALL.len());
-        assert_eq!(
-            Messgeraet::ElektronischerZaehler.name(),
-            "Elektronischer Elektrizitätszähler"
-        );
+    }
+
+    /// Every device kind and flow bound its MessEV Anlage 7 row names, in
+    /// the row's terms: a name that drops one files a device under the
+    /// wrong period.
+    #[test]
+    fn device_names_carry_their_row() {
+        use Messgeraet as M;
+        let row = |kind: Messgeraet| -> &[&str] {
+            match kind {
+                M::Kaltwasserzaehler => &["Kaltwasser", "mechanischen Zusatzeinrichtungen"],
+                M::Warmwasserzaehler => &["Warmwasser"],
+                M::WasserZusatzeinrichtung => &["lektronische", "Wasserzähler"],
+                M::Kondensatwasserzaehler => &["Kondensatwasserzähler"],
+                M::WasserMesswertuebertragung => &["Messwertübertragung", "Messwertgeber"],
+                M::Gaszaehler => &["Gaszähler", "5.6.2 bis 5.6.13", "Wirkdruckgaszähler"],
+                M::GaszaehlerKlein => &[
+                    "Balgengaszähler",
+                    "10 m³/h",
+                    "Turbinenradgaszähler",
+                    "dauergeschmiert",
+                    "Ultraschallgaszähler",
+                    "1 600 m³/h",
+                ],
+                M::GaszaehlerMittel => &[
+                    "Balgengaszähler",
+                    "über 10",
+                    "unter 25",
+                    "Turbinenradgaszähler",
+                    "Schmierungseinrichtung",
+                    "4 000 m³/h",
+                    "Wirbelgaszähler",
+                ],
+                M::GaszaehlerGross => &["Balgen-", "Drehkolbengaszähler", "25", "1 600 m³/h"],
+                M::TurbinenradgaszaehlerGross => &[
+                    "Turbinenradgaszähler",
+                    "Schmierungseinrichtung",
+                    "über 4 000",
+                    "unter 16 000",
+                ],
+                M::GaszaehlerSehrGross => &[
+                    "Drehkolbengaszähler",
+                    "über 1 600",
+                    "Turbinenradgaszähler",
+                    "Schmierungseinrichtung",
+                    "16 000",
+                ],
+                M::GaszaehlerMitVergleichszaehler => &[
+                    "Drehkolben",
+                    "Turbinenrad",
+                    "Wirbel",
+                    "Ultraschall",
+                    "1 600",
+                    "Vergleichszähler",
+                ],
+                M::Wirkdruckgaszaehler => &["Wirkdruckgaszähler"],
+                M::Mengenumwerter => &["Temperatur-", "Zustands-", "Dichte-Mengenumwerter", "Gase"],
+                M::GasZusatzeinrichtungMechanisch => &["echanische", "Gasmessgeräte"],
+                M::GasZusatzeinrichtungElektronisch => &["lektronische", "Gasmessgeräte"],
+                M::GasGebergeraet => &["Gebergerät", "Gasmessgeräte"],
+                M::GasUmschalteinrichtung => &["Umschalt-", "Zuschalteinrichtung", "Gaszähler"],
+                M::Induktionszaehler => &["Induktionsmesswerk", "Doppeltarifzähler"],
+                M::InduktionszaehlerSonderbauart => &[
+                    "Messwandler",
+                    "Mehrtarif",
+                    "Maximum",
+                    "Überverbrauchszähler",
+                    "mechanische Zusatzeinrichtungen",
+                ],
+                M::ElektronischerZaehler => {
+                    &["lektronische", "Elektrizitätszähler", "Zusatzeinrichtungen"]
+                }
+                M::Gleichstromzaehler => &["Gleichstrom"],
+                M::ElektronischerGleichstromzaehler => &["lektronische", "Gleichstrom"],
+                M::Messwandler => &["Messwandler", "Elektrizitätszähler"],
+                M::Ladeeinrichtung => &[
+                    "Messgeräte",
+                    "Zusatzeinrichtungen",
+                    "Ladepunkten",
+                    "Elektrofahrzeuge",
+                ],
+                M::SmartMeterGateway => &["Smart-Meter-Gateway", "Kommunikationsadapter"],
+                M::Waermezaehler => &["Wärme", "Kältezähler"],
+                M::Heisswasserzaehler => &[
+                    "Warm-",
+                    "Heißwasserzähler",
+                    "Wärmetauscher-Kreislaufsysteme",
+                ],
+                M::WaermeZusatzeinrichtung => &["lektronische", "Wärme-", "Kältezähler"],
+                M::Brennwertmessgeraet => &["Brennwertmessgerät", "Gase"],
+                M::BrennwertMengenumwerter => &["Brennwert-Mengenumwerter", "Gase"],
+                M::Gasdruckregelgeraet => &["Gasdruckregelgerät", "thermischen Gasabrechnung"],
+            }
+        };
+        for kind in Messgeraet::ALL {
+            for term in row(kind) {
+                assert!(
+                    kind.name().contains(term),
+                    "{} lacks {term:?}",
+                    kind.as_str()
+                );
+            }
+        }
     }
 
     #[test]

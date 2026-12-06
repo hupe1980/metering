@@ -4,6 +4,21 @@ All notable changes to `metering` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the crate follows
 semver, with the `serde` representation explicitly in scope (see the crate docs).
 
+## [0.32.0] — 2026-12-06
+
+The Anlage 7 names in full.
+
+### Changed — breaking
+
+- `Gueltigkeit::start()` returns `Option<Beginn>` with `event_day` and `rule`
+  instead of a `(Date, Beginnregel)` tuple. The day is the event the period
+  runs from, not itself counted (§ 187 Abs. 1 BGB); it was never shifted.
+- `Messgeraet::name()` names every device kind and flow bound of its MessEV
+  Anlage 7 row. 5.6.3, for example, now reads „Balgengaszähler über 10 bis unter
+  25 m³/h, Turbinenradgaszähler mit Schmierungseinrichtung bis 4 000 m³/h,
+  Wirbelgaszähler". Most labels change; operating conditions (filter,
+  battery, comparison schedule) stay in the variant docs.
+
 ## [0.31.0] — 2026-12-06
 
 The Eichfrist says why.

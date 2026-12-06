@@ -4,6 +4,32 @@ All notable changes to `metering` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the crate follows
 semver, with the `serde` representation explicitly in scope (see the crate docs).
 
+## [0.31.0] — 2026-12-06
+
+The Eichfrist says why.
+
+### Changed — breaking
+
+- `Gueltigkeit::new` refuses `Fristbeginn::Kennzeichnungsjahr` for a period in
+  months of a year or more that is not whole years
+  (`EichfristError::MarkingYearAmbiguous`): MessEV § 34 Abs. 2 Satz 2 presumes
+  the year, and the day moves the end by a year. Pass
+  `Fristbeginn::Inverkehrbringen(day)`. 0.30 counted from 31 December.
+
+### Added
+
+- `Gueltigkeit::start()` (the day counted from and its `Beginnregel`) and
+  `end_rule()` (`Endregel`); each rule has a German `name()` and a
+  `citation()` such as `"MessEV § 34 Abs. 1 Satz 3"`.
+- `Gueltigkeit::latest_application_day()` (MessEG § 38: 70 days before the last
+  day) and `application_timely()`.
+- `Messgeraet::name()`: a German name per Anlage 7 row.
+
+### Documentation
+
+- The regulatory basis lists the Eichfrist. The site serves `llms.txt`, an
+  index of the guides for answer engines.
+
 ## [0.30.0] — 2026-12-06
 
 The Eichfrist, and two modules removed.

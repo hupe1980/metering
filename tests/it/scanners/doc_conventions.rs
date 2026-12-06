@@ -191,3 +191,21 @@ fn the_doc_scanners_catch_planted_violations() {
         assert!(!names_a_release(clean), "{clean}");
     }
 }
+
+/// `llms.txt` is the site's index for answer engines; a guide missing from it
+/// is invisible there.
+#[test]
+fn llms_txt_lists_every_guide() {
+    let index = read(&root().join("site/static/llms.txt"));
+    let missing: Vec<_> = files_under("site/content/docs", &["md"], &[])
+        .into_iter()
+        .filter_map(|path| {
+            let slug = path.file_stem()?.to_string_lossy().into_owned();
+            (slug != "_index" && !index.contains(&format!("/docs/{slug}/)"))).then_some(slug)
+        })
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "add these guides to site/static/llms.txt: {missing:?}"
+    );
+}

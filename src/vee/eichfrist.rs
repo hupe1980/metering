@@ -13,6 +13,13 @@
 //! assert_eq!(g.last_day(), Some(date(2034, 12, 31)));
 //! assert!(g.covers_day(date(2034, 12, 31)));
 //! assert!(!g.covers_day(date(2035, 1, 1)));
+//!
+//! // Why: the presumed marking year, then the year end.
+//! let (_, start) = g.start().unwrap();
+//! assert_eq!(start.citation(), "MessEV § 34 Abs. 2 Satz 2");
+//! assert_eq!(g.end_rule().unwrap().citation(), "MessEV § 34 Abs. 2 Satz 1");
+//! // The last day to apply for Eichung in time (MessEG § 38).
+//! assert_eq!(g.latest_application_day(), Some(date(2034, 10, 22)));
 //! # Ok::<(), metering::vee::eichfrist::EichfristError>(())
 //! ```
 //!
@@ -231,6 +238,52 @@ impl Messgeraet {
         }
     }
 
+    /// A short German name from the Anlage 7 row, for display beside
+    /// [`as_str`](Self::as_str).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Kaltwasserzaehler => "Kaltwasserzähler",
+            Self::Warmwasserzaehler => "Warmwasserzähler",
+            Self::WasserZusatzeinrichtung => "Elektronische Zusatzeinrichtung für Wasserzähler",
+            Self::Kondensatwasserzaehler => "Kondensatwasserzähler",
+            Self::WasserMesswertuebertragung => "Messwertübertragung an Wasserzählern",
+            Self::Gaszaehler => "Gaszähler",
+            Self::GaszaehlerKlein => "Balgengaszähler bis 10 m³/h",
+            Self::GaszaehlerMittel => "Balgengaszähler über 10 bis unter 25 m³/h",
+            Self::GaszaehlerGross => "Balgen- und Drehkolbengaszähler 25 bis 1 600 m³/h",
+            Self::TurbinenradgaszaehlerGross => "Turbinenradgaszähler über 4 000 m³/h",
+            Self::GaszaehlerSehrGross => "Drehkolbengaszähler über 1 600 m³/h",
+            Self::GaszaehlerMitVergleichszaehler => "Gaszähler mit Vergleichszähler",
+            Self::Wirkdruckgaszaehler => "Wirkdruckgaszähler",
+            Self::Mengenumwerter => "Mengenumwerter für Gase",
+            Self::GasZusatzeinrichtungMechanisch => {
+                "Mechanische Zusatzeinrichtung für Gasmessgeräte"
+            }
+            Self::GasZusatzeinrichtungElektronisch => {
+                "Elektronische Zusatzeinrichtung für Gasmessgeräte"
+            }
+            Self::GasGebergeraet => "Gebergerät für Gasmessgeräte",
+            Self::GasUmschalteinrichtung => "Umschalt- und Zuschalteinrichtung für Gaszähler",
+            Self::Induktionszaehler => "Elektrizitätszähler mit Induktionsmesswerk",
+            Self::InduktionszaehlerSonderbauart => {
+                "Induktionszähler als Messwandler- oder Mehrtarifzähler"
+            }
+            Self::ElektronischerZaehler => "Elektronischer Elektrizitätszähler",
+            Self::Gleichstromzaehler => "Gleichstromzähler",
+            Self::ElektronischerGleichstromzaehler => "Elektronischer Gleichstromzähler",
+            Self::Messwandler => "Messwandler",
+            Self::Ladeeinrichtung => "Messgerät an Ladepunkten",
+            Self::SmartMeterGateway => "Smart-Meter-Gateway",
+            Self::Waermezaehler => "Wärme- und Kältezähler",
+            Self::Heisswasserzaehler => "Heißwasserzähler für Wärmetauscher-Kreislaufsysteme",
+            Self::WaermeZusatzeinrichtung => "Elektronische Zusatzeinrichtung für Wärmezähler",
+            Self::Brennwertmessgeraet => "Brennwertmessgerät",
+            Self::BrennwertMengenumwerter => "Brennwert-Mengenumwerter",
+            Self::Gasdruckregelgeraet => "Gasdruckregelgerät",
+        }
+    }
+
     /// Its Eichfrist under Anlage 7.
     #[must_use]
     pub const fn eichfrist(self) -> Eichfrist {
@@ -292,7 +345,8 @@ pub enum Fristbeginn {
     Inverkehrbringen(#[cfg_attr(feature = "serde", serde(with = "crate::wire::iso_date"))] Date),
     /// Only the year of the § 14 marking is known: placed on the market in
     /// that year (§ 34 Abs. 2 Satz 2), at its end for a period under twelve
-    /// months (Abs. 3 Satz 2).
+    /// months (Abs. 3 Satz 2). Refused where the day decides the end
+    /// ([`EichfristError::MarkingYearAmbiguous`]).
     Kennzeichnungsjahr(i16),
     /// A re-verification. After the previous end it starts *"mit Ablauf der
     /// vorausgegangenen Eichfrist"* (§ 34 Abs. 1 Satz 3); on the day of
@@ -309,6 +363,88 @@ pub enum Fristbeginn {
         /// that end — your evidence.
         ungenutzt: bool,
     },
+}
+
+/// Which sentence fixed the start of the period — [`Gueltigkeit::start`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Beginnregel {
+    /// The day of Eichung (MessEV § 34 Abs. 1 Satz 2), also for a
+    /// re-verification before the previous end.
+    Eichung,
+    /// The placing on the market (MessEG § 37 Abs. 1 Satz 2).
+    Inverkehrbringen,
+    /// Placed on the market in the marking year (MessEV § 34 Abs. 2 Satz 2),
+    /// for a period of a year or more. Every day of that year gives the same
+    /// end; the start reports 31 December.
+    Kennzeichnungsjahr,
+    /// Placed on the market at the end of the marking year (MessEV § 34
+    /// Abs. 3 Satz 2), for a period under twelve months.
+    KennzeichnungsjahrEnde,
+    /// A late re-verification: the end of the previous period (MessEV § 34
+    /// Abs. 1 Satz 3).
+    AblaufVorausgegangen,
+    /// A re-verification after more than a year unused: the day of Eichung
+    /// (MessEV § 34 Abs. 1 Satz 4).
+    Nichtverwendung,
+}
+
+impl Beginnregel {
+    /// A short German name, for display.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Eichung => "Tag der Eichung",
+            Self::Inverkehrbringen => "Inverkehrbringen",
+            Self::Kennzeichnungsjahr => "Jahr der Kennzeichnung",
+            Self::KennzeichnungsjahrEnde => "Ende des Jahres der Kennzeichnung",
+            Self::AblaufVorausgegangen => "Ablauf der vorausgegangenen Eichfrist",
+            Self::Nichtverwendung => "Tag der Eichung nach Nichtverwendung",
+        }
+    }
+
+    /// The sentence, as a citation.
+    #[must_use]
+    pub const fn citation(self) -> &'static str {
+        match self {
+            Self::Eichung => "MessEV § 34 Abs. 1 Satz 2",
+            Self::Inverkehrbringen => "MessEG § 37 Abs. 1 Satz 2",
+            Self::Kennzeichnungsjahr => "MessEV § 34 Abs. 2 Satz 2",
+            Self::KennzeichnungsjahrEnde => "MessEV § 34 Abs. 3 Satz 2",
+            Self::AblaufVorausgegangen => "MessEV § 34 Abs. 1 Satz 3",
+            Self::Nichtverwendung => "MessEV § 34 Abs. 1 Satz 4",
+        }
+    }
+}
+
+/// Which sentence fixed the last day — [`Gueltigkeit::end_rule`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Endregel {
+    /// A period of at least a year ends with the year in which it
+    /// arithmetically ends (MessEV § 34 Abs. 2 Satz 1).
+    Jahresende,
+    /// A period under twelve months ends with that calendar month (MessEV
+    /// § 34 Abs. 3 Satz 1).
+    Monatsende,
+}
+
+impl Endregel {
+    /// A short German name, for display.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Jahresende => "Jahresende",
+            Self::Monatsende => "Monatsende",
+        }
+    }
+
+    /// The sentence, as a citation.
+    #[must_use]
+    pub const fn citation(self) -> &'static str {
+        match self {
+            Self::Jahresende => "MessEV § 34 Abs. 2 Satz 1",
+            Self::Monatsende => "MessEV § 34 Abs. 3 Satz 1",
+        }
+    }
 }
 
 /// Why an Eichfrist could not be computed.
@@ -328,14 +464,31 @@ pub enum EichfristError {
     /// A date or the end lies outside the supported calendar years.
     #[error("the Eichfrist leaves the supported calendar")]
     Calendar,
+    /// The marking year fixes only the year of placing on the market
+    /// (MessEV § 34 Abs. 2 Satz 2); for a period of this many months, not a
+    /// whole number of years, the day decides the end. Pass
+    /// [`Fristbeginn::Inverkehrbringen`].
+    #[error(
+        "the marking year fixes no day; a period of {months} months needs the day of placing on the market"
+    )]
+    MarkingYearAmbiguous {
+        /// The period in months.
+        months: u8,
+    },
 }
 
 /// The span in which a device's values may be used in commerce.
 ///
 /// Built from the period and the start ([`new`](Self::new)), then narrowed by
-/// an early end or widened by a timely application.
+/// an early end or widened by a timely application. It says why:
+/// [`start`](Self::start), [`end_rule`](Self::end_rule) and
+/// [`application_timely`](Self::application_timely).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Gueltigkeit {
+    /// The day the period is counted from (not itself counted), and why.
+    start: Option<(Date, Beginnregel)>,
+    /// How the last day was fixed.
+    end_rule: Option<Endregel>,
     /// The Eichfrist's last day; `None` when not limited.
     last_day: Option<Date>,
     /// The first instant after the Eichfrist (Berlin midnight after `last_day`).
@@ -343,6 +496,8 @@ pub struct Gueltigkeit {
     /// MessEG § 38: `Some(check)` after a timely application; `Some(None)`
     /// while no check is dated.
     until_check: Option<Option<Timestamp>>,
+    /// Whether a recorded application was timely; `None` before one.
+    timely: Option<bool>,
     /// MessEG § 37 Abs. 2.
     early_end: Option<Timestamp>,
 }
@@ -353,45 +508,56 @@ impl Gueltigkeit {
     /// # Errors
     ///
     /// [`EichfristError::ZeroPeriod`], [`EichfristError::DisuseTooShort`],
-    /// [`EichfristError::Calendar`].
+    /// [`EichfristError::MarkingYearAmbiguous`], [`EichfristError::Calendar`].
     pub fn new(frist: impl Into<Eichfrist>, beginn: Fristbeginn) -> Result<Self, EichfristError> {
+        let unlimited = Self {
+            start: None,
+            end_rule: None,
+            last_day: None,
+            statutory_end: None,
+            until_check: None,
+            timely: None,
+            early_end: None,
+        };
         let frist = frist.into();
         let span: Span = match frist {
-            Eichfrist::Unbefristet => {
-                return Ok(Self {
-                    last_day: None,
-                    statutory_end: None,
-                    until_check: None,
-                    early_end: None,
-                });
-            }
+            Eichfrist::Unbefristet => return Ok(unlimited),
             Eichfrist::Jahre(0) | Eichfrist::Monate(0) => return Err(EichfristError::ZeroPeriod),
             Eichfrist::Jahre(n) => i64::from(n).years(),
             Eichfrist::Monate(n) => i64::from(n).months(),
         };
-        let at_least_a_year = matches!(frist, Eichfrist::Jahre(_))
-            || matches!(frist, Eichfrist::Monate(n) if n >= 12);
+        // § 34 Abs. 2 for "Eichfristen, die mindestens ein Jahr betragen".
+        let end_rule = match frist {
+            Eichfrist::Monate(n) if n < 12 => Endregel::Monatsende,
+            _ => Endregel::Jahresende,
+        };
+        if let (Eichfrist::Monate(months), Fristbeginn::Kennzeichnungsjahr(_)) = (frist, beginn)
+            && months >= 12
+            && months % 12 != 0
+        {
+            return Err(EichfristError::MarkingYearAmbiguous { months });
+        }
 
-        let event = event_day(beginn)?;
+        let (event, start_rule) = event_day(beginn, end_rule)?;
         // §§ 187 Abs. 1, 188 Abs. 2 and 3 BGB: the event day is not counted;
         // the period ends with the day of the same number, or the month's last.
         let arithmetic = event
             .checked_add(span)
             .map_err(|_| EichfristError::Calendar)?;
-        let last_day = if at_least_a_year {
-            date(arithmetic.year(), 12, 31)
-        } else {
-            arithmetic.last_of_month()
+        let last_day = match end_rule {
+            Endregel::Jahresende => date(arithmetic.year(), 12, 31),
+            Endregel::Monatsende => arithmetic.last_of_month(),
         };
         let statutory_end = DayBoundary::Strom
             .day(last_day)
             .ok_or(EichfristError::Calendar)?
             .end();
         Ok(Self {
+            start: Some((event, start_rule)),
+            end_rule: Some(end_rule),
             last_day: Some(last_day),
             statutory_end: Some(statutory_end),
-            until_check: None,
-            early_end: None,
+            ..unlimited
         })
     }
 
@@ -406,21 +572,37 @@ impl Gueltigkeit {
     /// The Eichung was applied for on `applied`; the authority checked the
     /// device at `checked` (`None`: not yet) — MessEG § 38 Satz 1.
     ///
-    /// Applied for on the last day minus 70 days or earlier, the device
-    /// stays covered past its Eichfrist until the check; applied for later,
-    /// nothing changes. No effect on a device without an Eichfrist.
+    /// Applied for on [`latest_application_day`](Self::latest_application_day)
+    /// or earlier, the device stays covered past its Eichfrist until the
+    /// check; applied for later, nothing changes but
+    /// [`application_timely`](Self::application_timely). No effect on a
+    /// device without an Eichfrist.
     #[must_use]
     pub fn with_application(mut self, applied: Date, checked: Option<Timestamp>) -> Self {
-        // At least ten weeks before the expiry at the end of `last_day`:
-        // the end of the application day lies 70 days or more before it.
-        let timely = self
-            .last_day
-            .and_then(|last| last.checked_sub(70.days()).ok())
-            .is_some_and(|latest| applied <= latest);
+        let Some(latest) = self.latest_application_day() else {
+            return self;
+        };
+        let timely = applied <= latest;
         if timely {
             self.until_check = Some(checked);
         }
+        self.timely = Some(self.timely == Some(true) || timely);
         self
+    }
+
+    /// The day the period is counted from, not itself counted (§ 187 Abs. 1
+    /// BGB), and the sentence that fixed it; `None` when the device kind is
+    /// not limited.
+    #[must_use]
+    pub const fn start(&self) -> Option<(Date, Beginnregel)> {
+        self.start
+    }
+
+    /// The sentence that fixed [`last_day`](Self::last_day); `None` when the
+    /// device kind is not limited.
+    #[must_use]
+    pub const fn end_rule(&self) -> Option<Endregel> {
+        self.end_rule
     }
 
     /// The Eichfrist's last day under MessEV § 34; `None` when the device
@@ -428,6 +610,25 @@ impl Gueltigkeit {
     #[must_use]
     pub const fn last_day(&self) -> Option<Date> {
         self.last_day
+    }
+
+    /// The last day on which an application for Eichung is timely under
+    /// MessEG § 38 Satz 1 (*"mindestens zehn Wochen vor Ablauf der
+    /// Eichfrist"*): 70 days before the last day. `None` when not limited.
+    #[must_use]
+    pub fn latest_application_day(&self) -> Option<Date> {
+        // The expiry is the end of `last_day`; ten weeks before it is the end
+        // of the day 70 days earlier.
+        self.last_day
+            .and_then(|last| last.checked_sub(70.days()).ok())
+    }
+
+    /// Whether an application recorded by
+    /// [`with_application`](Self::with_application) was timely (any one of
+    /// them); `None` before one, or when the device kind is not limited.
+    #[must_use]
+    pub const fn application_timely(&self) -> Option<bool> {
+        self.timely
     }
 
     /// The first instant at which the device's values are no longer
@@ -469,12 +670,24 @@ impl Gueltigkeit {
     }
 }
 
-/// The day from which the period is counted (the day itself not counted).
-fn event_day(beginn: Fristbeginn) -> Result<Date, EichfristError> {
-    let day = match beginn {
-        Fristbeginn::Eichung(day) | Fristbeginn::Inverkehrbringen(day) => day,
+/// The day from which the period is counted (the day itself not counted),
+/// and the sentence that fixed it.
+fn event_day(
+    beginn: Fristbeginn,
+    end_rule: Endregel,
+) -> Result<(Date, Beginnregel), EichfristError> {
+    let (day, rule) = match beginn {
+        Fristbeginn::Eichung(day) => (day, Beginnregel::Eichung),
+        Fristbeginn::Inverkehrbringen(day) => (day, Beginnregel::Inverkehrbringen),
         Fristbeginn::Kennzeichnungsjahr(year) => {
-            Date::new(year, 12, 31).map_err(|_| EichfristError::Calendar)?
+            let rule = match end_rule {
+                Endregel::Jahresende => Beginnregel::Kennzeichnungsjahr,
+                Endregel::Monatsende => Beginnregel::KennzeichnungsjahrEnde,
+            };
+            (
+                Date::new(year, 12, 31).map_err(|_| EichfristError::Calendar)?,
+                rule,
+            )
         }
         Fristbeginn::Nacheichung {
             eichung,
@@ -488,17 +701,18 @@ fn event_day(beginn: Fristbeginn) -> Result<Date, EichfristError> {
                 if eichung <= year_after {
                     return Err(EichfristError::DisuseTooShort { bisheriges_ende });
                 }
-                eichung
+                (eichung, Beginnregel::Nichtverwendung)
+            } else if eichung > bisheriges_ende {
+                (bisheriges_ende, Beginnregel::AblaufVorausgegangen)
             } else {
-                // Satz 3 for a late Eichung, Satz 2 for a timely one.
-                eichung.min(bisheriges_ende)
+                (eichung, Beginnregel::Eichung)
             }
         }
     };
     if DayBoundary::Strom.day(day).is_none() {
         return Err(EichfristError::Calendar);
     }
-    Ok(day)
+    Ok((day, rule))
 }
 
 #[cfg(test)]
@@ -775,6 +989,184 @@ mod tests {
         // An early end still wins.
         let both = checked.ended_early(ts("2033-01-01T00:00:00Z"));
         assert_eq!(both.end(), Some(ts("2033-01-01T00:00:00Z")));
+    }
+
+    #[test]
+    fn the_application_outcome_is_reported() {
+        let g = Gueltigkeit::new(
+            Messgeraet::ElektronischerZaehler,
+            Fristbeginn::Kennzeichnungsjahr(2026),
+        )
+        .unwrap();
+        assert_eq!(g.latest_application_day(), Some(date(2034, 10, 22)));
+        assert_eq!(g.application_timely(), None);
+        assert_eq!(
+            g.with_application(date(2034, 10, 22), None)
+                .application_timely(),
+            Some(true)
+        );
+        let late = g.with_application(date(2034, 10, 23), None);
+        assert_eq!(late.application_timely(), Some(false));
+        // Either of two applications in time is enough.
+        let twice = late.with_application(date(2034, 3, 1), None);
+        assert_eq!(twice.application_timely(), Some(true));
+        assert!(twice.covers_day(date(2035, 1, 10)));
+        assert_eq!(
+            g.with_application(date(2034, 3, 1), None)
+                .with_application(date(2034, 12, 1), None)
+                .application_timely(),
+            Some(true)
+        );
+        // Judged on the § 34 last day, which an early end does not move.
+        let early = g.ended_early(ts("2030-05-10T12:00:00Z"));
+        assert_eq!(early.latest_application_day(), Some(date(2034, 10, 22)));
+        assert_eq!(
+            early
+                .with_application(date(2034, 10, 22), None)
+                .application_timely(),
+            Some(true)
+        );
+        // Nothing to apply for without an Eichfrist.
+        let gateway = Gueltigkeit::new(
+            Messgeraet::SmartMeterGateway,
+            Fristbeginn::Eichung(date(2026, 1, 1)),
+        )
+        .unwrap();
+        assert_eq!(gateway.latest_application_day(), None);
+        assert_eq!(
+            gateway
+                .with_application(date(2026, 2, 1), None)
+                .application_timely(),
+            None
+        );
+    }
+
+    fn start(frist: impl Into<Eichfrist>, beginn: Fristbeginn) -> (Date, Beginnregel) {
+        Gueltigkeit::new(frist, beginn).unwrap().start().unwrap()
+    }
+
+    #[test]
+    fn start_rules() {
+        let kind = Messgeraet::ElektronischerZaehler;
+        assert_eq!(
+            start(kind, Fristbeginn::Eichung(date(2026, 3, 15))),
+            (date(2026, 3, 15), Beginnregel::Eichung)
+        );
+        assert_eq!(
+            start(kind, Fristbeginn::Inverkehrbringen(date(2026, 3, 15))),
+            (date(2026, 3, 15), Beginnregel::Inverkehrbringen)
+        );
+        assert_eq!(
+            start(kind, Fristbeginn::Kennzeichnungsjahr(2026)),
+            (date(2026, 12, 31), Beginnregel::Kennzeichnungsjahr)
+        );
+        assert_eq!(
+            start(Monate(6), Fristbeginn::Kennzeichnungsjahr(2026)),
+            (date(2026, 12, 31), Beginnregel::KennzeichnungsjahrEnde)
+        );
+        let nacheichung = |eichung, ungenutzt| Fristbeginn::Nacheichung {
+            eichung,
+            bisheriges_ende: date(2026, 12, 31),
+            ungenutzt,
+        };
+        assert_eq!(
+            start(kind, nacheichung(date(2027, 3, 15), false)),
+            (date(2026, 12, 31), Beginnregel::AblaufVorausgegangen)
+        );
+        assert_eq!(
+            start(kind, nacheichung(date(2026, 3, 15), false)),
+            (date(2026, 3, 15), Beginnregel::Eichung)
+        );
+        // On the old end's own day the Eichung is not late.
+        assert_eq!(
+            start(kind, nacheichung(date(2026, 12, 31), false)),
+            (date(2026, 12, 31), Beginnregel::Eichung)
+        );
+        assert_eq!(
+            start(kind, nacheichung(date(2028, 3, 15), true)),
+            (date(2028, 3, 15), Beginnregel::Nichtverwendung)
+        );
+        let unlimited = Gueltigkeit::new(
+            Messgeraet::Messwandler,
+            Fristbeginn::Eichung(date(2026, 1, 1)),
+        )
+        .unwrap();
+        assert_eq!((unlimited.start(), unlimited.end_rule()), (None, None));
+    }
+
+    #[test]
+    fn end_rules() {
+        let rule = |frist: Eichfrist| {
+            Gueltigkeit::new(frist, Fristbeginn::Eichung(date(2026, 3, 1)))
+                .unwrap()
+                .end_rule()
+        };
+        assert_eq!(rule(Jahre(8)), Some(Endregel::Jahresende));
+        assert_eq!(rule(Monate(12)), Some(Endregel::Jahresende));
+        assert_eq!(rule(Monate(11)), Some(Endregel::Monatsende));
+        assert_eq!(rule(Unbefristet), None);
+    }
+
+    #[test]
+    fn rules_cite_their_sentence() {
+        let starts = [
+            Beginnregel::Eichung,
+            Beginnregel::Inverkehrbringen,
+            Beginnregel::Kennzeichnungsjahr,
+            Beginnregel::KennzeichnungsjahrEnde,
+            Beginnregel::AblaufVorausgegangen,
+            Beginnregel::Nichtverwendung,
+        ];
+        let mut cited: Vec<_> = starts.iter().map(|r| r.citation()).collect();
+        cited.extend([
+            Endregel::Jahresende.citation(),
+            Endregel::Monatsende.citation(),
+        ]);
+        let mut unique = cited.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), cited.len());
+        let mut names: Vec<_> = starts.iter().map(|r| r.name()).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), starts.len());
+        assert_eq!(Beginnregel::Eichung.name(), "Tag der Eichung");
+        assert_eq!(Endregel::Monatsende.name(), "Monatsende");
+    }
+
+    #[test]
+    fn an_ambiguous_marking_year_is_refused() {
+        // § 34 Abs. 2 Satz 2 fixes the year: 1 January + 18 months ends in
+        // 2027, 31 December + 18 months in 2028.
+        assert_eq!(
+            Gueltigkeit::new(Monate(18), Fristbeginn::Kennzeichnungsjahr(2026)),
+            Err(EichfristError::MarkingYearAmbiguous { months: 18 })
+        );
+        assert_eq!(
+            last(Monate(24), Fristbeginn::Kennzeichnungsjahr(2026)),
+            Some(date(2028, 12, 31))
+        );
+        assert_eq!(
+            last(Monate(11), Fristbeginn::Kennzeichnungsjahr(2026)),
+            Some(date(2027, 11, 30))
+        );
+        assert_eq!(
+            last(Monate(18), Fristbeginn::Inverkehrbringen(date(2026, 1, 1))),
+            Some(date(2027, 12, 31))
+        );
+    }
+
+    #[test]
+    fn device_names_are_distinct() {
+        let mut names: Vec<_> = Messgeraet::ALL.iter().map(|k| k.name()).collect();
+        assert!(names.iter().all(|n| !n.is_empty()));
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), Messgeraet::ALL.len());
+        assert_eq!(
+            Messgeraet::ElektronischerZaehler.name(),
+            "Elektronischer Elektrizitätszähler"
+        );
     }
 
     #[test]

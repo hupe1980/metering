@@ -140,7 +140,7 @@ A value from a device past its Eichfrist may not be billed (MessEG § 37 Abs. 1)
 
 | Input | Rule |
 |---|---|
-| `Messgeraet` — the MessEV Anlage 7 kind, coded by Ordnungsnummer (`"6.3"`) | its period: 8 years for an electronic meter, 5 for a gas meter, none for an SMGW |
+| `Messgeraet` — the MessEV Anlage 7 kind, coded by Ordnungsnummer (`"6.3"`), named by `name()` | its period: 8 years for an electronic meter, 5 for a gas meter, none for an SMGW |
 | `Eichfrist` — `Jahre`, `Monate`, `Unbefristet` | for a kind Anlage 7 does not list: `Eichfrist::STANDARD`, two years (§ 34 Abs. 1) |
 | `Fristbeginn` | the Eichung day, the placing on the market, the marking year, or a re-verification |
 | `ended_early(at)` | MessEG § 37 Abs. 2: the instant the device lost its Eichfrist |
@@ -149,6 +149,14 @@ A value from a device past its Eichfrist may not be billed (MessEG § 37 Abs. 1)
 A period of a year or more ends on 31 December, a shorter one at the month's
 end (MessEV § 34 Abs. 2 and 3). A late re-verification counts from the old
 end; it restarts on the day of Eichung only after more than a year of disuse.
+The marking year fixes a year, not a day: with a period in months that is not
+whole years it is refused (`MarkingYearAmbiguous`), and you pass the day.
+
+The span says why. `start()` gives the day counted from and its `Beginnregel`,
+`end_rule()` the `Endregel`; each has a German `name()` and a `citation()`
+("MessEV § 34 Abs. 1 Satz 3"). `latest_application_day()` is the last day an
+application is timely, `application_timely()` the outcome of the one you
+recorded.
 
 ```rust
 use metering::prelude::*;
@@ -164,6 +172,8 @@ let g = Gueltigkeit::new(
     },
 )?;
 assert_eq!(g.last_day(), Some(date(2042, 12, 31))); // not 2043
+let (from, rule) = g.start().unwrap();
+assert_eq!((from, rule.citation()), (date(2034, 12, 31), "MessEV § 34 Abs. 1 Satz 3"));
 
 // Coverage is judged at Berlin midnight: the last quarter-hour of 2042 is in.
 let slot = DayBoundary::Strom.day(date(2042, 12, 31)).unwrap().end();

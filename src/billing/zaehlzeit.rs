@@ -11,6 +11,23 @@
 //! [`Zaehlzeitdefinition::in_land`]. Energy is split into registers by
 //! [`Zaehlzeitdefinition::split_energy`].
 //!
+//! ## The rule, exactly
+//!
+//! [`register_for`](Zaehlzeitdefinition::register_for) answers, for one
+//! instant read on the Berlin wall clock:
+//!
+//! 1. nothing, when its Berlin calendar day is outside `valid_from..=valid_to`;
+//! 2. the register of the **first** window whose months, day group and minute
+//!    band contain it — a holiday of [`holiday_land`](Zaehlzeitdefinition::holiday_land)
+//!    matches only a [`DayGroup::AllDays`] window;
+//! 3. otherwise the fallback, or nothing without one.
+//!
+//! On the autumn change 02:00–03:00 occurs twice; both instants resolve by
+//! their wall-clock minute, to the same register. On the spring change that
+//! hour does not exist, so a window inside it never matches that day. Whether
+//! an interval stays in one register is [`split_energy`](Zaehlzeitdefinition::split_energy)'s
+//! question: it reports an interval across a change instead of dividing it.
+//!
 //! ## Example — a §14a Modul 3 definition
 //!
 //! ```rust
@@ -262,17 +279,23 @@ impl ZaehlzeitFenster {
 
     /// `true` when the Berlin-local (month, day group, minute) falls inside.
     ///
-    /// A holiday matches only [`DayGroup::AllDays`] windows.
-    fn matches(&self, month0: u8, weekday: Weekday, minute: u16, is_holiday: bool) -> bool {
-        let day_matches = match self.days {
-            DayGroup::AllDays => true,
-            _ if is_holiday => false,
-            days => days.contains(weekday),
-        };
+    /// A holiday matches only [`DayGroup::AllDays`] windows. `is_holiday` is
+    /// asked only when the answer depends on it: inside the months and the
+    /// band, on a day-restricted window.
+    fn matches(
+        &self,
+        month0: u8,
+        weekday: Weekday,
+        minute: u16,
+        is_holiday: &mut impl FnMut() -> bool,
+    ) -> bool {
         self.months_mask & (1 << month0) != 0
-            && day_matches
             && minute >= self.from_minute
             && minute < self.to_minute
+            && match self.days {
+                DayGroup::AllDays => true,
+                days => days.contains(weekday) && !is_holiday(),
+            }
     }
 }
 
@@ -478,12 +501,18 @@ impl Zaehlzeitdefinition {
         let month0 = local.month().unsigned_abs() - 1;
         let minute =
             u16::from(local.hour().unsigned_abs()) * 60 + u16::from(local.minute().unsigned_abs());
-        let is_holiday = self
-            .holiday_land
-            .is_some_and(|land| land.is_holiday(local.date()));
+        // Asked at most once, and only when a weekday-restricted window would
+        // otherwise match: an all-days definition never computes a holiday.
+        let mut known = None;
+        let mut is_holiday = || {
+            *known.get_or_insert_with(|| {
+                self.holiday_land
+                    .is_some_and(|land| land.is_holiday(local.date()))
+            })
+        };
         self.windows
             .iter()
-            .find(|w| w.matches(month0, local.weekday(), minute, is_holiday))
+            .find(|w| w.matches(month0, local.weekday(), minute, &mut is_holiday))
             .map(|w| w.register_id.as_str())
             .or(self.fallback_register.as_deref())
     }
@@ -1074,7 +1103,7 @@ fn day_profile(zzd: &Zaehlzeitdefinition, month0: u8, class: (Weekday, bool)) ->
         let register = zzd
             .windows
             .iter()
-            .find(|w| w.matches(month0, weekday, from, is_holiday))
+            .find(|w| w.matches(month0, weekday, from, &mut || is_holiday))
             .map(|w| w.register_id.as_str())
             .or(zzd.fallback_register.as_deref());
         *profile.entry(register).or_insert(0) += to - from;

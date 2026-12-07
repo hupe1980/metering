@@ -287,3 +287,67 @@ fn modul_3_splits_a_day_into_three_registers() {
         bill(&intervals).arbeitsmenge
     );
 }
+
+/// A definition and the rule written out longhand agree on every minute of
+/// 2026 in Bayern — both DST changes, every holiday, a band across midnight,
+/// and the first match over a later window. The longhand reads the wall clock
+/// through `jiff` directly, not through the module.
+#[test]
+fn every_minute_of_a_year_agrees_with_the_rule_longhand() {
+    use metering::billing::zaehlzeit::{DayGroup, Quarter, ZaehlzeitFenster};
+    use metering::time::calendar::berlin;
+    use metering::time::holiday::Bundesland;
+
+    let winter = Quarter::Q1.month_mask() | Quarter::Q4.month_mask();
+    let window =
+        |register: &str, from: u16, to: u16| ZaehlzeitFenster::new(register, from, to).unwrap();
+    let zzd = Zaehlzeitdefinition::new(
+        "NB-1",
+        date(2026, 1, 1),
+        vec![
+            window(HT, 17 * 60, 20 * 60)
+                .on_days(DayGroup::Weekdays)
+                .in_months(winter)
+                .unwrap(),
+            window(NT, 22 * 60, 24 * 60).in_months(winter).unwrap(),
+            window(NT, 0, 6 * 60).in_months(winter).unwrap(),
+            window(HT, 8 * 60, 12 * 60).on_days(DayGroup::WeekdaysAndSaturday),
+        ],
+        Some(ST.to_owned()),
+    )
+    .until(date(2026, 12, 31))
+    .in_land(Bundesland::By);
+
+    let holidays: std::collections::BTreeSet<_> = Bundesland::By
+        .holidays_in_year(2026)
+        .into_iter()
+        .map(|(d, _)| d)
+        .collect();
+    let longhand = |at: Timestamp| -> &'static str {
+        let local = berlin().to_datetime(at);
+        let minute = local.hour() as u16 * 60 + local.minute() as u16;
+        let winter = matches!(local.month(), 1..=3 | 10..=12);
+        let free = holidays.contains(&local.date());
+        let weekday = local.weekday().to_monday_one_offset();
+        if winter && !free && weekday <= 5 && (17 * 60..20 * 60).contains(&minute) {
+            HT
+        } else if winter && !(6 * 60..22 * 60).contains(&minute) {
+            NT
+        } else if !free && weekday <= 6 && (8 * 60..12 * 60).contains(&minute) {
+            HT
+        } else {
+            ST
+        }
+    };
+
+    let end = DayBoundary::Strom.day(date(2027, 1, 1)).unwrap().start();
+    let mut at = DayBoundary::Strom.day(date(2026, 1, 1)).unwrap().start();
+    let mut minutes = 0u32;
+    while at < end {
+        assert_eq!(zzd.register_for(at), Some(longhand(at)), "{at}");
+        at += SignedDuration::from_mins(1);
+        minutes += 1;
+    }
+    assert_eq!(minutes, 365 * 24 * 60);
+    assert_eq!(zzd.register_for(end), None, "past the validity");
+}

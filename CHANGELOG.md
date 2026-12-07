@@ -4,6 +4,20 @@ All notable changes to `metering` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the crate follows
 semver, with the `serde` representation explicitly in scope (see the crate docs).
 
+## [0.34.0] — 2026-12-07
+
+The Zählzeitdefinition's rule, stated exactly.
+
+### Changed
+
+- `Zaehlzeitdefinition::register_for` and `split_energy` look a holiday up
+  only when a weekday-restricted window would otherwise match. All-days
+  definitions, such as every § 14a Modul 3 one, never compute the holiday
+  calendar. Answers are unchanged; a minute-by-minute test over 2026 holds them.
+- The module docs and the billing guide state the rule exactly: validity on
+  the Berlin day, first match, the holiday clause, the fallback, both DST
+  changes.
+
 ## [0.33.0] — 2026-12-07
 
 The Eichfrist extended.

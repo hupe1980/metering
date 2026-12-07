@@ -1,6 +1,6 @@
 +++
 title = "Billing quantities"
-description = "Arbeitsmenge, Spitzenleistung and Benutzungsstundenzahl; tariff registers and § 14a Modul 3; Blindmehrarbeit, Mehr-/Mindermengen, network losses and the annual forecast."
+description = "Arbeitsmenge, Spitzenleistung and Benutzungsstundenzahl; Zählzeitdefinition (HT/NT tariff registers) and § 14a Modul 3; Blindmehrarbeit, Mehr-/Mindermengen, network losses and the annual forecast."
 weight = 7
 aliases = ["/docs/tariff-registers/"]
 [extra]
@@ -48,8 +48,14 @@ the date.
 
 A `Zaehlzeitdefinition` is ordered windows over months × day group × **local**
 time band, each naming a register, with a fallback — the Zweitarif, § 14a
-Modul 3, or any definition transmitted over UTILTS. `in_land` books the Land's
-holidays as Sundays.
+Modul 3, or any definition transmitted over UTILTS. The first matching window
+wins. `in_land` books the Land's holidays as Sundays: a holiday matches only an
+all-days window.
+
+Instants are read on the Berlin wall clock. On the autumn change 02:00–03:00
+occurs twice and both instants book by their wall-clock minute; on the spring
+change that hour does not exist, so a window inside it never matches that day.
+Validity is judged on the Berlin day, both ends inclusive.
 
 ### § 14a Modul 3 {#modul-3}
 

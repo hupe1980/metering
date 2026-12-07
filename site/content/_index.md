@@ -1,6 +1,6 @@
 +++
 title = "German energy metering for Rust"
-description = "Validate meter profiles, allocate community generation and calculate billing quantities on the German market calendar."
+description = "Validate meter profiles, allocate community generation, calculate billing quantities and check a meter's Eichfrist on the German market calendar."
 template = "index.html"
 +++
 

@@ -1,7 +1,7 @@
 [package]
 name         = "metering"
 description  = "German energy metering for Rust: meter readings, validation and Ersatzwerte, quarter-hour settlement, billing quantities, the Eichfrist, and the Europe/Berlin market calendar."
-version      = "0.32.0"
+version      = "0.33.0"
 authors      = ["hupe1980"]
 edition      = "2024"
 license      = "MIT OR Apache-2.0"
@@ -49,7 +49,7 @@ targets      = ["x86_64-unknown-linux-gnu"]
 # No default features: `heapless-cas` pulls `atomic-polyfill` (RUSTSEC-2023-0089).
 postcard   = { version = "1", default-features = false, features = ["use-std"] }
 proptest   = "1.6"
-serde_json = "1.0.100"
+serde_json = "1.0.157"
 
 # Own workspace root, so cargo does not walk up to a parent workspace.
 [workspace]

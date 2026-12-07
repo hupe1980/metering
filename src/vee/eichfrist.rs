@@ -47,9 +47,14 @@
 //!   zehn Wochen vor Ablauf der Eichfrist"*, the device counts as verified *"bis
 //!   zum Zeitpunkt der behördlichen Überprüfung"*, [`Gueltigkeit::with_application`].
 //!
-//! Your input, not computed: a § 35 MessEV extension by sampling (the
-//! authority's decision; pass its end as the start of a new [`Gueltigkeit`]
-//! or compare against it yourself) and a permission under § 38 Satz 2.
+//! - **An extension** — the authority *"verlängert auf Antrag die Eichfrist"*
+//!   of a lot after sampling ([MessEV § 35 Satz 1]); the decided last day is
+//!   your input, [`Gueltigkeit::with_extension`], once more for a follow-up
+//!   extension.
+//!
+//! Your input, not computed: whether a lot is extended (the sampling is the
+//! authority's procedure), when to apply for it, and a permission under § 38
+//! Satz 2.
 //! A Heizkostenverteiler carries no Eichfrist
 //! ([`ObisCode::is_heat_cost_allocator`](crate::ids::obis::ObisCode::is_heat_cost_allocator)).
 //!
@@ -470,6 +475,9 @@ pub enum Endregel {
     /// A period under twelve months ends with that calendar month (MessEV
     /// § 34 Abs. 3 Satz 1).
     Monatsende,
+    /// The authority extended the period after sampling (MessEV § 35
+    /// Satz 1): the day it decided — [`Gueltigkeit::with_extension`].
+    Verlaengerung,
 }
 
 impl Endregel {
@@ -479,6 +487,7 @@ impl Endregel {
         match self {
             Self::Jahresende => "Jahresende",
             Self::Monatsende => "Monatsende",
+            Self::Verlaengerung => "Verlängerung nach Stichprobenverfahren",
         }
     }
 
@@ -488,6 +497,7 @@ impl Endregel {
         match self {
             Self::Jahresende => "MessEV § 34 Abs. 2 Satz 1",
             Self::Monatsende => "MessEV § 34 Abs. 3 Satz 1",
+            Self::Verlaengerung => "MessEV § 35 Satz 1",
         }
     }
 }
@@ -520,12 +530,24 @@ pub enum EichfristError {
         /// The period in months.
         months: u8,
     },
+    /// An extension (MessEV § 35) must end after the current last day.
+    #[error("an extension must end after {last_day}")]
+    ExtensionNotLater {
+        /// The current last day.
+        last_day: Date,
+    },
+    /// An extension recorded after an application for Eichung: it moves the
+    /// § 38 deadline the application was judged against. Record the
+    /// extension first.
+    #[error("record the extension before the application for Eichung")]
+    ExtensionAfterApplication,
 }
 
 /// The span in which a device's values may be used in commerce.
 ///
-/// Built from the period and the start ([`new`](Self::new)), then narrowed by
-/// an early end or widened by a timely application. It says why:
+/// Built from the period and the start ([`new`](Self::new)), then extended by
+/// the authority, narrowed by an early end or widened by a timely
+/// application. It says why:
 /// [`start`](Self::start), [`end_rule`](Self::end_rule) and
 /// [`application_timely`](Self::application_timely).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -572,10 +594,7 @@ impl Gueltigkeit {
             Eichfrist::Monate(n) => i64::from(n).months(),
         };
         // § 34 Abs. 2 for "Eichfristen, die mindestens ein Jahr betragen".
-        let end_rule = match frist {
-            Eichfrist::Monate(n) if n < 12 => Endregel::Monatsende,
-            _ => Endregel::Jahresende,
-        };
+        let under_a_year = matches!(frist, Eichfrist::Monate(n) if n < 12);
         if let (Eichfrist::Monate(months), Fristbeginn::Kennzeichnungsjahr(_)) = (frist, beginn)
             && months >= 12
             && months % 12 != 0
@@ -583,15 +602,16 @@ impl Gueltigkeit {
             return Err(EichfristError::MarkingYearAmbiguous { months });
         }
 
-        let (event, start_rule) = event_day(beginn, end_rule)?;
+        let (event, start_rule) = event_day(beginn, under_a_year)?;
         // §§ 187 Abs. 1, 188 Abs. 2 and 3 BGB: the event day is not counted;
         // the period ends with the day of the same number, or the month's last.
         let arithmetic = event
             .checked_add(span)
             .map_err(|_| EichfristError::Calendar)?;
-        let last_day = match end_rule {
-            Endregel::Jahresende => date(arithmetic.year(), 12, 31),
-            Endregel::Monatsende => arithmetic.last_of_month(),
+        let (end_rule, last_day) = if under_a_year {
+            (Endregel::Monatsende, arithmetic.last_of_month())
+        } else {
+            (Endregel::Jahresende, date(arithmetic.year(), 12, 31))
         };
         let statutory_end = DayBoundary::Strom
             .day(last_day)
@@ -607,6 +627,50 @@ impl Gueltigkeit {
             statutory_end: Some(statutory_end),
             ..unlimited
         })
+    }
+
+    /// The authority extended the Eichfrist to `last_day` after sampling —
+    /// MessEV § 35 Satz 1. A follow-up extension is another call, counted
+    /// from the extended end. [`end_rule`](Self::end_rule) becomes
+    /// [`Endregel::Verlaengerung`]; the § 38 deadline moves with the end. No
+    /// effect on a device without an Eichfrist.
+    ///
+    /// ```rust
+    /// use metering::vee::eichfrist::{Endregel, Fristbeginn, Gueltigkeit, Messgeraet};
+    /// use jiff::civil::date;
+    ///
+    /// let g = Gueltigkeit::new(Messgeraet::ElektronischerZaehler, Fristbeginn::Eichung(date(2026, 3, 15)))?
+    ///     .with_extension(date(2039, 12, 31))?   // the lot's first extension
+    ///     .with_extension(date(2044, 12, 31))?;  // a follow-up extension
+    /// assert_eq!(g.last_day(), Some(date(2044, 12, 31)));
+    /// assert_eq!(g.end_rule(), Some(Endregel::Verlaengerung));
+    /// assert_eq!(g.latest_application_day(), Some(date(2044, 10, 22))); // § 38
+    /// # Ok::<(), metering::vee::eichfrist::EichfristError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`EichfristError::ExtensionNotLater`] for a day on or before the
+    /// current last day, [`EichfristError::ExtensionAfterApplication`] once an
+    /// application is recorded, [`EichfristError::Calendar`].
+    pub fn with_extension(mut self, last_day: Date) -> Result<Self, EichfristError> {
+        let Some(current) = self.last_day else {
+            return Ok(self);
+        };
+        if last_day <= current {
+            return Err(EichfristError::ExtensionNotLater { last_day: current });
+        }
+        if self.timely.is_some() {
+            return Err(EichfristError::ExtensionAfterApplication);
+        }
+        let statutory_end = DayBoundary::Strom
+            .day(last_day)
+            .ok_or(EichfristError::Calendar)?
+            .end();
+        self.last_day = Some(last_day);
+        self.statutory_end = Some(statutory_end);
+        self.end_rule = Some(Endregel::Verlaengerung);
+        Ok(self)
     }
 
     /// The Eichfrist ended early at `at` — MessEG § 37 Abs. 2. A later instant
@@ -652,8 +716,9 @@ impl Gueltigkeit {
         self.end_rule
     }
 
-    /// The Eichfrist's last day under MessEV § 34; `None` when the device
-    /// kind is not limited. Early ends and applications do not move it.
+    /// The Eichfrist's last day under MessEV § 34, or as extended under
+    /// § 35; `None` when the device kind is not limited. Early ends and
+    /// applications do not move it.
     #[must_use]
     pub const fn last_day(&self) -> Option<Date> {
         self.last_day
@@ -721,15 +786,16 @@ impl Gueltigkeit {
 /// and the sentence that fixed it.
 fn event_day(
     beginn: Fristbeginn,
-    end_rule: Endregel,
+    under_a_year: bool,
 ) -> Result<(Date, Beginnregel), EichfristError> {
     let (day, rule) = match beginn {
         Fristbeginn::Eichung(day) => (day, Beginnregel::Eichung),
         Fristbeginn::Inverkehrbringen(day) => (day, Beginnregel::Inverkehrbringen),
         Fristbeginn::Kennzeichnungsjahr(year) => {
-            let rule = match end_rule {
-                Endregel::Jahresende => Beginnregel::Kennzeichnungsjahr,
-                Endregel::Monatsende => Beginnregel::KennzeichnungsjahrEnde,
+            let rule = if under_a_year {
+                Beginnregel::KennzeichnungsjahrEnde
+            } else {
+                Beginnregel::Kennzeichnungsjahr
             };
             (
                 Date::new(year, 12, 31).map_err(|_| EichfristError::Calendar)?,
@@ -1169,7 +1235,24 @@ mod tests {
         cited.extend([
             Endregel::Jahresende.citation(),
             Endregel::Monatsende.citation(),
+            Endregel::Verlaengerung.citation(),
         ]);
+        // One spelling, so callers compare citations without normalising:
+        // "<MessEV|MessEG> § n [Abs. n] Satz n", as the statutes write it.
+        for c in &cited {
+            let words: Vec<_> = c.split(' ').collect();
+            let numeric = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit());
+            let ok = match words.as_slice() {
+                [law, "§", p, "Satz", n] => {
+                    matches!(*law, "MessEV" | "MessEG") && numeric(p) && numeric(n)
+                }
+                [law, "§", p, "Abs.", a, "Satz", n] => {
+                    matches!(*law, "MessEV" | "MessEG") && numeric(p) && numeric(a) && numeric(n)
+                }
+                _ => false,
+            };
+            assert!(ok, "{c}");
+        }
         let mut unique = cited.clone();
         unique.sort_unstable();
         unique.dedup();
@@ -1180,6 +1263,79 @@ mod tests {
         assert_eq!(names.len(), starts.len());
         assert_eq!(Beginnregel::Eichung.name(), "Tag der Eichung");
         assert_eq!(Endregel::Monatsende.name(), "Monatsende");
+        assert_eq!(Endregel::Verlaengerung.citation(), "MessEV § 35 Satz 1");
+    }
+
+    fn electronic(eichung: Date) -> Gueltigkeit {
+        Gueltigkeit::new(
+            Messgeraet::ElektronischerZaehler,
+            Fristbeginn::Eichung(eichung),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_extension_moves_the_end_and_its_deadlines() {
+        let g = electronic(date(2026, 3, 15));
+        assert_eq!(g.last_day(), Some(date(2034, 12, 31)));
+        let start = g.start();
+        let g = g.with_extension(date(2039, 12, 31)).unwrap();
+        assert_eq!(g.last_day(), Some(date(2039, 12, 31)));
+        assert_eq!(g.end_rule(), Some(Endregel::Verlaengerung));
+        assert_eq!(g.start(), start);
+        assert!(g.covers_day(date(2039, 12, 31)));
+        assert!(!g.covers_day(date(2040, 1, 1)));
+        assert_eq!(g.end(), Some(ts("2039-12-31T23:00:00Z")));
+        // § 38: ten weeks before the extended end.
+        assert_eq!(g.latest_application_day(), Some(date(2039, 10, 22)));
+        assert_eq!(
+            g.with_extension(date(9999, 12, 31)),
+            Err(EichfristError::Calendar)
+        );
+    }
+
+    #[test]
+    fn a_follow_up_extension_counts_from_the_extended_end() {
+        let g = electronic(date(2026, 3, 15))
+            .with_extension(date(2039, 12, 31))
+            .unwrap();
+        assert_eq!(
+            g.with_extension(date(2037, 12, 31)),
+            Err(EichfristError::ExtensionNotLater {
+                last_day: date(2039, 12, 31)
+            })
+        );
+        assert_eq!(
+            g.with_extension(date(2039, 12, 31)),
+            Err(EichfristError::ExtensionNotLater {
+                last_day: date(2039, 12, 31)
+            })
+        );
+        let g = g.with_extension(date(2044, 12, 31)).unwrap();
+        assert_eq!(g.last_day(), Some(date(2044, 12, 31)));
+        assert_eq!(g.end_rule(), Some(Endregel::Verlaengerung));
+    }
+
+    #[test]
+    fn an_extension_after_an_application_is_refused() {
+        let g = electronic(date(2026, 3, 15)).with_application(date(2034, 6, 1), None);
+        assert_eq!(
+            g.with_extension(date(2039, 12, 31)),
+            Err(EichfristError::ExtensionAfterApplication)
+        );
+        // An early end stays, in either order.
+        let early = ts("2030-05-01T10:00:00Z");
+        let g = electronic(date(2026, 3, 15)).ended_early(early);
+        assert_eq!(
+            g.with_extension(date(2039, 12, 31)).unwrap().end(),
+            Some(early)
+        );
+    }
+
+    #[test]
+    fn an_unlimited_device_is_not_extended() {
+        let g = Gueltigkeit::new(Unbefristet, Fristbeginn::Eichung(date(2026, 3, 15))).unwrap();
+        assert_eq!(g.with_extension(date(2039, 12, 31)), Ok(g));
     }
 
     #[test]

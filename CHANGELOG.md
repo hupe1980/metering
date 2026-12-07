@@ -4,6 +4,27 @@ All notable changes to `metering` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the crate follows
 semver, with the `serde` representation explicitly in scope (see the crate docs).
 
+## [0.33.0] — 2026-12-07
+
+The Eichfrist extended.
+
+### Added
+
+- `Gueltigkeit::with_extension(last_day)`: the authority's § 35 MessEV
+  extension of a lot, as the day it decided. Call it again for a follow-up
+  extension. `last_day()`, coverage and `latest_application_day()` follow the
+  extended end, and `end_rule()` reports `Endregel::Verlaengerung`
+  („MessEV § 35 Satz 1").
+- `EichfristError::ExtensionNotLater` and
+  `EichfristError::ExtensionAfterApplication`. Record an extension before an
+  application for Eichung, because the extension moves the § 38 deadline.
+
+### Changed — breaking
+
+- `Endregel` has a new variant, `Verlaengerung`. A `match` over it needs an arm.
+
+Citations stay spelled „Satz", as the statutes write it, in every rule.
+
 ## [0.32.0] — 2026-12-06
 
 The Anlage 7 names in full.

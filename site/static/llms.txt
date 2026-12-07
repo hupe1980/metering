@@ -1,13 +1,13 @@
 # metering
 
-> Rust library for German energy metering: validate meter profiles, fill gaps with Ersatzwerte, allocate community generation, and compute billing quantities (kWh, m³, kW) in exact decimal arithmetic on the Europe/Berlin market calendar, including the 06:00 Gastag. Every rule is cited by clause from the published source. MIT OR Apache-2.0; `cargo add metering`.
+> Rust library for German energy metering: validate meter profiles, fill gaps with Ersatzwerte, allocate community generation, and compute billing quantities (kWh, m³, kW) and a meter's Eichfrist in exact decimal arithmetic on the Europe/Berlin market calendar, including the 06:00 Gastag. Every rule is cited by clause from the published source. MIT OR Apache-2.0; `cargo add metering`.
 
 ## Guides
 
 - [Getting started](https://hupe1980.github.io/metering/docs/getting-started/): install, build a series, validate, substitute, aggregate, convert gas
 - [Time and the calendar](https://hupe1980.github.io/metering/docs/time-and-calendar/): 23-, 24- and 25-hour days, the Gastag, DayBoundary and Period
 - [Series and readings](https://hupe1980.github.io/metering/docs/series-and-readings/): MeterInterval, Series, Zählerstand to Lastgang, resampling
-- [Validation and substitution](https://hupe1980.github.io/metering/docs/validation-and-substitution/): Plausibilisierung, Ersatzwertbildung with MSCONS codes, the Eichfrist (MessEV § 34, Anlage 7)
+- [Validation and substitution](https://hupe1980.github.io/metering/docs/validation-and-substitution/): Plausibilisierung, Ersatzwertbildung with MSCONS codes, the Eichfrist (MessEV §§ 34, 35, Anlage 7)
 - [Billing quantities](https://hupe1980.github.io/metering/docs/billing-quantities/): Arbeitsmenge, Spitzenleistung, Benutzungsstundenzahl, tariff registers, § 14a Modul 3
 - [Allocation](https://hupe1980.github.io/metering/docs/allocation/): UTILTS Berechnungsformel, § 42b community allocation, § 42c Energy Sharing
 - [The whole pipeline](https://hupe1980.github.io/metering/docs/pipeline/): one Liefertag from the Zählerstandsgang to the § 14a register split

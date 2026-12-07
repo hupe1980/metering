@@ -1,6 +1,6 @@
 +++
 title = "Validation and substitution"
-description = "Plausibilisierung, Ersatzwertbildung and the Eichfrist: validation rules and grade, substitution with MSCONS codes, and until when a meter's values may be billed (MessEV § 34, Anlage 7)."
+description = "Plausibilisierung, Ersatzwertbildung and the Eichfrist: validation rules and grade, substitution with MSCONS codes, and until when a meter's values may be billed (MessEV §§ 34, 35, Anlage 7)."
 weight = 6
 aliases = ["/docs/validation/", "/docs/substitute-values/"]
 [extra]
@@ -143,6 +143,7 @@ A value from a device past its Eichfrist may not be billed (MessEG § 37 Abs. 1)
 | `Messgeraet` — the MessEV Anlage 7 kind, coded by Ordnungsnummer (`"6.3"`); `name()` lists every kind and flow bound of the row | its period: 8 years for an electronic meter, 5 for a gas meter, none for an SMGW |
 | `Eichfrist` — `Jahre`, `Monate`, `Unbefristet` | for a kind Anlage 7 does not list: `Eichfrist::STANDARD`, two years (§ 34 Abs. 1) |
 | `Fristbeginn` | the Eichung day, the placing on the market, the marking year, or a re-verification |
+| `with_extension(last_day)` | MessEV § 35: the authority extended the lot's Eichfrist to this day; call again for a follow-up extension |
 | `ended_early(at)` | MessEG § 37 Abs. 2: the instant the device lost its Eichfrist |
 | `with_application(applied, checked)` | MessEG § 38: applied for ten weeks before the end, covered until the check |
 
@@ -155,13 +156,15 @@ whole years it is refused (`MarkingYearAmbiguous`), and you pass the day.
 The span says why. `start()` gives a `Beginn`: the `event_day` the period runs
 from (not itself counted, § 187 Abs. 1 BGB) and its `rule`; `end_rule()` the
 `Endregel`. Each rule has a German `name()` and a `citation()`
-("MessEV § 34 Abs. 1 Satz 3"). `latest_application_day()` is the last day an
-application is timely, `application_timely()` the outcome of the one you
-recorded.
+("MessEV § 34 Abs. 1 Satz 3", always spelled „Satz"). `latest_application_day()`
+is the last day an application for Eichung is timely, `application_timely()` the
+outcome of the one you recorded. Whether a lot is extended is the authority's
+decision on a sample; record the extension before an application, because it
+moves the § 38 deadline.
 
 ```rust
 use metering::prelude::*;
-use metering::vee::eichfrist::{Fristbeginn, Gueltigkeit, Messgeraet};
+use metering::vee::eichfrist::{Endregel, Fristbeginn, Gueltigkeit, Messgeraet};
 
 // An electronic meter marked 2026, re-verified late on 15 March 2035.
 let g = Gueltigkeit::new(
@@ -181,6 +184,11 @@ assert_eq!(start.rule.citation(), "MessEV § 34 Abs. 1 Satz 3");
 let slot = DayBoundary::Strom.day(date(2042, 12, 31)).unwrap().end();
 assert!(g.covers_interval(slot - SignedDuration::from_mins(15), slot));
 assert!(!g.covers(slot));
+
+// The authority extends the lot to 2047 (MessEV § 35); a follow-up is another call.
+let g = g.with_extension(date(2047, 12, 31))?;
+assert!(g.covers(slot));
+assert_eq!(g.end_rule(), Some(Endregel::Verlaengerung));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 

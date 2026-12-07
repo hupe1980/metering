@@ -91,7 +91,7 @@ dieser Verordnung entsprechendem Messgerät ermittelt worden sind"* — DVGW G 6
 | MiSpeL | BNetzA Festlegung 618-25-02 (01.10.2026), Anlage 1 (Abgrenzungsoption) and Anlage 2 (Pauschaloption); § 21 EnFG, § 19 EEG |
 | Zeitgleichheit | EnFG § 46 Abs. 3 and 5 |
 | Heizkosten | HeizkostenV § 6a Abs. 2, § 9 Abs. 2 and 3, § 9a |
-| Eichfrist | MessEV § 34 Abs. 1–3 and Anlage 7 (Nr. 5.5, 5.6, 6, 7, 10); MessEG § 37 Abs. 1 and 2, § 38 Satz 1; §§ 187 Abs. 1, 188 BGB for the arithmetic end. The marking year fixes a year, not a day; § 35 extensions by sampling are the authority's decision and an input |
+| Eichfrist | MessEV § 34 Abs. 1–3, § 35 and Anlage 7 (Nr. 5.5, 5.6, 6, 7, 10); MessEG § 37 Abs. 1 and 2, § 38 Satz 1; §§ 187 Abs. 1, 188 BGB for the arithmetic end. The marking year fixes a year, not a day; a § 35 extension is the authority's decision and its last day an input |
 
 **StromNZV and GasNZV** were repealed with effect from the end of 31 December
 2025 (Art. 15 Abs. 4 des Gesetzes vom 22.12.2023); their substance is in BNetzA

@@ -1,6 +1,6 @@
 +++
 title = "Electricity allocation and energy sharing"
-description = "The UTILTS Berechnungsformel, the § 42b community allocation, § 42c multi-plant settlement and readiness, and charging sessions placed on the settlement grid."
+description = "Allocate electricity under §§ 42b and 42c EnWG in Rust. Settle plant credits and member demand per quarter-hour, then restore and verify archived allocations."
 weight = 12
 aliases = ["/docs/virtual-meters/", "/docs/sessions-and-allocation/"]
 [extra]
@@ -167,26 +167,29 @@ use metering::allocation::community::{AllocationKey, ShareRounding};
 use metering::allocation::sharing::{Plant, allocate};
 use metering::{dec, DayBoundary, MeloId, MeterInterval, QualityFlag, Resolution, Series};
 
-let window = ("2026-06-01T12:00Z".parse()?, "2026-06-01T12:15Z".parse()?);
-let series = |value| {
-    let quarter = MeterInterval::quarter_hour(window.0, value, QualityFlag::Measured)?;
-    Ok::<_, Box<dyn std::error::Error>>(Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, vec![quarter])?)
-};
-let id = |n: u32| format!("DE0001234567890000000000000{n:06}").parse::<MeloId>();
-let (a, b, east, west) = (id(1)?, id(2)?, id(3)?, id(4)?);
-let (first, second) = (series(dec!(4))?, series(dec!(2))?);
-let plants = [
-    Plant { id: east, generation: &first, members: &[a], key: &AllocationKey::EqualShares },
-    Plant { id: west, generation: &second, members: &[a, b], key: &AllocationKey::Proportional },
-];
-let (home_a, home_b) = (series(dec!(5))?, series(dec!(3))?);
-let out = allocate(window, &plants, &[(a, &home_a), (b, &home_b)], ShareRounding::Quantity)?;
-let total = out.totals();
-assert_eq!(total.plants[&west].credits[&a], dec!(0.5));
-assert_eq!(total.members[&a].supplementary_supply, dec!(0.5));
-assert_eq!(total.members[&b].supplementary_supply, dec!(1.5));
-assert_eq!((total.pool, total.allocated, total.residual), (dec!(6), dec!(6), dec!(0)));
-# Ok::<(), Box<dyn std::error::Error>>(())
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let window = ("2026-06-01T12:00Z".parse()?, "2026-06-01T12:15Z".parse()?);
+    let series = |value| {
+        let quarter = MeterInterval::quarter_hour(window.0, value, QualityFlag::Measured)?;
+        Ok::<_, Box<dyn std::error::Error>>(Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, vec![quarter])?)
+    };
+    let id = |n: u32| format!("DE0001234567890000000000000{n:06}").parse::<MeloId>();
+    let (a, b, east, west) = (id(1)?, id(2)?, id(3)?, id(4)?);
+    let (first, second) = (series(dec!(4))?, series(dec!(2))?);
+    let plants = [
+        Plant { id: east, generation: &first, members: &[a], key: &AllocationKey::EqualShares },
+        Plant { id: west, generation: &second, members: &[a, b], key: &AllocationKey::Proportional },
+    ];
+    let (home_a, home_b) = (series(dec!(5))?, series(dec!(3))?);
+    let out = allocate(window, &plants, &[(a, &home_a), (b, &home_b)], ShareRounding::Quantity)?;
+    let total = out.totals();
+    assert_eq!(total.plants[&west].credits[&a], dec!(0.5));
+    assert_eq!(total.members[&a].supplementary_supply, dec!(0.5));
+    assert_eq!(total.members[&b].supplementary_supply, dec!(1.5));
+    assert_eq!((total.pool, total.allocated, total.residual), (dec!(6), dec!(6), dec!(0)));
+
+    Ok(())
+}
 ```
 
 The same balances are available on every `out.rows()[i].balance`. Each member
@@ -196,6 +199,33 @@ Pass the agreed key, plant order and rounding policy explicitly.
 [§ 42c EnWG, BGBl. 2025 I Nr. 347](https://www.recht.bund.de/bgbl/1/2025/347/VO.html) ·
 [BNetzA Mitteilung 73](https://www.bundesnetzagentur.de/1111070) ·
 [BDEW guidance](https://www.bdew.de/service/bdew-anwendungshilfe-zum-energy-sharing/)
+
+### Reading an archived settlement
+
+Enable `metering/serde` in your application’s `serde` feature and deserialize the original bytes directly into
+`SharingAllocation`. The reader checks the quarter sequence, rosters and
+plant-to-member credits, recomputes window totals and verifies the archived totals.
+
+```rust
+use metering::allocation::sharing::SharingAllocation;
+
+#[cfg(feature = "serde")]
+fn restore(bytes: &[u8], max_bytes: usize) -> Result<SharingAllocation, Box<dyn std::error::Error>> {
+    if bytes.len() > max_bytes {
+        return Err("sharing archive exceeds the application's size limit".into());
+    }
+    Ok(serde_json::from_slice(bytes)?)
+}
+```
+
+Choose the byte limit for your settlement window. Parsing into `serde_json::Value`
+first can discard duplicate meter IDs before the reader sees them. For typed
+database rows, `SharingAllocation::from_rows(plant_order, rounding, rows)`
+performs the same row checks with the default crate features.
+
+Compare the restored window, plant order and rounding with the expected agreement.
+To reproduce the calculation, run `sharing::allocate` with the immutable
+agreement revision and original generation and import series.
 
 ## Sessions on the grid
 

@@ -91,10 +91,12 @@ formulas, tariff definitions and dated § 14a editions support serialization and
 deserialization. Billing and validation reports, rollout results and forecasts
 also carry wire representations.
 
-For § 42b, restoring a stored allocation checks the Strom quarter grid, billable
-quality, roster, caps and surplus before rebuilding totals. For § 42c, the
-multi-plant result supports serialization. Recompute it from the metered
-evidence and agreed plant order. An exact HeizkostenV cost fraction serializes
+Restoring a § 42b or § 42c allocation checks the Strom quarter grid, billable
+quality, rosters and balances before rebuilding totals. The § 42c reader
+also verifies the archived totals. See the [allocation guide](@/docs/allocation.md)
+for a round trip through `SharingAllocation`.
+
+An exact HeizkostenV cost fraction serializes
 as the reduced numerator and denominator in decimal strings. For the other
 heat quantities, record the fields the statement needs.
 

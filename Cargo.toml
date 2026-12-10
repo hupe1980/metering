@@ -1,7 +1,7 @@
 [package]
 name         = "metering"
 description  = "German energy metering for Rust: validate meter readings, settle shared electricity by quarter-hour, and calculate billing quantities and exact heat cost shares."
-version      = "0.35.0"
+version      = "0.36.0"
 authors      = ["hupe1980"]
 edition      = "2024"
 license      = "MIT OR Apache-2.0"

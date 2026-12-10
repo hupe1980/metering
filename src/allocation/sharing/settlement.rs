@@ -8,7 +8,10 @@ use jiff::{
 };
 use rust_decimal::Decimal;
 #[cfg(feature = "serde")]
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+#[path = "stored.rs"]
+mod stored;
 
 use crate::allocation::community::arithmetic::residual;
 use crate::allocation::community::{
@@ -57,7 +60,7 @@ pub struct Plant<'a> {
 
 /// A plant's output and the credit to each of its members, in kWh.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct PlantBalance {
     /// Signed metered generation.
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal"))]
@@ -72,13 +75,19 @@ pub struct PlantBalance {
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal"))]
     pub residual: Decimal,
     /// This plant's credited energy by member.
-    #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal_map"))]
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            serialize_with = "crate::wire::decimal_map::serialize",
+            deserialize_with = "crate::wire::decimal_map::deserialize_unique"
+        )
+    )]
     pub credits: BTreeMap<MeloId, Decimal>,
 }
 
 /// One member's consumption balance in kWh, across every contracted plant.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct MemberBalance {
     /// Signed metered import, before the per-quarter clamp.
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal"))]
@@ -98,7 +107,7 @@ pub struct MemberBalance {
 /// Each plant and the community satisfy `allocated + residual == pool`.
 /// Each member satisfies `allocated + supplementary_supply == demand`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct SharingBalance {
     /// Sum of the plants' individually clamped pools (kWh).
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal"))]
@@ -110,14 +119,16 @@ pub struct SharingBalance {
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal"))]
     pub residual: Decimal,
     /// Generation, credits and surplus by plant.
+    #[cfg_attr(feature = "serde", serde(deserialize_with = "crate::wire::unique_map"))]
     pub plants: BTreeMap<MeloId, PlantBalance>,
     /// Credits and supplementary supply by member.
+    #[cfg_attr(feature = "serde", serde(deserialize_with = "crate::wire::unique_map"))]
     pub members: BTreeMap<MeloId, MemberBalance>,
 }
 
 /// The balance for a half-open quarter and the worst quality of its inputs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct SharingQuarter {
     /// Inclusive start.
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))]
@@ -132,8 +143,14 @@ pub struct SharingQuarter {
 }
 
 /// An allocation in the contractual plant order with exact window totals.
+///
+/// With `serde`, deserialization checks quarter coverage, rosters and credit
+/// balances, and verifies the archived totals against sums of the rows.
+/// Reproducing the calculation requires the immutable agreement revision and
+/// the original metered inputs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "stored::RawAllocation"))]
 pub struct SharingAllocation {
     plant_order: Vec<MeloId>,
     rounding: ShareRounding,
@@ -177,6 +194,17 @@ impl SharingAllocation {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum SharingError {
+    /// A restored allocation needs at least one complete quarter.
+    #[error("the allocation has no quarters")]
+    NoQuarters,
+    /// The restored quarter fails a coverage, roster or balance check.
+    #[error("{reason} at {at}")]
+    InvalidQuarter {
+        /// Expected quarter start.
+        at: Timestamp,
+        /// Failed check, with the affected meter when applicable.
+        reason: String,
+    },
     /// Sharing needs at least one generation profile.
     #[error("supply at least one plant")]
     NoPlants,
@@ -369,15 +397,24 @@ fn community_balance(
     plants: BTreeMap<MeloId, PlantBalance>,
     members: BTreeMap<MeloId, MemberBalance>,
 ) -> Option<SharingBalance> {
-    let column =
-        |f: fn(&PlantBalance) -> Decimal| exact::sum(&plants.values().map(f).collect::<Vec<_>>());
+    let (pool, allocated, residual) = plant_sums(&plants)?;
     Some(SharingBalance {
-        pool: column(|p| p.pool)?,
-        allocated: column(|p| p.allocated)?,
-        residual: column(|p| p.residual)?,
+        pool,
+        allocated,
+        residual,
         plants,
         members,
     })
+}
+
+fn plant_sums(plants: &BTreeMap<MeloId, PlantBalance>) -> Option<(Decimal, Decimal, Decimal)> {
+    let column =
+        |f: fn(&PlantBalance) -> Decimal| exact::sum(&plants.values().map(f).collect::<Vec<_>>());
+    Some((
+        column(|p| p.pool)?,
+        column(|p| p.allocated)?,
+        column(|p| p.residual)?,
+    ))
 }
 
 fn window_totals(rows: &[SharingQuarter]) -> Result<SharingBalance, AllocationError> {
@@ -553,6 +590,211 @@ mod tests {
         .unwrap();
         assert_eq!(out.rows()[0].balance.plants[&q].credits[&a], dec!(4.666666));
         assert_eq!(out.rows()[0].balance.plants[&p].credits[&a], dec!(3.333334));
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn archived_sharing_checks_rows_and_rebuilds_window_totals() {
+        use serde_json::{Value, json};
+
+        let (p, q, a, b) = (melo(9), melo(8), melo(1), melo(2));
+        let profile = quarters(&[dec!(2.5), dec!(-1)]);
+        let plant = Plant {
+            id: p,
+            generation: &profile,
+            members: &[a, b],
+            key: &AllocationKey::EqualShares,
+        };
+        let out = allocate(
+            profile.span().unwrap(),
+            &[
+                plant,
+                Plant {
+                    id: q,
+                    members: &[a],
+                    ..plant
+                },
+            ],
+            &[(a, &profile), (b, &profile)],
+            ShareRounding::Fraction,
+        )
+        .unwrap();
+        let archive = serde_json::to_value(&out).unwrap();
+        assert_eq!(
+            serde_json::from_value::<SharingAllocation>(archive.clone()).unwrap(),
+            out
+        );
+        let bytes = postcard::to_stdvec(&out).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<SharingAllocation>(&bytes).unwrap(),
+            out
+        );
+
+        let rejects = |path: &str, replacement: Value, reason: &str| {
+            let mut damaged = archive.clone();
+            *damaged.pointer_mut(path).unwrap() = replacement;
+            let error = serde_json::from_value::<SharingAllocation>(damaged).unwrap_err();
+            assert!(error.to_string().contains(reason), "{path}: {error}");
+        };
+        rejects("/rows", json!([]), "no quarters");
+        rejects("/plant_order", json!([]), "at least one plant");
+        rejects(
+            "/rows/1/quality",
+            json!(QualityFlag::Faulty),
+            "non-billable quality",
+        );
+        rejects(
+            "/rows/0/to",
+            json!("2026-10-25T00:55:00Z"),
+            "complete electricity quarter",
+        );
+        rejects("/plant_order/1", json!(p), "appears more than once");
+        rejects(
+            "/rows/1/from",
+            archive["rows"][0]["from"].clone(),
+            "complete electricity quarter",
+        );
+        rejects(
+            "/rows/1/balance/plants",
+            json!({}),
+            "plant or member roster",
+        );
+        rejects(
+            "/rows/1/balance/members",
+            json!({}),
+            "plant or member roster",
+        );
+        rejects(
+            &format!("/rows/1/balance/plants/{q}/credits"),
+            json!({b.to_string(): "0"}),
+            "credit roster",
+        );
+        rejects(
+            &format!("/rows/0/balance/plants/{q}/credits/{a}"),
+            json!("-1"),
+            "plant-to-member credit",
+        );
+        rejects(
+            &format!("/rows/0/balance/plants/{q}/allocated"),
+            json!("0"),
+            "plant balance",
+        );
+        rejects(
+            &format!("/rows/0/balance/members/{a}/allocated"),
+            json!("0"),
+            "member balance",
+        );
+        rejects("/rows/0/balance/pool", json!("0"), "community balance");
+        rejects("/totals/allocated", json!("0"), "archived totals");
+
+        let archive = serde_json::to_string(&out).unwrap();
+        let first = &out.rows()[0].balance;
+        for (map, key, value) in [
+            (
+                "plants",
+                q,
+                serde_json::to_value(&first.plants[&q]).unwrap(),
+            ),
+            (
+                "members",
+                a,
+                serde_json::to_value(&first.members[&a]).unwrap(),
+            ),
+            (
+                "credits",
+                a,
+                json!(first.plants[&q].credits[&a].to_string()),
+            ),
+        ] {
+            let start = format!(r#""{map}":{{"{key}":"#);
+            let duplicate = archive.replacen(&start, &format!(r#"{start}{value},"{key}":"#), 1);
+            let error = serde_json::from_str::<SharingAllocation>(&duplicate).unwrap_err();
+            assert!(
+                error.to_string().contains("repeated identity"),
+                "{map}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn archived_credits_must_leave_exact_demand_in_contract_order() {
+        let (large, small, member) = (melo(9), melo(8), melo(1));
+        let demand = quarters(&[dec!(8000000000000000000000000000)]);
+        let large_credit = quarters(&[dec!(1000000000000000000000000000.5)]);
+        let half = quarters(&[dec!(0.5)]);
+        let plant = Plant {
+            id: large,
+            generation: &large_credit,
+            members: &[member],
+            key: &AllocationKey::EqualShares,
+        };
+        let out = allocate(
+            demand.span().unwrap(),
+            &[
+                plant,
+                Plant {
+                    id: small,
+                    generation: &half,
+                    ..plant
+                },
+            ],
+            &[(member, &demand)],
+            ShareRounding::Quantity,
+        )
+        .unwrap();
+        let restore =
+            |order| SharingAllocation::from_rows(order, out.rounding(), out.rows().to_vec());
+        assert_eq!(restore(vec![large, small]).unwrap(), out);
+        // All plant, member and window totals still balance in reverse order.
+        // Subtracting the half kWh first would need a 97-bit decimal mantissa.
+        let error = restore(vec![small, large]).unwrap_err();
+        assert_eq!(
+            error,
+            SharingError::InvalidQuarter {
+                at: instant(),
+                reason: format!(
+                    "unrepresentable remaining demand for member {member} after plant {small}"
+                ),
+            }
+        );
+        #[cfg(feature = "serde")]
+        {
+            let mut archive = serde_json::to_value(&out).unwrap();
+            archive["plant_order"].as_array_mut().unwrap().reverse();
+            let wire_error = serde_json::from_value::<SharingAllocation>(archive).unwrap_err();
+            assert_eq!(wire_error.to_string(), error.to_string());
+        }
+    }
+
+    #[test]
+    fn archived_rows_can_balance_individually_and_still_overflow_the_window() {
+        let (p, a) = (melo(9), melo(1));
+        let generation = quarters(&[Decimal::MAX]);
+        let imports = quarters(&[dec!(0)]);
+        let plant = Plant {
+            id: p,
+            generation: &generation,
+            members: &[a],
+            key: &AllocationKey::EqualShares,
+        };
+        let out = allocate(
+            generation.span().unwrap(),
+            &[plant],
+            &[(a, &imports)],
+            ShareRounding::Quantity,
+        )
+        .unwrap();
+        let first = &out.rows()[0];
+        let mut next = first.clone();
+        next.from = first.to;
+        next.to = first.to + SignedDuration::from_mins(15);
+        assert_eq!(
+            SharingAllocation::from_rows(vec![p], out.rounding(), vec![first.clone(), next]),
+            Err(AllocationError::TotalOverflow {
+                meter: AllocationSource::NamedPlant(p)
+            }
+            .into()),
+        );
     }
 
     #[test]
@@ -846,6 +1088,8 @@ mod tests {
                     let plant = Plant { id:melo(9), generation:&gen1, members:&[a,b], key:&key };
                     let building = crate::allocation::community::allocate(gen1.span().unwrap(), &gen1, &members, &key, rounding).unwrap();
                     let sharing = allocate(gen1.span().unwrap(), &[plant], &members, rounding).unwrap();
+                    let restored = SharingAllocation::from_rows(sharing.plant_order().to_vec(), rounding, sharing.rows().to_vec()).unwrap();
+                    prop_assert_eq!(&restored, &sharing);
                     for (left, row) in building.rows().iter().zip(sharing.rows()) {
                         prop_assert_eq!((left.pool(), left.allocated(), left.residual), (row.balance.pool, row.balance.allocated, row.balance.residual));
                         for share in &left.shares {

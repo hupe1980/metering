@@ -4,6 +4,14 @@ All notable changes to `metering` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the crate follows
 semver, with the `serde` representation explicitly in scope (see the crate docs).
 
+## [0.36.0] — 2026-12-10
+
+### Added
+
+- Restore a § 42c settlement from typed quarters with
+  `SharingAllocation::from_rows` or deserialize an archive with the `serde`
+  feature. Both paths validate rosters and credits and recompute window totals.
+
 ## [0.35.0] — 2026-12-10
 
 ### Added

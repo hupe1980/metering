@@ -1187,3 +1187,29 @@ fn an_instant_on_the_wire_is_read_strictly() {
     leap_bytes[at..at + 20].copy_from_slice(b"2016-12-31T23:59:60Z");
     assert!(postcard::from_bytes::<Period>(&leap_bytes).is_err());
 }
+
+/// Files emitted by the v0.35.0 writer. The first plant also imports as a
+/// member and has priority over the plant that sorts first by MeLo.
+#[test]
+fn archived_sharing_evidence_from_the_original_writer() {
+    use metering::MeloId;
+    use metering::allocation::{community::ShareRounding, sharing::SharingAllocation};
+
+    let json = include_bytes!("../fixtures/sharing/allocation.json");
+    let binary = include_bytes!("../fixtures/sharing/allocation.postcard");
+    let allocation: SharingAllocation = serde_json::from_slice(json).unwrap();
+    let from_binary: SharingAllocation = postcard::from_bytes(binary).unwrap();
+    assert_eq!(allocation, from_binary);
+
+    let first: MeloId = "DE0001234567890000000000000000009".parse().unwrap();
+    let second: MeloId = "DE0001234567890000000000000000008".parse().unwrap();
+    assert_eq!(allocation.plant_order(), &[first, second]);
+    assert_eq!(allocation.rounding(), ShareRounding::Fraction);
+    assert_eq!(allocation.rows()[0].quality, QualityFlag::Substituted);
+    assert_eq!(
+        allocation.totals().plants[&second].credits[&first],
+        dec!(0.5)
+    );
+    assert_eq!(allocation.totals().members[&first].allocated, dec!(1.25));
+    assert_eq!(postcard::to_stdvec(&allocation).unwrap(), binary);
+}

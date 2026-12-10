@@ -343,6 +343,40 @@ pub(crate) mod decimal_array {
     }
 }
 
+/// Read an identity-keyed map without losing repeated entries.
+pub(crate) fn unique_map<'de, K, V, D>(de: D) -> Result<std::collections::BTreeMap<K, V>, D::Error>
+where
+    K: serde::Deserialize<'de> + Ord,
+    V: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::{Error, MapAccess, Visitor};
+    use std::{collections::BTreeMap, fmt, marker::PhantomData};
+
+    struct Entries<K, V>(PhantomData<(K, V)>);
+    impl<'de, K: serde::Deserialize<'de> + Ord, V: serde::Deserialize<'de>> Visitor<'de>
+        for Entries<K, V>
+    {
+        type Value = BTreeMap<K, V>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a map of distinct identities")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Self::Value, A::Error> {
+            let mut values = BTreeMap::new();
+            while let Some((id, value)) = entries.next_entry()? {
+                if values.insert(id, value).is_some() {
+                    return Err(A::Error::custom("repeated identity"));
+                }
+            }
+            Ok(values)
+        }
+    }
+
+    de.deserialize_map(Entries(PhantomData))
+}
+
 /// [`decimal`] for a map of quantities.
 pub(crate) mod decimal_map {
     use super::decimal::Dec;
@@ -355,6 +389,15 @@ pub(crate) mod decimal_map {
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         serializer.collect_map(values.iter().map(|(key, &q)| (key, Dec(q))))
+    }
+
+    pub(crate) fn deserialize_unique<'de, K: Deserialize<'de> + Ord, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<K, Decimal>, D::Error> {
+        Ok(super::unique_map(deserializer)?
+            .into_iter()
+            .map(|(key, Dec(d))| (key, d))
+            .collect())
     }
 
     pub(crate) fn deserialize<'de, K: Deserialize<'de> + Ord, D: Deserializer<'de>>(

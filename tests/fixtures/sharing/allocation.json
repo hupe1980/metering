@@ -1,0 +1,80 @@
+{
+  "plant_order": [
+    "DE0001234567890000000000000000009",
+    "DE0001234567890000000000000000008"
+  ],
+  "rounding": "FRACTION",
+  "rows": [
+    {
+      "from": "2026-10-25T01:00:00Z",
+      "to": "2026-10-25T01:15:00Z",
+      "quality": "SUBSTITUTED",
+      "balance": {
+        "pool": "1.75",
+        "allocated": "1.25",
+        "residual": "0.5",
+        "plants": {
+          "DE0001234567890000000000000000008": {
+            "generation": "1",
+            "pool": "1",
+            "allocated": "0.5",
+            "residual": "0.5",
+            "credits": {
+              "DE0001234567890000000000000000009": "0.50"
+            }
+          },
+          "DE0001234567890000000000000000009": {
+            "generation": "0.75",
+            "pool": "0.75",
+            "allocated": "0.75",
+            "residual": "0",
+            "credits": {
+              "DE0001234567890000000000000000009": "0.75"
+            }
+          }
+        },
+        "members": {
+          "DE0001234567890000000000000000009": {
+            "consumption": "1.25",
+            "demand": "1.25",
+            "allocated": "1.25",
+            "supplementary_supply": "0.00"
+          }
+        }
+      }
+    }
+  ],
+  "totals": {
+    "pool": "1.75",
+    "allocated": "1.25",
+    "residual": "0.5",
+    "plants": {
+      "DE0001234567890000000000000000008": {
+        "generation": "1",
+        "pool": "1",
+        "allocated": "0.5",
+        "residual": "0.5",
+        "credits": {
+          "DE0001234567890000000000000000009": "0.5"
+        }
+      },
+      "DE0001234567890000000000000000009": {
+        "generation": "0.75",
+        "pool": "0.75",
+        "allocated": "0.75",
+        "residual": "0",
+        "credits": {
+          "DE0001234567890000000000000000009": "0.75"
+        }
+      }
+    },
+    "members": {
+      "DE0001234567890000000000000000009": {
+        "consumption": "1.25",
+        "demand": "1.25",
+        "allocated": "1.25",
+        "supplementary_supply": "0"
+      }
+    }
+  }
+}

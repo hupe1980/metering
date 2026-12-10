@@ -147,7 +147,7 @@ basis](@/docs/regulatory-basis.md).
 For the DSO's geographic obligation, call `AreaRelation::sharing_required_on`
 with the German civil date. The duty starts on 1 June 2026 in the same balancing
 area and on 1 June 2028 for a directly adjacent DSO's balancing area in the same
-control area. [§ 42c Abs. 4 EnWG](https://www.gesetze-im-internet.de/enwg_2005/__42c.html)
+control area. [§ 42c Abs. 4 EnWG](https://www.buzer.de/42c_EnWG.htm)
 
 Use `sharing::allocate` when the agreements specify a priority among plants.
 Give each plant its generation MeLo, its signed generation series, its eligible
@@ -193,7 +193,7 @@ The same balances are available on every `out.rows()[i].balance`. Each member
 chooses a supplier for supplementary supply under § 42c Abs. 6. The service
 provider may handle several generating and consuming market locations.
 Pass the agreed key, plant order and rounding policy explicitly.
-[§ 42c Abs. 3 and 6 EnWG](https://www.gesetze-im-internet.de/enwg_2005/__42c.html) ·
+[§ 42c EnWG, BGBl. 2025 I Nr. 347](https://www.recht.bund.de/bgbl/1/2025/347/VO.html) ·
 [BNetzA Mitteilung 73](https://www.bundesnetzagentur.de/1111070) ·
 [BDEW guidance](https://www.bdew.de/service/bdew-anwendungshilfe-zum-energy-sharing/)
 

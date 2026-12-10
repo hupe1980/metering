@@ -56,7 +56,7 @@ volume and use the same basis for every row. Each user receives the sum of their
 consumption-weighted and fixed-measure-weighted fractions. The numerator and
 denominator stay exact through a split such as one third. With `serde`, a
 `CostShare` serializes as, for example, `{"numerator":"19","denominator":"75"}`.
-[HeizkostenV §§ 7–8](https://www.gesetze-im-internet.de/heizkostenv/HeizkostenV.pdf)
+[§ 7 HeizkostenV](https://www.buzer.de/7_HeizkostenV.htm) · [§ 8 HeizkostenV](https://www.buzer.de/8_HeizkostenV.htm)
 
 ```rust
 use metering::dec;
@@ -78,7 +78,7 @@ heating requires 0.70 when the building falls short of the 1994 insulation
 standard, uses oil or gas heating, and has predominantly insulated exposed
 distribution pipes. Supplied heat follows § 7 Abs. 3. A higher share agreed for
 the service under § 10 is an explicit `ConsumptionRate::HigherAgreement`. The result
-reports the fraction and the legal basis actually used. [§ 10 HeizkostenV](https://www.gesetze-im-internet.de/heizkostenv/__10.html)
+reports the fraction and the legal basis actually used. [§ 10 HeizkostenV](https://www.buzer.de/10_HeizkostenV.htm)
 
 Under § 7 Abs. 1 Sätze 3–4, a technically determined value counts as recorded
 consumption when predominantly uninsulated exposed pipes leave a substantial

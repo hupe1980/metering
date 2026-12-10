@@ -1,6 +1,6 @@
 +++
 title = "German energy metering for Rust"
-description = "Validate meter profiles, allocate community generation, calculate billing quantities and check a meter's Eichfrist on the German market calendar."
+description = "Validate German meter readings, settle shared electricity under § 42c EnWG and calculate exact heating cost shares under HeizkostenV in Rust."
 template = "index.html"
 +++
 

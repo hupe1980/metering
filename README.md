@@ -6,11 +6,10 @@
 [![MSRV](https://img.shields.io/badge/MSRV-1.88-blue.svg)](#install)
 [![License](https://img.shields.io/crates/l/metering.svg)](#contributing-and-license)
 
-Rust types and calculations for German energy metering. Validate meter
-readings, fill gaps with Ersatzwerte, allocate generation, and compute billing
-quantities in kWh, m³ and kW. The crate uses decimal arithmetic and the
-Europe/Berlin market calendar, including the 06:00 Gastag boundary. Time is
-[`jiff`](https://docs.rs/jiff) 1, with the Berlin zone compiled in.
+`metering` is a Rust library for German energy metering. Validate readings,
+fill gaps with Ersatzwerte, settle shared electricity per quarter-hour, and
+calculate heating and hot-water cost shares. Energy, volume and power use
+decimal arithmetic on the Europe/Berlin market calendar.
 
 [Guides](https://hupe1980.github.io/metering) · [API reference](https://docs.rs/metering) · [Changelog](CHANGELOG.md)
 
@@ -21,14 +20,10 @@ cargo add metering
 cargo add metering --features serde   # wire formats for the inputs, codes and results
 ```
 
-The `serde` feature writes instants, dates and quantities as strings (RFC 3339,
-ISO 8601, exact decimal) in every format; see
-[Design](https://hupe1980.github.io/metering/docs/design/#serde). **MSRV 1.88** (edition 2024), tested in CI; raising it is a
-minor-version bump while 0.x.
-
-`metering` is the only dependency you need. The prelude's `dec!` literal is
-checked at compile time, and the crates the API speaks are re-exported as
-`metering::rust_decimal` and `metering::jiff`.
+Enable `serde` for RFC 3339 instants, ISO dates and exact decimal strings.
+The crate requires Rust 1.88 or later (edition 2024). It re-exports
+`rust_decimal` and `jiff`. The prelude includes the compile-time `dec!` literal.
+[Wire formats](https://hupe1980.github.io/metering/docs/design/#serde)
 
 ## Quick start
 
@@ -84,22 +79,17 @@ day: `cargo run --example pipeline`.
 | Billing | `billing` — Arbeitsmenge, Spitzenleistung, tariff registers and § 14a Modul 3, Blindmehrarbeit, Mehr-/Mindermengen, losses, forecast | [Billing quantities](https://hupe1980.github.io/metering/docs/billing-quantities/) |
 | SLP | `slp` — BDEW SLP Strom, SigLinDe SLP Gas | [Gas and units](https://hupe1980.github.io/metering/docs/gas-and-units/) |
 | Gas | `gas` — m³ → kWh_Hs, Zustandszahl (DVGW G 685) | [Gas and units](https://hupe1980.github.io/metering/docs/gas-and-units/) |
-| Heat | `heat` — HeizkostenV § 6a, § 9, § 9a | [Heat](https://hupe1980.github.io/metering/docs/heat/) |
-| Grid | `grid` — § 14a EnWG, EN 50160, rollout | [Grid](https://hupe1980.github.io/metering/docs/grid/) · [Power quality](https://hupe1980.github.io/metering/docs/power-quality/) |
-| Allocation | `allocation` — UTILTS Berechnungsformel, § 42b community settlement per quarter with exact window totals, § 42c sharing, sessions | [Allocation](https://hupe1980.github.io/metering/docs/allocation/) |
+| Heat | `heat::heizkosten::cost_shares` for exact heating and hot-water fractions, plus monthly consumption and § 9a estimates | [Heat](https://hupe1980.github.io/metering/docs/heat/) |
+| Grid | `grid` — dated § 14a power floors, EN 50160, rollout | [Grid](https://hupe1980.github.io/metering/docs/grid/) · [Power quality](https://hupe1980.github.io/metering/docs/power-quality/) |
+| Allocation | `allocation` — UTILTS Berechnungsformel, § 42b building allocation, § 42c multi-plant settlement with per-member supplementary supply, sessions | [Allocation](https://hupe1980.github.io/metering/docs/allocation/) |
 | EEG | `eeg` — MiSpeL (in effect from 21.10.2026), EnFG § 46 | [EEG and EnFG](https://hupe1980.github.io/metering/docs/eeg/) |
 
 ## Scope
 
-| Not here | Why | Where instead |
-|---|---|---|
-| Money — prices, Netzentgelte, Umlagen, invoices | the output is kWh, m³ and kW | your billing layer |
-| EDIFACT / XML market messages | parsing a MSCONS or UTILTS is not arithmetic | [`mako`](https://github.com/hupe1980/mako) |
-| Fristen — counting Werktage to a deadline | a process-engine concern; the holiday calendar here serves SLP day types and tariff registers | your process engine |
-| SMGW certificates, device inventory, due-date scheduling | PKI and asset tracking, not quantities; the Eichfrist span is here, the reminder is not | your device management |
-
-The [regulatory basis](https://hupe1980.github.io/metering/docs/regulatory-basis/)
-lists every source and the version in force. Nothing here is legal advice.
+Metering supplies quantities and fractions. The billing system applies prices
+and rounds currency. Market messages, process deadlines and device management
+belong to their respective services. The [regulatory basis](https://hupe1980.github.io/metering/docs/regulatory-basis/)
+lists the provisions and editions used for each calculation.
 
 ## Testing
 

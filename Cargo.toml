@@ -1,17 +1,17 @@
 [package]
 name         = "metering"
-description  = "German energy metering for Rust: meter readings, validation and Ersatzwerte, quarter-hour settlement, billing quantities, the Eichfrist, and the Europe/Berlin market calendar."
-version      = "0.34.0"
+description  = "German energy metering for Rust: validate meter readings, settle shared electricity by quarter-hour, and calculate billing quantities and exact heat cost shares."
+version      = "0.35.0"
 authors      = ["hupe1980"]
 edition      = "2024"
 license      = "MIT OR Apache-2.0"
 repository   = "https://github.com/hupe1980/metering"
-# MSRV: the oldest rustc the whole suite passes on (CI `msrv` job; the justfile
-# and CI read this line). Floor: `let_chains` needs 1.88 (`jiff` 1.0.3 needs 1.85).
+# CI tests this minimum Rust version.
 rust-version = "1.88"
 readme       = "README.md"
 keywords     = ["energy", "metering", "smart-meter", "germany", "bdew"]
 categories   = ["science", "data-structures"]
+documentation = "https://docs.rs/metering"
 homepage     = "https://hupe1980.github.io/metering"
 # The crate, its tests and the prose its doctests compile — no repo tooling.
 include      = ["/src/**", "/tests/**", "/examples/**", "/site/content/**", "/site/static/llms.txt", "/README.md", "/CHANGELOG.md", "/LICENSE-*"]
@@ -19,8 +19,7 @@ include      = ["/src/**", "/tests/**", "/examples/**", "/site/content/**", "/si
 # Lower bounds are the oldest versions the suite passes on; CI's
 # `minimal-versions` job checks them.
 [dependencies]
-# Exact products and sums of differently scaled Decimals before a community
-# share is truncated. U512 covers the full Decimal input range.
+# Wide integer intermediates preserve exact energy balances and heat cost fractions.
 bnum = { version = "0.12.1", default-features = false }
 # No default features: they are `serde` + `std`, and a Cargo feature is global
 # to the consumer's graph. Literals come from this crate's own `dec!`.

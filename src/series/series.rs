@@ -128,6 +128,16 @@ pub enum QuarterError {
         /// The observation's quality.
         quality: QualityFlag,
     },
+    /// The named OBIS channel conflicts with the expected active-energy flow.
+    #[error("{channel} cannot supply {expected} active energy at {at}")]
+    WrongChannel {
+        /// Start of the requested window.
+        at: Timestamp,
+        /// Direction needed for settlement.
+        expected: Direction,
+        /// OBIS channel carried by the series.
+        channel: ObisCode,
+    },
 }
 
 impl QuarterError {
@@ -138,6 +148,7 @@ impl QuarterError {
             Self::InvalidWindow { from, .. } => from,
             Self::InvalidBoundary { at }
             | Self::WrongGrid { at, .. }
+            | Self::WrongChannel { at, .. }
             | Self::Missing { at }
             | Self::Unusable { at, .. } => at,
         }
@@ -304,7 +315,17 @@ impl Series {
     /// or the earliest missing or unusable quarter within the window.
     pub fn billable_quarters(
         &self,
+        window: (Timestamp, Timestamp),
+    ) -> Result<&[MeterInterval], QuarterError> {
+        self.checked_quarters(window, None)
+    }
+
+    /// The settlement path can also constrain the quantity and direction of a
+    /// named channel. Unlabelled quantities are projected by the caller.
+    pub(crate) fn checked_quarters(
+        &self,
         (from, to): (Timestamp, Timestamp),
+        direction: Option<Direction>,
     ) -> Result<&[MeterInterval], QuarterError> {
         if from >= to {
             return Err(QuarterError::InvalidWindow { from, to });
@@ -323,6 +344,18 @@ impl Series {
                 at: from,
                 resolution: self.resolution,
                 boundary: self.boundary,
+            });
+        }
+
+        if let (Some(expected), Some(channel)) = (direction, self.channel())
+            && (channel.unit() != Some(Unit::KiloWattHour)
+                || channel.direction() != Some(expected)
+                || channel.is_fehlerregister())
+        {
+            return Err(QuarterError::WrongChannel {
+                at: from,
+                expected,
+                channel,
             });
         }
 

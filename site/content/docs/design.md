@@ -1,30 +1,21 @@
 +++
 title = "Design constraints"
-description = "The rules every module follows: purity, exact arithmetic with one float boundary and a named rounding for every cut, determinism, one string per code, the serde representation, and the non_exhaustive policy."
+description = "How metering represents decimals, exact fractions, rounding rules, market codes and serde wire formats."
 weight = 14
 [extra]
 group = "Reference"
 +++
 
-The rules every module follows.
-
 ## Purity
 
-**No I/O, no async, no clock, no environment.** Where an instant matters — the
-`now` of a validation — it is an argument. Clippy's `disallowed-methods`
-(`clippy.toml`, run by `just purity`) refuses the clock, `std::env` and
-`std::fs` in the library, and with them every runtime time-zone lookup:
-Europe/Berlin is compiled in from the IANA database `jiff-tzdb` bundles, so no
-host file is read and no lookup can fail. Runtime dependencies are
-`rust_decimal` (no default features: none of its features enters your graph),
-`bnum`, `thiserror` and `jiff` (with its `static` feature); `serde` is
-optional. `dec!` is this crate's own declarative macro, evaluated in a
-`const`.
+The library takes time and input data from the caller. Europe/Berlin is compiled
+in through `jiff`. Calculations perform no I/O and use no system clock.
 
 ## Exactness
 
-**Every quantity is a `Decimal`**, from input to result. There is one float
-crossing: the SigLinDe sigmoid raises to a non-integer power, so
+Energy, volume and power use `Decimal`. Heating cost shares retain a reduced
+integer numerator and denominator, so even one third is exact. The SigLinDe
+sigmoid raises to a non-integer power, so
 `SigLinDe::h_value` evaluates it in `f64` and returns a `Decimal`. A source
 scan refuses an `f64 ↔ Decimal` conversion anywhere else.
 
@@ -34,7 +25,7 @@ Sums, differences and products do not round, so conservation holds to the
 digit: a register split reconstructs its Arbeitsmenge, a Lastgang sums to the
 difference of its outer readings, `Σ allocated + residual = pool`.
 
-A quotient that does not terminate is cut **once, where it is formed**, to a
+For rounded decimal outputs, the calculation rounds once using a
 named `*_DP` constant with a named `*_STRATEGY` from `metering::precision`; a
 bare `round_dp(` in `src/` fails a source scan. The default mode is
 kaufmännisch wherever no source states one:
@@ -95,15 +86,17 @@ assert_eq!(Resolution::QUARTER_HOUR.to_string().parse::<Resolution>(), Ok(Resolu
 The `serde` feature enables `serde`, and nothing else — not even a feature of
 `jiff`.
 
-**Which types.** The coded enums, the identifiers (`MaloId`, `MeloId`,
-`BdewCode`, `Eic`, `ObisCode`), `Resolution` and `Period`, the inputs
-(`MeterInterval`, `Series`, `MeterReading`, `Formula`, `Zaehlzeitdefinition`,
-the gas and § 14a parameters), and the results of billing, validation, power
-quality, rollout, community allocation and the forecast (`BillingPeriod`,
-`Report`, `En50160Report`, …). Not: the error types; the configurations
-`Rules`, `Policy` and `LastgangConfig`; and the results of `substitute`,
-`to_lastgang`, `split_energy`, the § 42c assessment, `eeg` and `heat` — record
-the fields you need from those.
+**Supported types.** The identifiers, coded enums, interval and series types,
+formulas, tariff definitions and dated § 14a editions support serialization and
+deserialization. Billing and validation reports, rollout results and forecasts
+also carry wire representations.
+
+For § 42b, restoring a stored allocation checks the Strom quarter grid, billable
+quality, roster, caps and surplus before rebuilding totals. For § 42c, the
+multi-plant result supports serialization. Recompute it from the metered
+evidence and agreed plant order. An exact HeizkostenV cost fraction serializes
+as the reduced numerator and denominator in decimal strings. For the other
+heat quantities, record the fields the statement needs.
 
 **The representation is part of the API and covered by semver**; a test pins
 every tag literally.

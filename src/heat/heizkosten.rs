@@ -2,16 +2,24 @@
 //!
 //! | Clause | Function | Quantity |
 //! |---|---|---|
+//! | §§ 7–8, 9a Abs. 2, 10 | [`cost_shares`] | exact user fractions for heat or warm water |
 //! | § 9 Abs. 2 | [`warm_water_heat_kwh`], [`warm_water_heat_kwh_unmetered`] | heat attributable to central warm water |
 //! | § 9 Abs. 3 | [`brennstoffverbrauch`] | the fuel quantity B of the warm-water system |
 //! | § 6a Abs. 2 | [`verbrauchsinformation`] | the monthly consumption and its two comparisons |
 //! | § 9a | [`verbrauchsschaetzung`] | whether a consumption estimate is permitted (the 25 % rule) |
 //!
-//! Out of scope: cost distribution (§§ 7, 8), the Gradtagszahlen of § 9b and
-//! the witterungsbereinigte comparison of § 6a Abs. 3.
+//! Callers apply the fractions to monetary amounts. The Gradtagszahlen of § 9b and
+//! the witterungsbereinigte comparison of § 6a Abs. 3 are outside this module.
 //! Source: HeizkostenV (`gesetze-im-internet.de`, as in force).
 
-use crate::dec;
+mod shares;
+pub use shares::{
+    ConsumptionRate, CostAllocation, CostShare, CostShareError, FixedBasis, HeatService, ShareRule,
+    UnitInput, cost_shares,
+};
+
+use crate::{dec, decimal::exact};
+use bnum::types::U512;
 use jiff::{SignedDuration, Timestamp};
 use rust_decimal::Decimal;
 
@@ -36,7 +44,7 @@ const BRENNWERT_ERDGAS_FAKTOR: Decimal = dec!(1.11);
 
 /// §9 Abs. 2 Satz 6: *"bei eigenständiger gewerblicher Wärmelieferung durch
 /// 1,15 zu dividieren"*.
-const GEWERBLICHE_WAERMELIEFERUNG_DIVISOR: Decimal = dec!(1.15);
+const GEWERBLICHE_WAERMELIEFERUNG_FAKTOR: (u64, u64) = (20, 23); // 1 / 1.15
 
 /// §9 Abs. 2 Satz 6: *"bei dem Betrieb einer monovalenten Wärmepumpe mit 0,30
 /// zu multiplizieren"*.
@@ -45,7 +53,11 @@ const MONOVALENTE_WAERMEPUMPE_FAKTOR: Decimal = dec!(0.30);
 /// Adjustments applied to a §9 Abs. 2 result.
 ///
 /// §9 Abs. 2 Satz 6 applies them to either equation's result; they are not
-/// exclusive.
+/// exclusive. Both warm-water functions combine all factors before converting
+/// the result to `Decimal`. A terminating result must fit exactly. Only a
+/// recurring quotient from division by 1.15 rounds to nearest, once, at the
+/// greatest decimal scale (up to 28) at which the rounded coefficient fits.
+/// This is a representation convention for the crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WarmWaterAdjustments {
     /// *"bei brennwertbezogener Abrechnung von Erdgas mit 1,11 zu multiplizieren"*.
@@ -66,19 +78,50 @@ impl WarmWaterAdjustments {
         monovalente_waermepumpe: false,
     };
 
-    fn apply(self, base: Decimal) -> Decimal {
-        let mut q = base;
-        if self.brennwert_erdgas {
-            q *= BRENNWERT_ERDGAS_FAKTOR;
+    fn apply(self, mut coefficient: U512, mut scale: u32) -> Option<Decimal> {
+        for (applies, factor) in [
+            (self.brennwert_erdgas, BRENNWERT_ERDGAS_FAKTOR),
+            (self.monovalente_waermepumpe, MONOVALENTE_WAERMEPUMPE_FAKTOR),
+        ] {
+            if applies {
+                coefficient *= exact::coefficient(factor);
+                scale += factor.scale();
+            }
         }
-        if self.eigenstaendige_gewerbliche_waermelieferung {
-            q /= GEWERBLICHE_WAERMELIEFERUNG_DIVISOR;
+        if !self.eigenstaendige_gewerbliche_waermelieferung {
+            return exact::decimal(coefficient, scale);
         }
-        if self.monovalente_waermepumpe {
-            q *= MONOVALENTE_WAERMEPUMPE_FAKTOR;
+        let (num, den) = GEWERBLICHE_WAERMELIEFERUNG_FAKTOR;
+        coefficient *= U512::from_digit(num);
+        let divisor = U512::from_digit(den);
+        if coefficient % divisor == U512::ZERO {
+            return exact::decimal(coefficient / divisor, scale);
         }
-        q
+        recurring_heat_quotient(coefficient, divisor * exact::TEN.pow(scale))
     }
+}
+
+/// Convert the single recurring quotient introduced by division by 1.15.
+/// Multiplying the numerator by 10^28 still uses fewer than 320 bits for
+/// all combinations of the statutory factors and Decimal inputs.
+fn recurring_heat_quotient(numerator: U512, denominator: U512) -> Option<Decimal> {
+    if numerator > denominator * exact::coefficient(Decimal::MAX) {
+        return None;
+    }
+    let mut scaled = numerator * exact::TEN.pow(Decimal::MAX_SCALE);
+    for places in (0..=Decimal::MAX_SCALE).rev() {
+        let whole = scaled / denominator;
+        if whole.bits() <= 96 {
+            let remainder = scaled - whole * denominator;
+            // A factor 23 remains in the reduced denominator, so an exact tie is impossible.
+            let rounded = whole + U512::from(u8::from(remainder * U512::TWO > denominator));
+            if rounded.bits() <= 96 {
+                return exact::decimal(rounded, places);
+            }
+        }
+        scaled /= exact::TEN;
+    }
+    None
 }
 
 /// Heat attributable to a central warm-water system from the **metered volume**,
@@ -94,8 +137,8 @@ impl WarmWaterAdjustments {
 /// Nr. 1), **Q is generator-input heat, not delivered useful heat**.
 ///
 /// `mean_temp_c` is *"die gemessene oder geschätzte mittlere Temperatur"*.
-/// `None` below the 10 °C cold-water reference (a negative heat quantity);
-/// exactly 10 °C gives zero.
+/// Returns `None` for negative volume, below the 10 °C cold-water reference, or if
+/// the adjusted heat cannot fit. Exactly 10 °C gives zero.
 ///
 /// # Example
 ///
@@ -123,9 +166,16 @@ pub fn warm_water_heat_kwh(
     mean_temp_c: Decimal,
     adjustments: WarmWaterAdjustments,
 ) -> Option<Decimal> {
-    (mean_temp_c >= KALTWASSER_TEMPERATUR_C).then(|| {
-        adjustments.apply(WARMWASSER_FAKTOR * volume_m3 * (mean_temp_c - KALTWASSER_TEMPERATUR_C))
-    })
+    if volume_m3 < Decimal::ZERO || mean_temp_c < KALTWASSER_TEMPERATUR_C {
+        return None;
+    }
+    let scale = mean_temp_c.scale();
+    let delta = exact::coefficient(mean_temp_c) - exact::units(KALTWASSER_TEMPERATUR_C, scale);
+    let coefficient = exact::coefficient(WARMWASSER_FAKTOR) * exact::coefficient(volume_m3) * delta;
+    adjustments.apply(
+        coefficient,
+        WARMWASSER_FAKTOR.scale() + volume_m3.scale() + scale,
+    )
 }
 
 /// Heat attributable to a central warm-water system from **floor area**, per
@@ -135,12 +185,19 @@ pub fn warm_water_heat_kwh(
 /// the warm-water volume can be measured. `flaeche_m2` is the *"Wohn- oder
 /// Nutzfläche"* supplied by the central system. Unlike the 2.5 of Satz 2, the
 /// 32 excludes Speicher-, Verteilungs- und Zirkulationsverluste (Satz 5 Nr. 1).
+/// Returns `None` for negative area or if the heat quantity cannot fit.
 #[must_use]
 pub fn warm_water_heat_kwh_unmetered(
     flaeche_m2: Decimal,
     adjustments: WarmWaterAdjustments,
-) -> Decimal {
-    adjustments.apply(WARMWASSER_FLAECHENFAKTOR * flaeche_m2)
+) -> Option<Decimal> {
+    if flaeche_m2 < Decimal::ZERO {
+        return None;
+    }
+    adjustments.apply(
+        exact::coefficient(WARMWASSER_FLAECHENFAKTOR) * exact::coefficient(flaeche_m2),
+        WARMWASSER_FLAECHENFAKTOR.scale() + flaeche_m2.scale(),
+    )
 }
 
 // ── § 9 Abs. 3 — the fuel quantity ───────────────────────────────────────────
@@ -503,8 +560,8 @@ pub struct Verbrauchsschaetzung {
     /// The estimated consumption — the caller's figure on that basis; the
     /// Verordnung names the bases, not an arithmetic.
     pub verbrauch: Decimal,
-    /// The affected share of the area or volume, in per cent.
-    pub anteil_prozent: Decimal,
+    /// Exact fraction of the area or volume affected by estimation.
+    pub affected_share: CostShare,
 }
 
 /// Why a § 9a estimate is refused.
@@ -519,6 +576,9 @@ pub enum SchaetzungError {
     /// than it.
     #[error("the affected and total area or volume are inconsistent")]
     Flaeche,
+    /// A consumption estimate cannot be negative.
+    #[error("negative consumption estimate")]
+    Verbrauch,
 }
 
 /// HeizkostenV § 9a: admit an estimate of a user's consumption, on a named
@@ -530,7 +590,7 @@ pub enum SchaetzungError {
 /// # Errors
 ///
 /// [`SchaetzungError::UeberSchaetzgrenze`] above 25 %;
-/// [`SchaetzungError::Flaeche`] for inconsistent areas or overflow.
+/// [`SchaetzungError::Flaeche`] for inconsistent areas; [`SchaetzungError::Verbrauch`] for negative consumption.
 pub fn verbrauchsschaetzung(
     grundlage: Schaetzgrundlage,
     verbrauch: Decimal,
@@ -540,20 +600,15 @@ pub fn verbrauchsschaetzung(
     if gesamt <= Decimal::ZERO || betroffen < Decimal::ZERO || betroffen > gesamt {
         return Err(SchaetzungError::Flaeche);
     }
-    let hundred = Decimal::ONE_HUNDRED;
-    let lhs = betroffen
-        .checked_mul(hundred)
-        .ok_or(SchaetzungError::Flaeche)?;
-    let rhs = gesamt
-        .checked_mul(SCHAETZGRENZE_PROZENT)
-        .ok_or(SchaetzungError::Flaeche)?;
-    if lhs > rhs {
-        return Err(SchaetzungError::UeberSchaetzgrenze);
+    if verbrauch < Decimal::ZERO {
+        return Err(SchaetzungError::Verbrauch);
     }
+    let affected_share =
+        shares::affected_share(betroffen, gesamt).ok_or(SchaetzungError::UeberSchaetzgrenze)?;
     Ok(Verbrauchsschaetzung {
         grundlage,
         verbrauch,
-        anteil_prozent: lhs.checked_div(gesamt).ok_or(SchaetzungError::Flaeche)?,
+        affected_share,
     })
 }
 
@@ -626,7 +681,7 @@ mod quantity_tests {
             dec!(100),
         )
         .unwrap();
-        assert_eq!(ok.anteil_prozent, dec!(25));
+        assert_eq!(ok.affected_share.to_string(), "1/4");
         assert_eq!(ok.grundlage, Schaetzgrundlage::VergleichbareRaeume);
         assert_eq!(
             verbrauchsschaetzung(
@@ -780,6 +835,76 @@ mod warm_water_tests {
     }
 
     #[test]
+    fn warm_water_refuses_negative_or_unrepresentable_quantities() {
+        let none = WarmWaterAdjustments::NONE;
+        assert_eq!(warm_water_heat_kwh(dec!(-1), dec!(55), none), None);
+        assert_eq!(warm_water_heat_kwh_unmetered(dec!(-1), none), None);
+        assert_eq!(warm_water_heat_kwh(Decimal::MAX, dec!(55), none), None);
+        assert_eq!(warm_water_heat_kwh_unmetered(Decimal::MAX, none), None);
+        assert_eq!(
+            warm_water_heat_kwh(Decimal::MAX, dec!(10), none),
+            Some(Decimal::ZERO)
+        );
+        assert_eq!(
+            warm_water_heat_kwh(Decimal::MAX, dec!(10.4), none),
+            Some(Decimal::MAX)
+        );
+        let gas = WarmWaterAdjustments {
+            brennwert_erdgas: true,
+            ..none
+        };
+        assert_eq!(warm_water_heat_kwh(Decimal::MAX, dec!(10.4), gas), None);
+    }
+
+    #[test]
+    fn final_heat_can_fit_after_applying_all_factors() {
+        let pump = WarmWaterAdjustments {
+            monovalente_waermepumpe: true,
+            ..WarmWaterAdjustments::NONE
+        };
+        // At 12°C the base is 5 × volume. Reducing the base by 0.30 gives 3/2 × volume.
+        let volume = dec!(40000000000000000000000000000);
+        assert_eq!(
+            warm_water_heat_kwh(volume, dec!(12), pump),
+            Some(dec!(60000000000000000000000000000))
+        );
+        assert_eq!(
+            warm_water_heat_kwh_unmetered(dec!(5000000000000000000000000000), pump),
+            Some(dec!(48000000000000000000000000000))
+        );
+        // A finite result at scale 29 is refused instead of being silently rounded to zero.
+        let atom = dec!(0.0000000000000000000000000001);
+        assert_eq!(warm_water_heat_kwh(atom, dec!(10.4), pump), None);
+        let commercial = WarmWaterAdjustments {
+            eigenstaendige_gewerbliche_waermelieferung: true,
+            ..pump
+        };
+        // Multiples of 6/23 atom fall on either side of the final half-atom.
+        assert_eq!(
+            warm_water_heat_kwh(atom, dec!(10.4), commercial),
+            Some(Decimal::ZERO)
+        );
+        assert_eq!(
+            warm_water_heat_kwh(atom * dec!(2), dec!(10.4), commercial),
+            Some(atom)
+        );
+        let all = WarmWaterAdjustments {
+            brennwert_erdgas: true,
+            ..commercial
+        };
+        // 5 × 1.11 × 0.30 / 1.15 = 333/230 atoms. Rounding each factor gives two.
+        assert_eq!(
+            warm_water_heat_kwh(atom * dec!(5), dec!(10.4), all),
+            Some(atom)
+        );
+        // Cancelling the divisor recovers a finite result even at the last decimal place.
+        assert_eq!(
+            warm_water_heat_kwh(atom * dec!(23), dec!(10.4), commercial),
+            Some(atom * dec!(6))
+        );
+    }
+
+    #[test]
     fn adjustments_match_the_statutory_factors() {
         let v = Decimal::from(40u32);
         let t = Decimal::from(60u32);
@@ -817,7 +942,8 @@ mod warm_water_tests {
             ..WarmWaterAdjustments::NONE
         };
         let q = warm_water_heat_kwh(Decimal::from(40u32), Decimal::from(60u32), both);
-        assert_eq!(q, Some(Decimal::from(5000u32) / d("1.15") * d("0.30")));
+        // All factors combine to 30_000 / 23 kWh.
+        assert_eq!(q, Some(d("1304.3478260869565217391304348")));
     }
 
     /// The adjustments apply to the floor-area equation too ("Satz 2 oder 4").
@@ -826,7 +952,7 @@ mod warm_water_tests {
         // 32 × 75 m² = 2400 kWh
         assert_eq!(
             warm_water_heat_kwh_unmetered(Decimal::from(75u32), WarmWaterAdjustments::NONE),
-            Decimal::from(2400u32)
+            Some(Decimal::from(2400u32))
         );
         let brennwert = WarmWaterAdjustments {
             brennwert_erdgas: true,
@@ -834,7 +960,7 @@ mod warm_water_tests {
         };
         assert_eq!(
             warm_water_heat_kwh_unmetered(Decimal::from(75u32), brennwert),
-            Decimal::from(2400u32) * d("1.11")
+            Some(Decimal::from(2400u32) * d("1.11"))
         );
     }
 }

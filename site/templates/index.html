@@ -3,8 +3,8 @@
 <section class="hero">
   <h1>German energy metering <em>for Rust</em></h1>
   <p class="lede">
-    Turn meter readings into interval profiles, community credits and billing
-    quantities with decimal arithmetic and the Europe/Berlin market calendar.
+    Validate German meter readings, settle shared electricity per quarter-hour
+    and calculate exact heating cost shares on the Europe/Berlin market calendar.
   </p>
   <div class="cta">
     <a class="btn primary" href="{{ get_url(path='@/docs/getting-started.md') }}">Get started</a>
@@ -27,8 +27,8 @@
       <p><a href="{{ get_url(path='@/docs/series-and-readings.md') }}">Series and readings →</a></p>
     </article>
     <article>
-      <h3>Settle community generation</h3>
-      <p>Credit each participant per quarter under the agreement’s rounding, with exact totals for the whole billing period.</p>
+      <h3>Settle shared electricity</h3>
+      <p>Allocate one building’s generation under § 42b EnWG or settle multiple plants and each member’s remaining demand under § 42c.</p>
       <p><a href="{{ get_url(path='@/docs/allocation.md') }}">Allocation →</a></p>
     </article>
   </div>
@@ -40,22 +40,22 @@
 </section>
 
 <section class="scope" id="status">
-  <h2>Status</h2>
+  <h2>Regulated calculations</h2>
   <div class="cards">
     <article>
-      <h3>Pre-1.0</h3>
-      <p>A minor release may break the API or the serde wire format. Every break is listed in the changelog.</p>
-      <p><a href="{{ config.extra.repo }}/blob/main/CHANGELOG.md">Changelog →</a></p>
+      <h3>Split heating and hot-water costs</h3>
+      <p>Get each user’s exact fraction under HeizkostenV §§ 7–8 using consumption and a fixed measure. Hot water uses floor area. Heating also permits enclosed volume.</p>
+      <p><a href="{{ get_url(path='@/docs/heat.md') }}">Heating cost shares →</a></p>
     </article>
     <article>
-      <h3>Sources in force</h3>
-      <p>Each rule cites its clause. The regulatory basis lists the versions applied and the dates still to come.</p>
+      <h3>Calculate the § 14a power floor</h3>
+      <p>Group controllable devices and calculate their minimum power under direct or energy management system control.</p>
+      <p><a href="{{ get_url(path='@/docs/grid.md') }}">Grid control →</a></p>
+    </article>
+    <article>
+      <h3>Check the source of a rule</h3>
+      <p>Find the legal clause, market specification and effective date behind a calculation.</p>
       <p><a href="{{ get_url(path='@/docs/regulatory-basis.md') }}">Regulatory basis →</a></p>
-    </article>
-    <article>
-      <h3>Security</h3>
-      <p>No <code>unsafe</code>, no I/O, no clock. Report a wrong number or a panic privately through GitHub.</p>
-      <p><a href="{{ config.extra.repo }}/security/policy">Security policy →</a></p>
     </article>
   </div>
 </section>

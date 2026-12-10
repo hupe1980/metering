@@ -38,7 +38,6 @@ macro_rules! implements_default {
 fn parameter_types_have_no_default() {
     let found: Vec<&str> = [
         ("Umstaende", implements_default!(Umstaende)),
-        ("Para14aConfig", implements_default!(Para14aConfig)),
         (
             "Verursachungsregel",
             implements_default!(Verursachungsregel),
@@ -64,6 +63,16 @@ fn parameter_types_have_no_default() {
     assert!(
         found.is_empty(),
         "these parameter types gained a Default, which answers for the caller: {found:?}"
+    );
+}
+
+/// The published § 14a edition supplies every figure and has a dated baseline.
+#[test]
+fn the_default_floor_edition_is_bk6_22_300() {
+    assert_eq!(Para14aConfig::default(), Para14aConfig::bk6_22_300());
+    assert_eq!(
+        Para14aConfig::default().parameters().gueltig_ab,
+        metering::jiff::civil::date(2024, 1, 1)
     );
 }
 

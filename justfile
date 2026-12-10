@@ -193,6 +193,8 @@ references:
         'https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2022/BK6-22-300/Beschluss/BK6-22-300_Beschluss_Anlage1.pdf?__blob=publicationFile&v=1'
     fetch bnetza bk6-22-300-vde-fnn-empfehlung-tenorziffer-2f.pdf \
         'https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2022/BK6-22-300/Mitteilung/Mitteilung_3/VDE_FNN_Empfehlung_zu_Tenorziffer_2f.pdf?__blob=publicationFile&v=1'
+    fetch bnetza vde-fnn-mindestleistung-202504.pdf \
+        'https://www.vde.com/resource/blob/2384602/0cb47de901b1129acad8510257ecc582/vde-fnn-hinweis-mindestleistung-data.pdf'
     fetch bnetza bk6-24-174-beschluss-20241024.pdf \
         'https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_Beschluss_vom_20241024.pdf?__blob=publicationFile&v=1'
     fetch bnetza bk6-24-174-gpke-teil1-lesefassung.pdf \

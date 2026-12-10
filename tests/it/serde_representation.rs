@@ -581,12 +581,18 @@ fn para14a_field_names_are_stable() {
         r#"{"fallgruppe":"WAERMEPUMPE","netzanschlussleistung_kw":"20"}"#,
     );
 
-    // Only the presumptive parameters travel; 4,2 kW and 11 kW are constants.
-    let cfg = Para14aConfig::VERMUTUNG;
+    // The full dated edition travels with its GZF breakpoints.
+    let cfg = Para14aConfig::bk6_22_300();
     let value: serde_json::Value = serde_json::from_str(&json(&cfg)).unwrap();
     assert_eq!(value["skalierungsfaktor"], "0.4");
-    assert_eq!(value["gleichzeitigkeitsfaktoren"][0], "0.80");
-    assert!(value.get("mindestleistung_kw").is_none());
+    assert_eq!(
+        value["gleichzeitigkeitsfaktoren"][0],
+        serde_json::json!({"ab": 2, "faktor": "0.80"})
+    );
+    assert_eq!(value["gueltig_ab"], "2024-01-01");
+    assert_eq!(value["mindestleistung_kw"], "4.2");
+    assert_eq!(value["skalierung_schwelle_kw"], "11");
+    assert_eq!(serde_json::from_value::<Para14aConfig>(value).unwrap(), cfg);
 }
 
 /// Per-phase apparent power, field by field.
@@ -720,13 +726,67 @@ fn an_allocation_travels_without_its_totals() {
     let bytes = postcard::to_allocvec(&out).unwrap();
     assert_eq!(postcard::from_bytes::<Allocation>(&bytes).unwrap(), out);
 
-    // A row edited in storage moves the totals with it.
+    // A consistent correction is reflected in the reconstructed totals.
     let mut edited = value.clone();
+    edited["rows"][1]["shares"][0]["consumption"] = "3".into();
     edited["rows"][1]["shares"][0]["allocated"] = "3".into();
+    edited["rows"][1]["residual"] = "1".into();
     let back: Allocation = serde_json::from_value(edited).unwrap();
     assert_eq!(back.totals().participants[0].allocated, dec!(4));
 
+    // Standalone rows and shares go through the same checks as a whole window.
+    let mut invalid_share = value["rows"][0]["shares"][0].clone();
+    invalid_share["allocated"] = "-1".into();
+    assert!(
+        serde_json::from_value::<metering::allocation::community::Share>(invalid_share).is_err()
+    );
+    let mut invalid_row = value["rows"][0].clone();
+    invalid_row["shares"][0]["share"] = "11".into();
+    assert!(
+        serde_json::from_value::<metering::allocation::community::AllocationRow>(invalid_row)
+            .is_err()
+    );
+
     for broken in [
+        {
+            let mut v = value.clone();
+            v["rows"][0]["residual"] = "8".into();
+            v
+        },
+        {
+            let mut v = value.clone();
+            v["rows"][0]["shares"][0]["allocated"] = "2".into();
+            v["rows"][0]["residual"] = "8".into();
+            v
+        },
+        {
+            let mut v = value.clone();
+            v["rows"][1]["shares"][0]["allocated"] = "-1".into();
+            v["rows"][1]["residual"] = "5".into();
+            v
+        },
+        {
+            let mut v = value.clone();
+            v["rows"][0]["to"] = "2026-06-01T12:10:00Z".into();
+            v["rows"][1]["from"] = v["rows"][0]["to"].clone();
+            v
+        },
+        {
+            let mut v = value.clone();
+            v["rows"][0]["quality"] = "FAULTY".into();
+            v
+        },
+        {
+            let mut v = value.clone();
+            for row in v["rows"].as_array_mut().unwrap() {
+                let mut duplicate = row["shares"][0].clone();
+                for field in ["consumption", "share", "allocated"] {
+                    duplicate[field] = "0".into();
+                }
+                row["shares"].as_array_mut().unwrap().push(duplicate);
+            }
+            v
+        },
         {
             let mut v = value.clone();
             v["to"] = "2026-06-01T12:45:00Z".into();

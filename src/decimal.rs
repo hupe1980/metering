@@ -1,6 +1,8 @@
 //! The `dec!` literal: a decimal checked at compile time, through paths this
 //! crate exports, so a consumer needs no direct `rust_decimal` dependency.
 
+pub(crate) mod exact;
+
 use rust_decimal::Decimal;
 
 /// A [`Decimal`] literal, evaluated at compile time.

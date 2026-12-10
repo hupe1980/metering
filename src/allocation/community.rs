@@ -47,7 +47,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::allocation::formula::SplitFactor;
 use crate::ids::MeloId;
-use crate::series::interval::{MeterInterval, QualityFlag};
+use crate::series::interval::{Direction, MeterInterval, QualityFlag};
 use crate::series::{QuarterError, Series};
 
 // ── the key ───────────────────────────────────────────────────────────────────
@@ -89,6 +89,7 @@ pub enum AllocationKey {
 /// What one participant received in one interval.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "stored::RawShare"))]
 #[non_exhaustive]
 pub struct Share {
     /// The participant.
@@ -133,6 +134,7 @@ impl Share {
 /// `Σ allocated + residual == pool()` holds exactly on every row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "stored::RawRow"))]
 #[non_exhaustive]
 pub struct AllocationRow {
     /// Interval start.
@@ -188,14 +190,15 @@ impl AllocationRow {
 /// Dereferences to its rows, so `allocation[0]`, `allocation.len()` and
 /// `for row in &allocation` read the quarters directly.
 ///
-/// With `serde`, the wire carries the window, the rounding and the rows;
-/// reading one back recomputes the totals, so stored evidence cannot carry
-/// totals that disagree with its own quarters.
+/// With `serde`, the wire carries the window, the rounding and the rows.
+/// Reading one back checks billable quarters, roster, caps and conservation,
+/// then recomputes the totals. Replaying a particular agreement also requires
+/// the original inputs and key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(
     feature = "serde",
-    serde(try_from = "RawAllocation", into = "RawAllocation")
+    serde(try_from = "stored::RawAllocation", into = "stored::RawAllocation")
 )]
 pub struct Allocation {
     window: (Timestamp, Timestamp),
@@ -344,59 +347,7 @@ impl Totals {
 }
 
 #[cfg(feature = "serde")]
-#[derive(Serialize, Deserialize)]
-struct RawAllocation {
-    #[serde(with = "crate::wire::rfc3339")]
-    from: Timestamp,
-    #[serde(with = "crate::wire::rfc3339")]
-    to: Timestamp,
-    rounding: ShareRounding,
-    rows: Vec<AllocationRow>,
-}
-
-#[cfg(feature = "serde")]
-impl From<Allocation> for RawAllocation {
-    fn from(a: Allocation) -> Self {
-        Self {
-            from: a.window.0,
-            to: a.window.1,
-            rounding: a.rounding,
-            rows: a.rows,
-        }
-    }
-}
-
-#[cfg(feature = "serde")]
-impl TryFrom<RawAllocation> for Allocation {
-    type Error = String;
-
-    fn try_from(raw: RawAllocation) -> Result<Self, Self::Error> {
-        let mut at = raw.from;
-        for row in &raw.rows {
-            if row.from != at || row.to <= row.from {
-                return Err(format!("the rows do not tile the window at {at}"));
-            }
-            at = row.to;
-        }
-        if at != raw.to || raw.rows.is_empty() {
-            return Err(format!(
-                "the rows do not cover the window [{}, {})",
-                raw.from, raw.to
-            ));
-        }
-        let roster = |r: &AllocationRow| r.shares.iter().map(|s| s.participant).collect::<Vec<_>>();
-        if raw.rows.windows(2).any(|w| roster(&w[0]) != roster(&w[1])) {
-            return Err("the rows do not share one roster".into());
-        }
-        let totals = Totals::of(&raw.rows).map_err(|e| e.to_string())?;
-        Ok(Self {
-            window: (raw.from, raw.to),
-            rounding: raw.rounding,
-            rows: raw.rows,
-            totals,
-        })
-    }
-}
+mod stored;
 
 // ── errors ────────────────────────────────────────────────────────────────────
 
@@ -405,14 +356,20 @@ impl TryFrom<RawAllocation> for Allocation {
 pub enum AllocationSource {
     /// Shared generation.
     Plant,
+    /// Generation at an identified plant in a sharing agreement.
+    NamedPlant(MeloId),
     /// Consumption at the named Messlokation.
     Participant(MeloId),
+    /// Generation and credits across all plants.
+    Community,
 }
 
 impl std::fmt::Display for AllocationSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Plant => f.write_str("plant"),
+            Self::NamedPlant(id) => write!(f, "plant {id}"),
+            Self::Community => f.write_str("community"),
             Self::Participant(id) => write!(f, "participant {id}"),
         }
     }
@@ -485,7 +442,9 @@ pub enum AllocationError {
 /// into an [`Allocation`]: one row per quarter and the totals over the window.
 /// Supply the plant's export and each named participant's import in kWh under
 /// one agreement valid throughout the window. [`Series::billable_quarters`]
-/// selects the observations to settle. Extra history outside the window is ignored.
+/// selects the observations to settle. Named OBIS channels must indicate active
+/// energy in the expected direction. Unlabelled intervals require a caller-bound
+/// direction. Extra history outside the window is ignored.
 ///
 /// # Errors
 ///
@@ -527,33 +486,15 @@ pub fn allocate(
     key: &AllocationKey,
     rounding: ShareRounding,
 ) -> Result<Allocation, AllocationError> {
-    let ids = check_key(participants, key)?;
+    let ids: Vec<_> = participants.iter().map(|(id, _)| *id).collect();
+    check_key(&ids, key)?;
     let sources = std::iter::once((AllocationSource::Plant, plant)).chain(
         participants
             .iter()
             .map(|(id, series)| (AllocationSource::Participant(*id), *series)),
     );
-    let mut generation_slots = &[][..];
-    let mut profiles = Vec::with_capacity(participants.len());
-    let mut failure: Option<(AllocationSource, QuarterError)> = None;
-    for (meter, series) in sources {
-        match series.billable_quarters(window) {
-            Ok(slots) if meter == AllocationSource::Plant => generation_slots = slots,
-            Ok(slots) => profiles.push(slots),
-            Err(reason) => {
-                if failure
-                    .as_ref()
-                    .is_none_or(|(previous, why)| (reason.at(), meter) < (why.at(), *previous))
-                {
-                    failure = Some((meter, reason));
-                }
-            }
-        }
-    }
-    if let Some((meter, reason)) = failure {
-        return Err(AllocationError::Unavailable { meter, reason });
-    }
-
+    let profiles = checked_profiles(window, sources)?;
+    let (generation_slots, profiles) = profiles.split_first().expect("plant supplied");
     let mut rows = Vec::with_capacity(generation_slots.len());
     for (k, generation) in generation_slots.iter().enumerate() {
         let at = generation.from();
@@ -596,17 +537,46 @@ pub fn allocate(
     })
 }
 
-/// The participants in order, once the key is checked against them.
-fn check_key(
-    participants: &[(MeloId, &Series)],
+/// Validate the whole evidence window and select the earliest refusal independent
+/// of the order in which the caller supplied the sources.
+pub(super) fn checked_profiles<'a>(
+    window: (Timestamp, Timestamp),
+    sources: impl Iterator<Item = (AllocationSource, &'a Series)>,
+) -> Result<Vec<&'a [MeterInterval]>, AllocationError> {
+    let mut profiles = Vec::new();
+    let mut failure: Option<(AllocationSource, QuarterError)> = None;
+    for (meter, series) in sources {
+        let direction = match meter {
+            AllocationSource::Plant | AllocationSource::NamedPlant(_) => Some(Direction::Export),
+            AllocationSource::Participant(_) => Some(Direction::Import),
+            AllocationSource::Community => None,
+        };
+        match series.checked_quarters(window, direction) {
+            Ok(slots) => profiles.push(slots),
+            Err(reason) => {
+                if failure
+                    .as_ref()
+                    .is_none_or(|(previous, why)| (reason.at(), meter) < (why.at(), *previous))
+                {
+                    failure = Some((meter, reason));
+                }
+            }
+        }
+    }
+    match failure {
+        Some((meter, reason)) => Err(AllocationError::Unavailable { meter, reason }),
+        None => Ok(profiles),
+    }
+}
+
+pub(super) fn check_key(
+    participants: &[MeloId],
     key: &AllocationKey,
-) -> Result<Vec<MeloId>, AllocationError> {
+) -> Result<(), AllocationError> {
     let mut seen = BTreeSet::new();
-    for (participant, _) in participants {
-        if !seen.insert(*participant) {
-            return Err(AllocationError::DuplicateParticipant {
-                participant: *participant,
-            });
+    for &participant in participants {
+        if !seen.insert(participant) {
+            return Err(AllocationError::DuplicateParticipant { participant });
         }
     }
     let named: Option<Vec<MeloId>> = match key {
@@ -618,9 +588,9 @@ fn check_key(
         if let Some(stray) = named.iter().find(|m| !seen.contains(m)) {
             return Err(AllocationError::NotAParticipant { melo: *stray });
         }
-        if let Some((missing, _)) = participants
+        if let Some(missing) = participants
             .iter()
-            .find(|(p, _)| named.binary_search(p).is_err())
+            .find(|p| named.binary_search(p).is_err())
         {
             return Err(AllocationError::NotInKey {
                 participant: *missing,
@@ -644,10 +614,10 @@ fn check_key(
         }
         AllocationKey::Proportional | AllocationKey::EqualShares => {}
     }
-    Ok(participants.iter().map(|(p, _)| *p).collect())
+    Ok(())
 }
 
-mod arithmetic;
+pub(super) mod arithmetic;
 
 /// Where a derived equal or proportional share is truncated toward zero.
 /// A fixed key supplies its fraction. A cascade truncates each quantity offered.
@@ -665,7 +635,7 @@ pub enum ShareRounding {
 
 /// One interval: the nominal shares and what was allocated, per participant.
 /// `None` when the exact output is outside Decimal's representation.
-fn divide(
+pub(super) fn divide(
     pool: Decimal,
     ids: &[MeloId],
     consumption: &[Decimal],

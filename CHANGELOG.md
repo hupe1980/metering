@@ -4,6 +4,37 @@ All notable changes to `metering` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the crate follows
 semver, with the `serde` representation explicitly in scope (see the crate docs).
 
+## [0.35.0] — 2026-12-10
+
+### Added
+
+- `allocation::sharing::allocate` settles multiple § 42c plants in contract
+  order. Each quarter and window reports plant credits and surplus, plus each
+  member’s supplementary supply. `AreaRelation::sharing_required_on` checks
+  the dated DSO obligation.
+- `heat::heizkosten::cost_shares` returns exact fractions for heating and hot
+  water under HeizkostenV §§ 7–8, including the § 9a(2) fallback and § 10
+  agreements. A share of 19/75 serializes as `{"numerator":"19","denominator":"75"}`.
+
+### Changed — breaking
+
+- For § 14a, replace `VERMUTUNG` with `Para14aConfig::bk6_22_300()` or
+  `default()`. Replace the scaling-factor and GZF builders with
+  `Para14aConfig::try_from(Para14aParameters { .. })`. The config owns its
+  table. Use `clone()` where code previously relied on `Copy`. Its wire format includes the effective date,
+  power values and GZF breakpoints. Group devices to construct a `SteuVe`,
+  pass the edition to `is_scaled`, and handle `Option<Mindestleistung>` from
+  direct control.
+- Handle the named plant and community variants of `AllocationSource`. Plants
+  take precedence over participants when both fail in the same quarter.
+  Both allocators report incompatible OBIS channels as `QuarterError::WrongChannel`.
+- Restoring a § 42b allocation validates billable quarters, credits, balances
+  and the window roster before recomputing totals.
+- Use `Verbrauchsschaetzung::affected_share` in place of `anteil_prozent`.
+  It returns an exact fraction. Negative consumption estimates return an error.
+  `warm_water_heat_kwh_unmetered` returns `Option<Decimal>`. Both § 9(2)
+  helpers reject negative measures and unrepresentable heat quantities.
+
 ## [0.34.0] — 2026-12-07
 
 The Zählzeitdefinition's rule, stated exactly.

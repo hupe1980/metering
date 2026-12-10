@@ -1,6 +1,6 @@
 +++
-title = "Allocation"
-description = "The UTILTS Berechnungsformel, the § 42b community allocation, § 42c Energy Sharing eligibility, and charging sessions placed on the settlement grid."
+title = "Electricity allocation and energy sharing"
+description = "The UTILTS Berechnungsformel, the § 42b community allocation, § 42c multi-plant settlement and readiness, and charging sessions placed on the settlement grid."
 weight = 12
 aliases = ["/docs/virtual-meters/", "/docs/sessions-and-allocation/"]
 [extra]
@@ -61,8 +61,12 @@ assert_eq!(out.series.as_slice()[0].value(), dec!(10.0));
 
 Supply the requested electricity window, plant export, and each participant’s
 import in kWh to `community::allocate`. Bind each profile to its contracted
-MeLo and direction before calling. Use one recorded agreement covering the
-whole window.
+MeLo and direction before calling. A named OBIS channel must indicate active
+electricity in kWh and agree with the source's direction. A differenced series
+may retain its original register code. A fault register, a power maximum, gas
+volume or opposite direction yields `QuarterError::WrongChannel`. Unlabelled
+projections rely on the caller's binding. Use one recorded agreement covering
+the whole window.
 
 The allocator checks every elapsed quarter in `[from, to)`. A Berlin clock-change
 day has 92 or 100 quarters. A measured zero and a billable Ersatzwert both
@@ -125,7 +129,7 @@ assert_eq!(out.rounding(), ShareRounding::Quantity);   // the evidence names its
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-## § 42c — Energy Sharing eligibility
+## § 42c — Energy sharing across plants
 
 Abs. 1 admits a point only when consumption and generation are measured by
 *"Zählerstandsgangmessung nach § 2 Satz 1 Nummer 27 des
@@ -140,8 +144,58 @@ basis](@/docs/regulatory-basis.md).
 | Is it producing them? | `assess_delivery` (billable quarter-hours against the window's real length) | the observed series |
 | Both | `combine_readiness` → `SharingReadiness` | — |
 
-*Capable but not delivering* is a configuration order, not a rollout. No
-Aufteilungsschlüssel is published for § 42c; the keys above are arithmetic.
+For the DSO's geographic obligation, call `AreaRelation::sharing_required_on`
+with the German civil date. The duty starts on 1 June 2026 in the same balancing
+area and on 1 June 2028 for a directly adjacent DSO's balancing area in the same
+control area. [§ 42c Abs. 4 EnWG](https://www.gesetze-im-internet.de/enwg_2005/__42c.html)
+
+Use `sharing::allocate` when the agreements specify a priority among plants.
+Give each plant its generation MeLo, its signed generation series, its eligible
+members and its contracted key. For a bidirectional MeLo, bind its export
+register to its plant profile and its import register to its member profile.
+Pass the plants in the priority order that applies for the whole window. Each plant
+settles its members' still-open demand. A proportional key uses that demand
+for its weights. Each plant applies the selected rounding to its own offers.
+
+For example, one plant supplies a member with 5 kWh of demand. A second plant
+serves that member and a neighbour with 3 kWh of demand. The first plant's 4 kWh
+leaves 1 kWh open. With 2 kWh and a proportional key, the second plant supplies
+0.5 kWh to the first member and 1.5 kWh to the neighbour.
+
+```rust
+use metering::allocation::community::{AllocationKey, ShareRounding};
+use metering::allocation::sharing::{Plant, allocate};
+use metering::{dec, DayBoundary, MeloId, MeterInterval, QualityFlag, Resolution, Series};
+
+let window = ("2026-06-01T12:00Z".parse()?, "2026-06-01T12:15Z".parse()?);
+let series = |value| {
+    let quarter = MeterInterval::quarter_hour(window.0, value, QualityFlag::Measured)?;
+    Ok::<_, Box<dyn std::error::Error>>(Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, vec![quarter])?)
+};
+let id = |n: u32| format!("DE0001234567890000000000000{n:06}").parse::<MeloId>();
+let (a, b, east, west) = (id(1)?, id(2)?, id(3)?, id(4)?);
+let (first, second) = (series(dec!(4))?, series(dec!(2))?);
+let plants = [
+    Plant { id: east, generation: &first, members: &[a], key: &AllocationKey::EqualShares },
+    Plant { id: west, generation: &second, members: &[a, b], key: &AllocationKey::Proportional },
+];
+let (home_a, home_b) = (series(dec!(5))?, series(dec!(3))?);
+let out = allocate(window, &plants, &[(a, &home_a), (b, &home_b)], ShareRounding::Quantity)?;
+let total = out.totals();
+assert_eq!(total.plants[&west].credits[&a], dec!(0.5));
+assert_eq!(total.members[&a].supplementary_supply, dec!(0.5));
+assert_eq!(total.members[&b].supplementary_supply, dec!(1.5));
+assert_eq!((total.pool, total.allocated, total.residual), (dec!(6), dec!(6), dec!(0)));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The same balances are available on every `out.rows()[i].balance`. Each member
+chooses a supplier for supplementary supply under § 42c Abs. 6. The service
+provider may handle several generating and consuming market locations.
+Pass the agreed key, plant order and rounding policy explicitly.
+[§ 42c Abs. 3 and 6 EnWG](https://www.gesetze-im-internet.de/enwg_2005/__42c.html) ·
+[BNetzA Mitteilung 73](https://www.bundesnetzagentur.de/1111070) ·
+[BDEW guidance](https://www.bdew.de/service/bdew-anwendungshilfe-zum-energy-sharing/)
 
 ## Sessions on the grid
 

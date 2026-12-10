@@ -839,7 +839,7 @@ proptest! {
     ) {
         use metering::grid::para14a::{Anlage, Para14aConfig, SteuVeFallgruppe as F, mindestleistung_ems, steuerbare_verbrauchseinrichtungen};
 
-        let cfg = Para14aConfig::VERMUTUNG;
+        let cfg = Para14aConfig::bk6_22_300();
         let set: Vec<Anlage> = devices
             .iter()
             .map(|(g, kw)| Anlage::new(F::ALL[*g], *kw))

@@ -1,5 +1,5 @@
-//! § 42c EnWG Energy Sharing: whether a delivery point can take part,
-//! assessed from master data and from the series it delivers.
+//! § 42c EnWG energy sharing across plants and members: metering readiness,
+//! the dated geographic duty and quarter-hour settlement of sharing agreements.
 //!
 //! § 42c EnWG is in force since 22 December 2025 (BGBl. 2025 I Nr. 347); Abs. 4
 //! obliges every Verteilernetzbetreiber to enable sharing from 1 June 2026
@@ -34,8 +34,15 @@
 //! - **Nr. 15 moderne Messeinrichtung (mME)**: no gateway, no interval series;
 //!   not sufficient on its own.
 //!
-//! This module decides who may take part; dividing the shared energy is
-//! [`community::allocate`](crate::allocation::community::allocate).
+//! [`allocate`] divides generation from participating plants and computes each
+//! member’s supplementary supply. [`AreaRelation::sharing_required_on`] gives
+//! the distribution operator’s territorial obligation on the supplied date.
+
+mod settlement;
+pub use settlement::{
+    AreaRelation, MemberBalance, Plant, PlantBalance, SharingAllocation, SharingBalance,
+    SharingError, SharingQuarter, allocate,
+};
 
 use crate::series::Series;
 use crate::time::calendar::Period;

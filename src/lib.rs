@@ -1,10 +1,9 @@
-//! German energy-metering quantities: exact, cited, and calendar-correct.
+//! German energy metering in Rust.
 //!
-//! A pure library — no I/O, no async, no clock — for the quantities German
-//! metering is settled on. Every quantity is a
-//! [`Decimal`](rust_decimal::Decimal), every rounding names its places and
-//! mode ([`precision`]), and every rule cites the clause it implements. It
-//! computes kWh, m³ and kW, not money.
+//! Validate meter readings, settle electricity in quarter-hours and calculate billing
+//! quantities on the German market calendar. Measured energy, volume and power use
+//! [`Decimal`](rust_decimal::Decimal). Heating and hot-water cost shares use exact
+//! [fractions](heat::heizkosten::CostShare). Rounding conventions live in [`precision`].
 //!
 //! Time is Europe/Berlin, on [`jiff`] — its `Timestamp`, `civil::Date` and
 //! `SignedDuration`, with the zone compiled in.
@@ -97,9 +96,9 @@
 //! | VEE | [`vee`] — validation and grading, substitute values, Messtyp, Eichfrist |
 //! | Billing | [`billing`] — aggregation, Zählzeiten, reactive energy, imbalance, losses, forecast |
 //! | SLP | [`slp`] — `strom` (BDEW SLP), `gas` (SigLinDe) |
-//! | Gas, heat | [`gas`] (DVGW G 685 conversion), [`heat`] (HeizkostenV) |
+//! | Gas, heat | [`gas`] (DVGW G 685 conversion), [`heat`] (HeizkostenV quantities and exact cost fractions) |
 //! | Grid | [`grid`] — § 14a EnWG, EN 50160, rollout |
-//! | Allocation | [`allocation`] — UTILTS Berechnungsformel, § 42b community, § 42c sharing, sessions |
+//! | Allocation | [`allocation`] — UTILTS Berechnungsformel, § 42b building generation, § 42c multi-plant sharing, sessions |
 //! | EEG | [`eeg`] — MiSpeL, EnFG § 46 |
 //! | Cross-cutting | [`precision`] (every rounding), [`error`], [`prelude`] |
 //!
@@ -116,8 +115,7 @@ mod wire;
 #[doc(hidden)]
 pub mod decimal;
 
-/// The decimal crate every quantity is expressed in, so a consumer can name
-/// the exact version: `metering::rust_decimal::Decimal`.
+/// The decimal type used for metered quantities is available as `metering::rust_decimal::Decimal`.
 pub use rust_decimal;
 
 /// Instants in unit tests, written as RFC 3339.

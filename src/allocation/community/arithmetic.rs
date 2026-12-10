@@ -12,35 +12,8 @@ use rust_decimal::Decimal;
 use super::ShareRounding;
 use crate::precision::{ALLOCATION_DP, FORMULA_QUOTIENT_DP};
 
-const TEN: U512 = U512::from_digit(10);
-
-fn coefficient(value: Decimal) -> U512 {
-    U512::from(value.mantissa().unsigned_abs())
-}
-
-fn units(value: Decimal, scale: u32) -> U512 {
-    coefficient(value) * TEN.pow(scale - value.scale())
-}
-
-/// Recover an exact Decimal; discard only redundant trailing zeros.
-fn decimal(mut value: U512, mut scale: u32) -> Option<Decimal> {
-    while scale > Decimal::MAX_SCALE || value.bits() > 96 {
-        if scale == 0 || value % TEN != U512::ZERO {
-            return None;
-        }
-        value /= TEN;
-        scale -= 1;
-    }
-    let exact = Decimal::try_from_i128_with_scale(i128::try_from(value).ok()?, scale).ok()?;
-    Some(exact.normalize())
-}
-
-pub(super) fn product(lhs: Decimal, rhs: Decimal) -> Option<Decimal> {
-    decimal(
-        coefficient(lhs) * coefficient(rhs),
-        lhs.scale() + rhs.scale(),
-    )
-}
+use crate::decimal::exact::{TEN, coefficient, decimal, units};
+pub(super) use crate::decimal::exact::{product, sum};
 
 fn common_units(values: &[Decimal]) -> Vec<U512> {
     let scale = values.iter().map(Decimal::scale).max().unwrap_or(0);
@@ -95,8 +68,19 @@ pub(super) fn check_net_draw(cap: Decimal, credit: Decimal) -> Option<()> {
     Some(())
 }
 
+/// Compare nominal offers in common integer units. Their sum need not itself
+/// fit in a Decimal for a valid settlement.
+#[cfg(feature = "serde")]
+pub(super) fn offers_fit(pool: Decimal, shares: &[super::Share]) -> bool {
+    let scale = shares
+        .iter()
+        .map(|s| s.share.scale())
+        .fold(pool.scale(), u32::max);
+    shares.iter().map(|s| units(s.share, scale)).sum::<U512>() <= units(pool, scale)
+}
+
 /// Both the credited total and the residual must be representable on a row.
-pub(super) fn residual(pool: Decimal, allocated: &[Decimal]) -> Option<Decimal> {
+pub(in crate::allocation) fn residual(pool: Decimal, allocated: &[Decimal]) -> Option<Decimal> {
     let scale = allocated
         .iter()
         .map(Decimal::scale)
@@ -104,27 +88,6 @@ pub(super) fn residual(pool: Decimal, allocated: &[Decimal]) -> Option<Decimal> 
     let taken: U512 = allocated.iter().map(|v| units(*v, scale)).sum();
     decimal(taken, scale)?;
     decimal(units(pool, scale).checked_sub(taken)?, scale)
-}
-
-/// The exact sum of signed values at their common scale; `None` when the sum
-/// is not a Decimal. A slice of a month's quarters adds a dozen bits to the
-/// 190 a Decimal needs, far inside `U512`.
-pub(super) fn sum(values: &[Decimal]) -> Option<Decimal> {
-    let scale = values.iter().map(Decimal::scale).max().unwrap_or(0);
-    let (mut positive, mut negative) = (U512::ZERO, U512::ZERO);
-    for value in values {
-        let units = units(*value, scale);
-        if value.is_sign_negative() {
-            negative += units;
-        } else {
-            positive += units;
-        }
-    }
-    if positive >= negative {
-        decimal(positive - negative, scale)
-    } else {
-        decimal(negative - positive, scale).map(|magnitude| -magnitude)
-    }
 }
 
 /// Offer the remaining pool by weight; re-offer what a cap refused. Keep the

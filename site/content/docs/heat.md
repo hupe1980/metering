@@ -187,4 +187,4 @@ breach on some days of the period reduces the whole bill, the other § 6a duties
 and owners in a Wohnungseigentümergemeinschaft (§ 12 Abs. 1 Satz 4). A device
 that is remotely readable but cannot be connected to a Smart-Meter-Gateway
 (§ 5 Abs. 2 Satz 3, Abs. 4) is no ground for the Satz 2 right.
-[HeizkostenV §§ 5, 6a, 12](https://www.gesetze-im-internet.de/heizkostenv/HeizkostenV.pdf)
+[§ 5 HeizkostenV](https://www.buzer.de/5_HeizkostenV.htm) · [§ 6a HeizkostenV](https://www.buzer.de/6a_HeizkostenV.htm) · [§ 12 HeizkostenV](https://www.buzer.de/12_HeizkostenV.htm)

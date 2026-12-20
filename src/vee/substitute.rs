@@ -21,6 +21,9 @@
 //! rejected slot or an outage — taken before the gap start. Where no method
 //! applies the slot is [refused](Refusal), never invented.
 //!
+//! [`backtest`] hides measured values, fills them with a policy and reports
+//! the error per hidden span, so a policy can be measured on the caller's data.
+//!
 //! With two register readings ([`Policy::anchor`]) the substitutes between
 //! them are rescaled so the series sums to the register advance exactly
 //! (MeteringCode A8.2.2.2 *Skalierung*; Elexon BSCP502 § 4.2; NL Meetcode
@@ -49,6 +52,9 @@
 //! assert_eq!(filled.series.len(), 96);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+
+mod backtest;
+pub use backtest::{BacktestError, Masked, backtest};
 
 use std::collections::BTreeMap;
 

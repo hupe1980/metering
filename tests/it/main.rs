@@ -6,6 +6,7 @@
 //! there.
 
 mod allocation;
+mod backtest;
 mod berechnungsformel;
 mod billing;
 mod calendar;
@@ -15,10 +16,12 @@ mod order_independence;
 mod parameters;
 mod published_examples;
 mod quantity_invariants;
+mod reduction_rights;
 mod scale;
 mod scanners;
 #[cfg(feature = "serde")]
 mod serde_representation;
+mod sharing_month;
 mod string_canonicalisation;
 mod support;
 mod validation;

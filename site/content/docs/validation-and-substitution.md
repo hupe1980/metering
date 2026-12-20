@@ -1,6 +1,6 @@
 +++
 title = "Validation and substitution"
-description = "Plausibilisierung, Ersatzwertbildung and the Eichfrist: validation rules and grade, substitution with MSCONS codes, and until when a meter's values may be billed (MessEV §§ 34, 35, Anlage 7)."
+description = "Plausibilisierung, Ersatzwertbildung and the Eichfrist: validation rules and grade, substitution with MSCONS codes, a backtest that measures substitutes against hidden values, and until when a meter's values may be billed (MessEV §§ 34, 35, Anlage 7)."
 weight = 6
 aliases = ["/docs/validation/", "/docs/substitute-values/"]
 [extra]
@@ -96,6 +96,44 @@ value of a rejected slot.
 The reason is a `SubstitutionReason` (`STS+Z40`, MSCONS MIG 2.5), stated by the
 caller. A value rejected by a plausibility rule carries `ZA1` *Messwert
 unplausibel* instead.
+
+### Measuring a policy
+
+`backtest` hides measured values span by span, fills each with a policy, and
+reports the hidden energy, the filled energy, the methods, the largest slot error
+or the refusal. Run two policies over the same spans to compare the methods; the
+`masked_gaps` example does that for several gap lengths. A span must lie on the
+slot grid and cover only measured values, or it is refused.
+
+```rust
+use metering::prelude::*;
+use metering::time::holiday::Bundesland;
+use metering::vee::substitute::{backtest, Method, SubstitutionReason};
+
+let june = DayBoundary::Strom.month(2026, 6).unwrap();
+let slots = june
+    .intervals(Resolution::QUARTER_HOUR)
+    .enumerate()
+    .map(|(i, slot)| MeterInterval::quarter_hour(slot.start(), Decimal::from(i % 96 / 8), QualityFlag::Measured))
+    .collect::<Result<Vec<_>, _>>()?;
+let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots)?;
+let rules = Rules::strom(june, "2026-07-01T00:00Z".parse()?, None);
+let default = Policy::strom(Bundesland::Be, SubstitutionReason::CommunicationFailure);
+let vergleichswert = default.clone().short(SignedDuration::ZERO);
+
+let hour = series.as_slice()[10 * 96 + 70].from();
+let spans = [(hour, hour + SignedDuration::from_hours(2))];
+let a = backtest(&series, &rules, &default, &spans)?;
+let b = backtest(&series, &rules, &vergleichswert, &spans)?;
+assert_eq!(a[0].methods, [Method::Interpolation]);
+assert_eq!(b[0].methods, [Method::Vergleichswert]);
+assert_eq!(b[0].error(), Some(Decimal::ZERO)); // the day repeats, so the comparable days are exact
+assert!(a[0].error().unwrap() != Decimal::ZERO); // a straight line misses the steps
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+A backtest measures a policy on your data; it does not make the policy fit for
+a purpose.
 
 ### The register anchor
 

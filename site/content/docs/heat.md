@@ -1,6 +1,6 @@
 +++
 title = "Heating and hot-water cost shares (HeizkostenV)"
-description = "HeizkostenV quantities: monthly consumption information, exact user shares for heating and hot water, warm-water heat and fuel quantities, and the 25 % estimation limit."
+description = "HeizkostenV in Rust: exact heating and hot-water cost shares, monthly consumption information, warm-water heat, the 25 % estimation limit and the § 12 3 % reduction rights for devices that are not remotely readable."
 weight = 9
 [extra]
 group = "Tasks"
@@ -17,6 +17,7 @@ to cents.
 | § 9 Abs. 2 | `warm_water_heat_kwh`, `warm_water_heat_kwh_unmetered` | heat attributable to central warm water |
 | § 9 Abs. 3 | `brennstoffverbrauch` | the fuel quantity B of the warm-water system |
 | § 9a | `verbrauchsschaetzung` | whether an estimate is permitted |
+| § 12 Abs. 1 Sätze 2–3 | `reduction_rights` | whether a 3 % reduction right applies, per device and month |
 
 ## § 6a — monthly consumption information
 
@@ -141,3 +142,49 @@ assert_eq!(
     SchaetzungError::UeberSchaetzgrenze,
 );
 ```
+
+## § 12 — the 3 % reduction rights
+
+A user may cut their share by 3 % where a device is not remotely readable as
+§ 5 requires (§ 12 Abs. 1 Satz 2), and where the § 6a information is not, or
+not completely, communicated (Satz 3). `reduction_rights` answers both for one
+user and one billing period, from the devices the bill depends on and the months
+for which complete monthly information was sent.
+
+| Device | Must be remotely readable | Clause |
+|---|---|---|
+| installed after 1 December 2021 | from installation | § 5 Abs. 2 Satz 1 |
+| installed by 1 December 2021 | from 1 January 2027 | § 5 Abs. 3 Satz 1 |
+| replacing or completing a meter of a non-remote overall system | from 1 January 2027 | § 5 Abs. 2 Satz 4, Abs. 3 Satz 1 |
+| retrofitting impossible or an undue hardship | never | § 5 Abs. 3 Satz 2 |
+
+Each device finding names its sentence and the first and last day of the period
+on which it was in breach; retrofitting or removal ends the breach. Monthly
+information is owed from January 2022 for each month of the period on every day
+of which a remotely readable device served (§ 6a Abs. 1 Nr. 2). Without one,
+nothing is owed. A month in which a remote device served only some days is listed
+as `partly_served` and not judged.
+
+```rust
+use jiff::civil::date;
+use metering::heat::heizkosten::{reduction_rights, Device, Right};
+
+// A heat cost allocator from 2018, replaced by a remote one on 1 March 2027.
+let old = Device::new(date(2018, 4, 1)).removed(date(2027, 3, 1));
+let new = Device::new(date(2027, 3, 1)).remote();
+let delivered: Vec<(i16, i8)> = (3..=11).map(|m| (2027, m)).collect(); // December is missing
+
+let rights = reduction_rights(&[old, new], date(2027, 1, 1), date(2027, 12, 31), &delivered)?;
+assert_eq!(rights.devices[0].breach, Some((date(2027, 1, 1), date(2027, 2, 28))));
+assert_eq!(rights.information.missing, [(2027, 12)]);
+let cited: Vec<_> = rights.rights().map(Right::citation).collect();
+assert_eq!(cited, ["HeizkostenV § 12 Abs. 1 Satz 2", "HeizkostenV § 12 Abs. 1 Satz 3"]);
+# Ok::<(), metering::heat::heizkosten::ReductionError>(())
+```
+
+The statute leaves these to you: whether the two rights add up, whether a
+breach on some days of the period reduces the whole bill, the other § 6a duties,
+and owners in a Wohnungseigentümergemeinschaft (§ 12 Abs. 1 Satz 4). A device
+that is remotely readable but cannot be connected to a Smart-Meter-Gateway
+(§ 5 Abs. 2 Satz 3, Abs. 4) is no ground for the Satz 2 right.
+[HeizkostenV §§ 5, 6a, 12](https://www.gesetze-im-internet.de/heizkostenv/HeizkostenV.pdf)

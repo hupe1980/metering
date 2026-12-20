@@ -4,6 +4,30 @@ All notable changes to `metering` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the crate follows
 semver, with the `serde` representation explicitly in scope (see the crate docs).
 
+## [0.37.0] — 2026-12-20
+
+### Added
+
+- `heat::heizkosten::reduction_rights` assesses the two 3 % rights of
+  HeizkostenV § 12 Abs. 1 for one user and billing period. Per device, it reports
+  the § 5 sentence that sets its duty and the days it was in breach. A device
+  installed after 1 December 2021 is in breach from installation; one installed
+  by that day is in breach from 1 January 2027. Retrofitting or removal ends a
+  breach. Per unit, it reports the § 6a months owed and missing. Without a
+  remotely readable device nothing is owed. Each `Right` carries its clause and
+  percentage.
+- `vee::substitute::backtest` hides measured values span by span, fills them
+  with a `Policy`, and reports hidden and filled energy, the methods, the largest
+  slot error or the refusal. The `masked_gaps` example compares interpolation
+  with the Vergleichswert for five gap lengths.
+- `tests/fixtures/sharing/month.json` holds shared § 42c test months for checking
+  another implementation: two plants, three members, surplus, supplementary
+  supply, truncation, clamped readings, both DST days and one corrected delivery.
+  `scripts/sharing-month.py` writes the file and its expected totals without
+  metering, and the suite matches every total.
+- A [Status](https://hupe1980.github.io/metering/docs/status/) page lists what
+  the tests prove, how, and what they do not.
+
 ## [0.36.0] — 2026-12-10
 
 ### Added

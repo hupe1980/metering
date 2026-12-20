@@ -11,7 +11,7 @@ fill gaps with Ersatzwerte, settle shared electricity per quarter-hour, and
 calculate heating and hot-water cost shares. Energy, volume and power use
 decimal arithmetic on the Europe/Berlin market calendar.
 
-[Guides](https://hupe1980.github.io/metering) · [API reference](https://docs.rs/metering) · [Changelog](CHANGELOG.md)
+[Guides](https://hupe1980.github.io/metering) · [API reference](https://docs.rs/metering) · [Status](https://hupe1980.github.io/metering/docs/status/) · [Changelog](CHANGELOG.md)
 
 ## Install
 
@@ -75,11 +75,11 @@ day: `cargo run --example pipeline`.
 | Group | Modules | Guide |
 |---|---|---|
 | Series, time, IDs | `series` (intervals, `Series`, readings, resampling), `time` (`DayBoundary`, `Period`, holidays), `ids` (MaLo, MeLo, EIC, BDEW codes, OBIS) | [Time](https://hupe1980.github.io/metering/docs/time-and-calendar/) · [Series and readings](https://hupe1980.github.io/metering/docs/series-and-readings/) · [Identifiers](https://hupe1980.github.io/metering/docs/identifiers/) |
-| VEE | `vee` — validation, grading, Ersatzwertbildung with MSCONS codes, the Eichfrist (MessEV §§ 34, 35, Anlage 7) | [Validation and substitution](https://hupe1980.github.io/metering/docs/validation-and-substitution/) |
+| VEE | `vee` — validation, grading, Ersatzwertbildung with MSCONS codes and a backtest that measures it on hidden values, the Eichfrist (MessEV §§ 34, 35, Anlage 7) | [Validation and substitution](https://hupe1980.github.io/metering/docs/validation-and-substitution/) |
 | Billing | `billing` — Arbeitsmenge, Spitzenleistung, tariff registers and § 14a Modul 3, Blindmehrarbeit, Mehr-/Mindermengen, losses, forecast | [Billing quantities](https://hupe1980.github.io/metering/docs/billing-quantities/) |
 | SLP | `slp` — BDEW SLP Strom, SigLinDe SLP Gas | [Gas and units](https://hupe1980.github.io/metering/docs/gas-and-units/) |
 | Gas | `gas` — m³ → kWh_Hs, Zustandszahl (DVGW G 685) | [Gas and units](https://hupe1980.github.io/metering/docs/gas-and-units/) |
-| Heat | `heat::heizkosten::cost_shares` for exact heating and hot-water fractions, plus monthly consumption and § 9a estimates | [Heat](https://hupe1980.github.io/metering/docs/heat/) |
+| Heat | `heat::heizkosten::cost_shares` for exact heating and hot-water fractions, plus monthly consumption, § 9a estimates and the § 12 3 % reduction rights | [Heat](https://hupe1980.github.io/metering/docs/heat/) |
 | Grid | `grid` — dated § 14a power floors, EN 50160, rollout | [Grid](https://hupe1980.github.io/metering/docs/grid/) · [Power quality](https://hupe1980.github.io/metering/docs/power-quality/) |
 | Allocation | `allocation` — UTILTS Berechnungsformel, § 42b building allocation, § 42c multi-plant settlement, supplementary supply and [archive restoration](https://hupe1980.github.io/metering/docs/allocation/#reading-an-archived-settlement), sessions | [Allocation](https://hupe1980.github.io/metering/docs/allocation/) |
 | EEG | `eeg` — MiSpeL (in effect from 21.10.2026), EnFG § 46 | [EEG and EnFG](https://hupe1980.github.io/metering/docs/eeg/) |
@@ -100,6 +100,9 @@ just quotes      # check every quoted German passage against those PDFs
 ```
 
 The Rust blocks in this README and on the guide pages run as doctests.
+`python3 scripts/sharing-month.py --check` reproduces the shared § 42c test
+months, whose expected totals the suite matches. What the tests prove, and what
+they do not, is on the [Status](https://hupe1980.github.io/metering/docs/status/) page.
 `just quotes` needs `pdftotext` and the fetched corpus; it is not a CI job.
 
 ## Contributing and license

@@ -7,11 +7,17 @@
 //! | § 9 Abs. 3 | [`brennstoffverbrauch`] | the fuel quantity B of the warm-water system |
 //! | § 6a Abs. 2 | [`verbrauchsinformation`] | the monthly consumption and its two comparisons |
 //! | § 9a | [`verbrauchsschaetzung`] | whether a consumption estimate is permitted (the 25 % rule) |
+//! | § 12 Abs. 1 Sätze 2–3 | [`reduction_rights`] | the 3 % rights: devices not remotely readable, § 6a information missing |
 //!
 //! Callers apply the fractions to monetary amounts. The Gradtagszahlen of § 9b and
 //! the witterungsbereinigte comparison of § 6a Abs. 3 are outside this module.
 //! Source: HeizkostenV (`gesetze-im-internet.de`, as in force).
 
+mod reduction;
+pub use reduction::{
+    Device, DeviceFinding, InformationFinding, ReductionError, ReductionRights, RemoteReadingRule,
+    Right, reduction_rights,
+};
 mod shares;
 pub use shares::{
     ConsumptionRate, CostAllocation, CostShare, CostShareError, FixedBasis, HeatService, ShareRule,

@@ -1,6 +1,6 @@
 +++
 title = "Electricity allocation and energy sharing"
-description = "Allocate electricity under §§ 42b and 42c EnWG in Rust. Settle plant credits and member demand per quarter-hour, then restore and verify archived allocations."
+description = "Allocate electricity under §§ 42b and 42c EnWG in Rust. Settle plant credits and member demand per quarter-hour, restore archived allocations, and check another implementation against shared test months."
 weight = 12
 aliases = ["/docs/virtual-meters/", "/docs/sessions-and-allocation/"]
 [extra]
@@ -199,6 +199,19 @@ Pass the agreed key, plant order and rounding policy explicitly.
 [§ 42c EnWG, BGBl. 2025 I Nr. 347](https://www.recht.bund.de/bgbl/1/2025/347/VO.html) ·
 [BNetzA Mitteilung 73](https://www.bundesnetzagentur.de/1111070) ·
 [BDEW guidance](https://www.bdew.de/service/bdew-anwendungshilfe-zum-energy-sharing/)
+
+### The shared test months
+
+`tests/fixtures/sharing/month.json` is a § 42c file for checking an
+implementation against this one: two plants in contract order (a proportional
+and a constant key), members served by both, surplus, supplementary supply, truncation of
+three equal offers, clamped negative readings, October 2026 with its 25-hour
+day, March 2027 with its 23-hour day, and one corrected delivery. Its `rules`
+field states the arithmetic. `scripts/sharing-month.py` writes the file and its
+expected totals with exact fractions, without metering; the crate's suite
+matches every total to the last decimal place, for the first and the corrected
+delivery. A program that computes the file and disagrees has found a defect in
+one of the two.
 
 ### Reading an archived settlement
 

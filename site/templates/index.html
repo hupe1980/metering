@@ -3,8 +3,9 @@
 <section class="hero">
   <h1>German energy metering <em>for Rust</em></h1>
   <p class="lede">
-    Validate German meter readings, settle shared electricity per quarter-hour
-    and calculate exact heating cost shares on the Europe/Berlin market calendar.
+    Validate German meter readings, fill gaps with Ersatzwerte, settle shared
+    electricity per quarter-hour and calculate exact heating cost shares on the
+    Europe/Berlin market calendar.
   </p>
   <div class="cta">
     <a class="btn primary" href="{{ get_url(path='@/docs/getting-started.md') }}">Get started</a>
@@ -44,7 +45,7 @@
   <div class="cards">
     <article>
       <h3>Split heating and hot-water costs</h3>
-      <p>Get each user’s exact fraction under HeizkostenV §§ 7–8 using consumption and a fixed measure. Hot water uses floor area. Heating also permits enclosed volume.</p>
+      <p>Get each user’s exact fraction under HeizkostenV §§ 7–8, and whether the tenant may cut it by 3 % under § 12 because a device is not remotely readable or the monthly information is missing.</p>
       <p><a href="{{ get_url(path='@/docs/heat.md') }}">Heating cost shares →</a></p>
     </article>
     <article>
@@ -54,8 +55,8 @@
     </article>
     <article>
       <h3>Check the source of a rule</h3>
-      <p>Find the legal clause, market specification and effective date behind a calculation.</p>
-      <p><a href="{{ get_url(path='@/docs/regulatory-basis.md') }}">Regulatory basis →</a></p>
+      <p>Find the legal clause, market specification and effective date behind a calculation, and what the tests prove.</p>
+      <p><a href="{{ get_url(path='@/docs/regulatory-basis.md') }}">Regulatory basis →</a> · <a href="{{ get_url(path='@/docs/status.md') }}">Status →</a></p>
     </article>
   </div>
 </section>

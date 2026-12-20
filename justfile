@@ -52,6 +52,8 @@ downstream:
 # ▶️  Run the end-to-end pipeline example (it asserts its own invariants)
 example:
     cargo run --all-features --example pipeline
+    cargo run --all-features --example masked_gaps
+    python3 scripts/sharing-month.py --check
 
 # 🧪 Run tests matching a filter, e.g. `just test-one gas_m3`
 test-one filter:

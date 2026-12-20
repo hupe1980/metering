@@ -87,6 +87,16 @@ impl Data<'_> {
             .or_else(|| self.prior.and_then(|p| p.get(from)))
     }
 
+    /// The first slot start and the last slot end over the series and the prior data.
+    pub(crate) fn range(&self) -> Option<(Timestamp, Timestamp)> {
+        let a = self.series.span();
+        let b = self.prior.and_then(Series::span);
+        match (a, b) {
+            (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
+            (a, b) => a.or(b),
+        }
+    }
+
     fn earliest(&self) -> Option<Timestamp> {
         let a = self.series.span().map(|(f, _)| f);
         let b = self.prior.and_then(Series::span).map(|(f, _)| f);

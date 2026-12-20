@@ -3,9 +3,9 @@
 //! A synthetic household month (a weekday and a weekend shape, with a
 //! deterministic jitter) stands in for real data. Spans of five lengths are
 //! hidden, one at a time, at a different time on each day from the 8th on, and
-//! filled twice: by the default policy (interpolation up to 2 h, else the
-//! Vergleichswert) and by the Vergleichswert alone. Replace `month()` with
-//! measured data to calibrate a policy on it.
+//! filled twice: by the VDE FNN chain of `Policy::strom` and by the MeteringCode
+//! 2006 chain (interpolation up to 2 h, else the Vergleichswert). Replace
+//! `month()` with measured data to calibrate a policy on it.
 //!
 //! ```sh
 //! cargo run --example masked_gaps
@@ -13,7 +13,7 @@
 
 use metering::prelude::*;
 use metering::time::holiday::Bundesland;
-use metering::vee::substitute::{SubstitutionReason, backtest};
+use metering::vee::substitute::{Fristenkalender, SubstitutionReason, backtest};
 
 fn month() -> Result<(Series, Rules), Box<dyn std::error::Error>> {
     let june = DayBoundary::Strom.month(2026, 6).ok_or("calendar")?;
@@ -49,8 +49,16 @@ fn month() -> Result<(Series, Rules), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (series, rules) = month()?;
     let slots = series.as_slice();
-    let default = Policy::strom(Bundesland::By, SubstitutionReason::CommunicationFailure);
-    let vergleichswert = default.clone().short(SignedDuration::ZERO);
+    // June 2026 holds no Fristenkalender holiday.
+    let fnn = Policy::strom(
+        Fristenkalender::default(),
+        SubstitutionReason::CommunicationFailure,
+    );
+    let metering_code = Policy::metering_code(
+        Sparte::Strom,
+        Bundesland::By,
+        SubstitutionReason::CommunicationFailure,
+    );
 
     println!(
         "{:>8} {:>16} {:>14} {:>14} {:>9}",
@@ -63,7 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 (slots[start].from(), slots[start + quarters - 1].to())
             })
             .collect();
-        for (name, policy) in [("default", &default), ("vergleichswert", &vergleichswert)] {
+        for (name, policy) in [("fnn", &fnn), ("metering code", &metering_code)] {
             let result = backtest(&series, &rules, policy, &spans)?;
             let hidden: Decimal = result.iter().map(|m| m.hidden).sum();
             let error: Decimal = result

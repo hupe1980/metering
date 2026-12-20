@@ -204,6 +204,25 @@ impl DayBoundary {
         self.period(date, date.tomorrow().ok()?)
     }
 
+    /// The days `first` through `last`, inclusive; `None` when `last` is before
+    /// `first` or either lies outside the supported years.
+    ///
+    /// ```rust
+    /// use jiff::civil::date;
+    /// use metering::DayBoundary;
+    ///
+    /// let week = DayBoundary::Strom.days(date(2026, 3, 23), date(2026, 3, 29)).unwrap();
+    /// assert_eq!(week.duration().as_hours(), 7 * 24 - 1);
+    /// assert_eq!(DayBoundary::Strom.days(date(2026, 3, 2), date(2026, 3, 1)), None);
+    /// ```
+    #[must_use]
+    pub fn days(self, first: Date, last: Date) -> Option<Period> {
+        if last < first || !supported(last.year()) {
+            return None;
+        }
+        self.period(first, last.tomorrow().ok()?)
+    }
+
     /// Month `month` (1–12) of `year` — the **Bilanzierungsmonat**; `None`
     /// for a month outside 1–12 or a year outside the supported range.
     ///

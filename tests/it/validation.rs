@@ -87,7 +87,7 @@ proptest! {
         let end = metering::series::reading::MeterReading::measured(day().end(), Decimal::new(500, 0) + advance);
         let rules = Rules::strom(day(), NOW, None);
         let report = validate(&s, &rules);
-        let policy = Policy::strom(Bundesland::Be, SubstitutionReason::CommunicationFailure)
+        let policy = Policy::metering_code(metering::Sparte::Strom, Bundesland::Be, SubstitutionReason::CommunicationFailure)
             .short(SignedDuration::from_hours(24))
             .anchor(start, end)
             .unwrap();

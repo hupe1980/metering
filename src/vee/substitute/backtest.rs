@@ -64,14 +64,14 @@ pub enum BacktestError {
 /// `series` holds the measured truth; `rules` validate the masked series (its
 /// period must cover the spans). Each span is evaluated on its own, against
 /// the full series, so spans never take each other's references. Run two
-/// policies over the same spans to compare methods: the default interpolates up
-/// to 2 h, `policy.short(SignedDuration::ZERO)` uses the Vergleichswert only.
+/// policies over the same spans to compare them: the FNN chain of
+/// [`Policy::strom`] against the MeteringCode chain, or one chain with another
+/// `short`.
 ///
 /// A backtest measures a policy on the caller's data; it certifies nothing.
 ///
 /// ```rust
 /// use metering::prelude::*;
-/// use metering::time::holiday::Bundesland;
 /// use metering::vee::substitute::{backtest, Method, SubstitutionReason};
 ///
 /// let june = DayBoundary::Strom.month(2026, 6).unwrap();
@@ -82,7 +82,7 @@ pub enum BacktestError {
 ///     .collect::<Result<Vec<_>, _>>()?;
 /// let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots)?;
 /// let rules = Rules::strom(june, "2026-07-01T00:00Z".parse()?, None);
-/// let policy = Policy::strom(Bundesland::Be, SubstitutionReason::CommunicationFailure);
+/// let policy = Policy::strom(Fristenkalender::default(), SubstitutionReason::CommunicationFailure);
 ///
 /// let hour = series.as_slice()[3 * 96 + 40].from();
 /// let span = (hour, hour + SignedDuration::from_hours(1));

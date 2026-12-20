@@ -1018,7 +1018,11 @@ mod tests {
             report.findings
         );
 
-        let policy = Policy::strom(Bundesland::Be, SubstitutionReason::ImplausibleValue);
+        let policy = Policy::metering_code(
+            crate::Sparte::Strom,
+            Bundesland::Be,
+            SubstitutionReason::ImplausibleValue,
+        );
         let filled = substitute(&series, &report, &policy).unwrap();
         assert_eq!(filled.series.len(), 4);
         assert_eq!(filled.substitutes.len(), 2);

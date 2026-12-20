@@ -31,7 +31,6 @@ A day of quarter-hours with one value missing: validate, substitute, aggregate.
 
 ```rust
 use metering::prelude::*;
-use metering::time::holiday::Bundesland;
 use metering::vee::substitute::SubstitutionReason;
 use metering::vee::validation::Grade;
 
@@ -53,8 +52,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let report = validate(&series, &rules);
     assert_eq!(report.grade(), Grade::C);
 
-    // Substitute: a gap up to 2 h is interpolated (STS+Z32 code Z92).
-    let policy = Policy::strom(Bundesland::Be, SubstitutionReason::CommunicationFailure);
+    // Substitute (VDE FNN chain): up to 7 missing quarter-hours are
+    // interpolated (MVE008, STS+Z32 code Z92).
+    let policy = Policy::strom(Fristenkalender::default(), SubstitutionReason::CommunicationFailure);
     let filled = substitute(&series, &report, &policy)?;
     assert_eq!(filled.substitutes[0].code, Some("Z92"));
 
@@ -75,7 +75,7 @@ day: `cargo run --example pipeline`.
 | Group | Modules | Guide |
 |---|---|---|
 | Series, time, IDs | `series` (intervals, `Series`, readings, resampling), `time` (`DayBoundary`, `Period`, holidays), `ids` (MaLo, MeLo, EIC, BDEW codes, OBIS) | [Time](https://hupe1980.github.io/metering/docs/time-and-calendar/) · [Series and readings](https://hupe1980.github.io/metering/docs/series-and-readings/) · [Identifiers](https://hupe1980.github.io/metering/docs/identifiers/) |
-| VEE | `vee` — validation, grading, Ersatzwertbildung with MSCONS codes and a backtest that measures it on hidden values, the Eichfrist (MessEV §§ 34, 35, Anlage 7) | [Validation and substitution](https://hupe1980.github.io/metering/docs/validation-and-substitution/) |
+| VEE | `vee` — validation, grading, Ersatzwertbildung after the VDE FNN chain (`MVE` ids) with MSCONS codes, a backtest that measures it on hidden values, the Eichfrist (MessEV §§ 34, 35, Anlage 7) | [Validation and substitution](https://hupe1980.github.io/metering/docs/validation-and-substitution/) |
 | Billing | `billing` — Arbeitsmenge, Spitzenleistung, tariff registers and § 14a Modul 3, Blindmehrarbeit, Mehr-/Mindermengen, losses, forecast | [Billing quantities](https://hupe1980.github.io/metering/docs/billing-quantities/) |
 | SLP | `slp` — BDEW SLP Strom, SigLinDe SLP Gas | [Gas and units](https://hupe1980.github.io/metering/docs/gas-and-units/) |
 | Gas | `gas` — m³ → kWh_Hs, Zustandszahl (DVGW G 685) | [Gas and units](https://hupe1980.github.io/metering/docs/gas-and-units/) |

@@ -34,8 +34,9 @@ names each break.
   values. A wrong device, ratio or clock is invisible to it.
 - **The validation presets.** No source states the zero-run length, the stale
   window or the outlier thresholds. They are documented choices, not calibrated
-  against measured data. Use `vee::substitute::backtest` to measure a policy
-  on your own data.
+  against measured data. The Strom substitution follows the VDE FNN chain; where
+  that chain is silent the crate's readings are listed in the API docs. Use
+  `vee::substitute::backtest` to measure a policy on your own data.
 - **What the statutes leave open.** Where a source stops, the crate asks for a
   parameter or reports the case unjudged, for example whether the two HeizkostenV
   § 12 reductions add up.

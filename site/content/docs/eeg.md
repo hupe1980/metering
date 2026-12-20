@@ -1,6 +1,6 @@
 +++
 title = "EEG and EnFG"
-description = "MiSpeL (BNetzA 618-25-02, in effect from 21.10.2026) for storage and charge points and EnFG § 46 Zeitgleichheit."
+description = "MiSpeL (BNetzA 618-25-02, in effect from 21.10.2026) for storage and charge points, EnFG § 46 Zeitgleichheit and the Sicherheitsaufschläge of a sachgerechte Schätzung."
 weight = 13
 [extra]
 group = "Specialised"
@@ -10,6 +10,7 @@ group = "Specialised"
 |---|---|---|
 | `eeg::mispel` | MiSpeL Tenor, Anlage 1 and 2 | from which day the Festlegung governs; the Abgrenzungs- and Pauschaloption quantities, formula by formula |
 | `eeg::zeitgleichheit` | EnFG § 46 Abs. 3 and 5 | the per-interval coincident quantity, the worst-case estimate |
+| `eeg::schaetzung` | EnFG § 46 Abs. 3; the ÜNB *Grundverständnis* of 28.01.2026 | the minimum Sicherheitsaufschlag per estimation method, a surcharged quantity |
 
 **Quantities only.** Where a rule turns on the sign of a price (AW¼ > 0,
 SP¼ ≥ 0) you pass **which** quarter-hours pass, never
@@ -105,4 +106,34 @@ assert_eq!(z.total, dec!(3)); // min(5, 2) + min(1, 4), not min(6, 6)
 let e = worst_case_estimate(dec!(2.5), 2028).unwrap();
 assert_eq!(e.hours, 8_784);
 # Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+### Sicherheitsaufschläge
+
+An estimate under Abs. 3 must be *"in sachgerechter und in einer für einen nicht
+sachverständigen Dritten jederzeit nachvollziehbaren und nachprüfbaren Weise"*
+made. The four transmission system operators state a minimum surcharge per
+method (*Grundverständnis*, 28.01.2026, Nr. 4). The paper is not binding, so
+the floors are presets you apply; nothing adds them for you.
+
+| `Schaetzmethode` | Minimum surcharge |
+|---|---|
+| `WorstCase` | none (`worst_case_estimate`) |
+| `UngeeichteMessung` | 5 % |
+| `Verbraucheranalyse` | 10 % |
+| `Referenzmessung` | 5 %, up to 10 % as the operating conditions differ |
+| `Verhaeltnisrechnung` | 10 % |
+| an earlier year's estimate, reused (`reuse_surcharge(year)`) | 5 %, one point more each further year, on top |
+
+Each uncertain step takes its own surcharge: call `with_surcharge` once per
+step.
+
+```rust
+use metering::dec;
+use metering::eeg::schaetzung::{Schaetzmethode, with_surcharge};
+
+// A reference measurement on an unverified meter: two steps of 5 %.
+let step = with_surcharge(dec!(1000), Schaetzmethode::Referenzmessung.min_surcharge()).unwrap();
+let total = with_surcharge(step, Schaetzmethode::UngeeichteMessung.min_surcharge()).unwrap();
+assert_eq!(total, dec!(1102.5));
 ```

@@ -83,7 +83,11 @@ fn a_settlement_year_runs_in_linear_time() {
     assert_eq!(report.grade(), Grade::C);
 
     // 2. Substitution of every rejected and missing slot.
-    let policy = Policy::strom(Bundesland::Be, SubstitutionReason::CommunicationFailure);
+    let policy = Policy::metering_code(
+        metering::Sparte::Strom,
+        Bundesland::Be,
+        SubstitutionReason::CommunicationFailure,
+    );
     let filled = substitute(&series, &report, &policy).unwrap();
     assert_eq!(filled.series.len(), 35_040);
     assert_eq!(filled.substitutes.len(), 300);

@@ -149,7 +149,7 @@ def main() -> int:
         print("empty corpus — is pdftotext installed?", file=sys.stderr)
         return 1
 
-    checked = verified = skipped = 0
+    checked = verified = skipped = english = 0
     failures: list[tuple[str, str]] = []
 
     for path in sources():
@@ -163,6 +163,10 @@ def main() -> int:
             # is wide on purpose — a quote that slips past it is a quote nobody
             # checks, which is worse than an English string reported once.
             if not GERMAN.search(quote):
+                # An English source (Elexon) is quoted the same way; such a
+                # passage is reported when it matches, never failed when not.
+                if len(quote.split(" ")) >= 8 and quote in haystack:
+                    english += 1
                 continue
             # Fewer than four words is a term, not a citation — a holiday's
             # name, a register label. Emphasis, not a claim about a document.
@@ -180,7 +184,7 @@ def main() -> int:
                 failures.append((f"{path.relative_to(ROOT)}:{line}", missing))
 
     print(f"{checked} German passages: {verified} verified, {skipped} known-unverifiable, "
-          f"{len(failures)} unmatched")
+          f"{len(failures)} unmatched; {english} English passages found in the corpus")
     for path, fragment in failures:
         print(f"  {path}\n    {fragment[:160]}")
     if failures:

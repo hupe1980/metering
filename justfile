@@ -256,6 +256,18 @@ references:
         'https://www.vde.com/resource/blob/2384818/09cfe30a1ef5a210bebf37ff14953858/vde-fnn-hinweis-bewertung-der-mindestleistung-data.pdf'
     fetch vde-fnn vde-fnn-hinweis-symmetrischer-anschluss-4100.pdf \
         'https://www.vde.com/resource/blob/2243242/931a9d5c1e48cf5c55592bcda7c59e20/fnn-hinweis-anforderungen-fuer-den-symmetrischen-anschluss-und-betrieb-nach-vde-ar-n-4100-data.pdf'
+    fetch vde-fnn vde-fnn-hinweis-plausibilisierung-messwertverarbeiter.pdf \
+        'https://www.vde.com/resource/blob/2523598/5d1f86f2eae2ff6e2162257efeff3924/vde-fnn-hinweis-plausibilisierung-messwertverarbeiter-data.pdf'
+    fetch vde-fnn vdn-meteringcode-2006.pdf \
+        'https://www.glattbach.de/_Resources/Persistent/1/0/4/a/104a86292bfb6935b842306543591087a617570e/Metering%20Code%202006.pdf'
+    # uenb/ — the transmission system operators' reading of EnFG §§ 45, 46
+    fetch uenb uenb-messen-schaetzen-20260128.pdf \
+        'https://www.netztransparenz.de/cdn/files/b4f2aed0-25f0-4943-c70a-08debc9147be/20260128%20gemeinsame%20grundsa%CC%88tze%20messen%20scha%CC%88tzen.pdf'
+    # foreign/ — rule sets cited as agreement, never modelled
+    fetch foreign bgbl-at-2025-i-91-elwg.pdf \
+        'https://ris.bka.gv.at/Dokumente/BgblAuth/BGBLA_2025_I_91/BGBLA_2025_I_91.pdf'
+    fetch foreign elexon-bscp502-v28.2.pdf \
+        'https://assets.elexon.co.uk/wp-content/uploads/2018/11/28160217/BSCP502_v28.2_P369.pdf'
     # eu/ — the Gastag's own definition
     fetch eu vo-eu-312-2014-gasnetzkodex-bilanzierung-de.pdf \
         'https://eur-lex.europa.eu/legal-content/DE/TXT/PDF/?uri=CELEX:32014R0312'

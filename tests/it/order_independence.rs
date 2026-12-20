@@ -143,7 +143,7 @@ proptest! {
         let rules = Rules::strom(days, BASE + SignedDuration::from_hours(48), None);
         let (ra, rb) = (validate(&a, &rules), validate(&b, &rules));
         prop_assert_eq!(&ra, &rb);
-        let policy = Policy::strom(Bundesland::Be, SubstitutionReason::CommunicationFailure);
+        let policy = Policy::metering_code(metering::Sparte::Strom, Bundesland::Be, SubstitutionReason::CommunicationFailure);
         prop_assert_eq!(substitute(&a, &ra, &policy), substitute(&b, &rb, &policy));
         prop_assert_eq!(aggregate(&a, days), aggregate(&b, days));
         for target in [Resolution::Hour, Resolution::Day] {

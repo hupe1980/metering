@@ -12,6 +12,7 @@ mod billing;
 mod calendar;
 mod decimal_literal;
 mod eeg;
+mod fnn_chain;
 mod order_independence;
 mod parameters;
 mod published_examples;

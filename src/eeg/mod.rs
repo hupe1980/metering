@@ -3,6 +3,7 @@
 //! | Module | Rule | What leaves it |
 //! |---|---|---|
 //! | [`zeitgleichheit`] | EnFG § 46 Abs. 3 and 5 | the per-interval coincident quantity, the worst-case estimate |
+//! | [`schaetzung`] | EnFG § 46 Abs. 3; the ÜNB *Grundverständnis* (28.01.2026) | the minimum Sicherheitsaufschlag per estimation method, a surcharged quantity |
 //! | [`mispel`] | MiSpeL Tenor, Anlage 1 and 2 | from when the Festlegung governs; the Abgrenzungs- and Pauschaloption quantities, formula by formula |
 //!
 //! Quantities only: where a rule turns on the sign of a price (AW¼ > 0,
@@ -27,6 +28,7 @@ use crate::series::interval::QualityFlag;
 use crate::time::resolution::Resolution;
 
 pub mod mispel;
+pub mod schaetzung;
 pub mod zeitgleichheit;
 
 /// Why an EEG, EnFG or MiSpeL quantity could not be computed.

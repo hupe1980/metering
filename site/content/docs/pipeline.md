@@ -30,9 +30,9 @@ Zählerstandsgang ─► Lastgang ─► validate ─► substitute ─► aggre
    [Series and readings](@/docs/series-and-readings.md).
 3. **Validate.** `Rules::strom(liefertag, now, Some(30 kW))`. The refused span
    is an ordinary `Gap` finding, so the grade is C.
-4. **Substitute.** `Policy::strom(Bundesland::Nw, ImplausibleValue)`. The
-   two-slot gap is under 2 h with measured values on both sides: interpolated,
-   `STS+Z32` `Z92`, reason `STS+Z40` `ZA1`.
+4. **Substitute.** `Policy::strom(Fristenkalender::default(), ImplausibleValue)`,
+   the VDE FNN chain. The two-slot gap has measured values on both sides:
+   interpolated, `MVE008`, `STS+Z32` `Z92`, reason `STS+Z40` `ZA1`.
 5. **Aggregate.** `aggregate(&filled.series, liefertag)` — Arbeitsmenge,
    Spitzenleistung with its interval, full coverage.
 6. **Registers.** A § 14a Modul 3 `Zaehlzeitdefinition` — HT 17:00–20:00, NT

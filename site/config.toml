@@ -1,7 +1,7 @@
 # Zola configuration — https://www.getzola.org/documentation/getting-started/configuration/
 base_url = "https://hupe1980.github.io/metering"
 title = "metering"
-description = "Rust library for German energy metering, quarter-hour electricity settlement, heating cost shares and billing quantities on the Europe/Berlin calendar."
+description = "Rust library for German energy metering: meter-data validation, Ersatzwertbildung after the VDE FNN rule set, quarter-hour electricity settlement, heating cost shares and billing quantities on the Europe/Berlin calendar."
 default_language = "en"
 
 compile_sass = true

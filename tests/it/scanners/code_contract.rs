@@ -35,7 +35,7 @@ use metering::grid::rollout::RolloutObligation;
 use metering::slp::strom::LoadProfile;
 use metering::time::holiday::Bundesland;
 use metering::vee::classification::Messtyp;
-use metering::vee::substitute::{Method, SubstitutionReason};
+use metering::vee::substitute::{Method, Procedure, SubstitutionReason};
 use metering::vee::validation::{Grade, Rule, Severity};
 use metering::{Direction, QualityFlag, Sparte, Unit};
 
@@ -171,6 +171,7 @@ fn every_coded_enum_holds_the_contract() {
     assert_contract!(Grade);
     assert_contract!(Method);
     assert_contract!(SubstitutionReason);
+    assert_contract!(Procedure);
     assert_contract!(Messtyp);
     assert_contract!(DayGroup);
     assert_contract!(Quarter);

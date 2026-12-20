@@ -60,7 +60,6 @@ assert!("41373559214".parse::<MaloId>().is_err());
 
 ```rust
 use metering::prelude::*;
-use metering::time::holiday::Bundesland;
 use metering::vee::substitute::SubstitutionReason;
 use metering::vee::validation::{Grade, Rule};
 
@@ -78,7 +77,7 @@ let report = validate(&series, &rules);
 assert_eq!(report.grade(), Grade::C);
 assert_eq!(report.by_rule(Rule::Gap).count(), 1);
 
-let policy = Policy::strom(Bundesland::Be, SubstitutionReason::CommunicationFailure);
+let policy = Policy::strom(Fristenkalender::default(), SubstitutionReason::CommunicationFailure);
 let filled = substitute(&series, &report, &policy).unwrap();
 assert_eq!(filled.substitutes.len(), 4);
 assert_eq!(filled.substitutes[0].code, Some("Z92")); // interpolation

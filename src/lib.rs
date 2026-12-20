@@ -39,7 +39,6 @@
 //!
 //! ```rust
 //! use metering::prelude::*;
-//! use metering::time::holiday::Bundesland;
 //! use metering::vee::substitute::{Method, SubstitutionReason};
 //! use metering::vee::validation::Grade;
 //!
@@ -57,7 +56,7 @@
 //! let report = validate(&series, &rules);
 //! assert_eq!(report.grade(), Grade::C);
 //!
-//! let policy = Policy::strom(Bundesland::Be, SubstitutionReason::CommunicationFailure);
+//! let policy = Policy::strom(Fristenkalender::default(), SubstitutionReason::CommunicationFailure);
 //! let filled = substitute(&series, &report, &policy)?;
 //! assert_eq!(filled.substitutes[0].method, Method::Interpolation);
 //! assert_eq!(filled.substitutes[0].value, dec!(0.25)); // between 0.249 and 0.251
@@ -161,7 +160,7 @@ pub mod prelude {
     pub use crate::dec;
     pub use crate::series::reading::{LastgangConfig, MeterReading, to_lastgang};
     pub use crate::series::resample::resample;
-    pub use crate::vee::substitute::{Filled, Policy, substitute};
+    pub use crate::vee::substitute::{Filled, Fristenkalender, Policy, substitute};
     pub use crate::vee::validation::{Report, Rules, validate};
     pub use crate::{
         DayBoundary, Direction, MaloId, MeloId, MeterInterval, ObisCode, ParseError, Period,

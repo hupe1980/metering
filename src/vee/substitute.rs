@@ -2,7 +2,15 @@
 //!
 //! [`substitute`] replaces every slot an **error** finding of the [`Report`]
 //! covers (gaps; values rejected as non-billable, negative or above capacity)
-//! and nothing else.
+//! and nothing else, by one of two chains:
+//!
+//! - [`Policy::strom`] — the Lastgang chain of the VDE FNN Hinweis for the
+//!   Messwertverarbeiter (V1.0, December 2026): stated device states, register
+//!   readings, interpolation of at most 7 values, the whole-day copy, the
+//!   scaled daily average, the annual forecast, zero. Each substitute carries
+//!   its [`Procedure`] (`MVE…`); the chain and its readings are documented
+//!   there.
+//! - [`Policy::gas`] and [`Policy::metering_code`] — VDN MeteringCode 2006:
 //!
 //! | Situation | Method | Strom | Gas |
 //! |---|---|---|---|
@@ -11,28 +19,31 @@
 //! | gas only, chosen explicitly | [`Method::Hold`] — the last measured value | — | `Z93` |
 //! | a confirmed supply interruption, stated by the caller | [`Method::Zero`] | — | — |
 //!
-//! Basis: VDN MeteringCode 2006 A8.2.2.1 (interpolation from checked values
-//! without an error status) and A8.2.2.2 (Vergleichswertverfahren); § 55
-//! Abs. 2 ElWG (AT) and CPUC VEE Rev. 2.0 § 4.1 draw the same 2-hour line.
-//! Zeros only for an outage that was *eindeutig festgestellt* (A7.1.2.2). The
-//! codes are `STS+Z32` of the MSCONS MIG.
-//!
-//! References are only validated measured values — never a substitute, a
-//! rejected slot or an outage — taken before the gap start. Where no method
-//! applies the slot is [refused](Refusal), never invented.
+//! Basis: VDN MeteringCode 2006 A8.2.2.1 — gaps up to two hours *"sind mit
+//! Hilfe der vorangegangenen und folgenden Werte über lineare Interpolation zu
+//! füllen"*, from *"geprüfte und plausible Werte ohne Fehlerstatus"* — and
+//! A8.2.2.2: *"Bei größeren Lücken (>2 Stunden) ist das
+//! Vergleichswertverfahren anzuwenden."* § 55 Abs. 2 ElWG (AT) draws the same
+//! 2-hour line. Zeros only where *"eine Versorgungsunterbrechung eindeutig
+//! festgestellt wurde"* (A7.1.2.2). The
+//! codes are `STS+Z32` of the MSCONS MIG. References are only validated
+//! measured values — never a substitute, a rejected slot or an outage — taken
+//! before the gap start. Where no method applies the slot is
+//! [refused](Refusal), never invented.
 //!
 //! [`backtest`] hides measured values, fills them with a policy and reports
 //! the error per hidden span, so a policy can be measured on the caller's data.
 //!
 //! With two register readings ([`Policy::anchor`]) the substitutes between
-//! them are rescaled so the series sums to the register advance exactly
-//! (MeteringCode A8.2.2.2 *Skalierung*; Elexon BSCP502 § 4.2; NL Meetcode
-//! § 5.4.3), rounded to [`SUBSTITUTE_DP`] with the remainder on the last one.
+//! them are scaled so the series sums to the register advance exactly
+//! (MeteringCode A8.2.2.2: *"In der Regel muss das ausgewählte Ersatzprofil
+//! mittels mathematischer Methoden mit den Parametern AE und PE auf den
+//! Ersatzzeitraum skaliert werden."*; FNN Prio 3), rounded to
+//! [`SUBSTITUTE_DP`] with the remainder on the last one.
 //!
 //! ```rust
 //! use metering::prelude::*;
-//! use metering::time::holiday::Bundesland;
-//! use metering::vee::substitute::{Method, SubstitutionReason};
+//! use metering::vee::substitute::{Method, Procedure, SubstitutionReason};
 //!
 //! let day = DayBoundary::Strom.day(date(2026, 6, 1)).unwrap();
 //! let slots = day
@@ -44,9 +55,10 @@
 //! let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots)?;
 //! let report = validate(&series, &Rules::strom(day, "2026-07-01T00:00Z".parse()?, None));
 //!
-//! let policy = Policy::strom(Bundesland::Be, SubstitutionReason::CommunicationFailure);
+//! let policy = Policy::strom(Fristenkalender::default(), SubstitutionReason::CommunicationFailure);
 //! let filled = substitute(&series, &report, &policy)?;
 //! assert_eq!(filled.substitutes.len(), 4);
+//! assert_eq!(filled.substitutes[0].procedure, Some(Procedure::Interpolation)); // MVE008
 //! assert_eq!(filled.substitutes[0].method, Method::Interpolation);
 //! assert_eq!(filled.substitutes[0].code, Some("Z92"));
 //! assert_eq!(filled.series.len(), 96);
@@ -54,10 +66,13 @@
 //! ```
 
 mod backtest;
+mod fnn;
 pub use backtest::{BacktestError, Masked, backtest};
+pub use fnn::{DeviceState, Fristenkalender, Procedure};
 
 use std::collections::BTreeMap;
 
+use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
 use rust_decimal::Decimal;
 
@@ -374,9 +389,25 @@ crate::ids::codes::string_codes! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum PolicyError {
-    /// `Z93 Haltewert` is annotated Gas only in the MIG.
-    #[error("a held value has no market code for {0}")]
-    HoldNotCoded(Sparte),
+    /// The option belongs to the other chain, or `Z93 Haltewert` to gas only.
+    #[error("{option} does not apply to this {sparte} policy")]
+    NotFor {
+        /// The builder method.
+        option: &'static str,
+        /// The policy's Sparte.
+        sparte: Sparte,
+    },
+    /// A device state or an outage does not end after it starts.
+    #[error("the period from {from} to {to} is empty")]
+    EmptyPeriod {
+        /// Its start.
+        from: Timestamp,
+        /// Its end.
+        to: Timestamp,
+    },
+    /// An annual forecast below zero.
+    #[error("the annual forecast {0} is negative")]
+    NegativeForecast(Decimal),
     /// The end reading is not after the start reading.
     #[error("the anchor's end reading at {end} is not after its start at {start}")]
     AnchorReversed {
@@ -395,77 +426,128 @@ pub enum PolicyError {
     },
 }
 
-/// How [`substitute`] fills: by default interpolate up to 2 h, else Vergleichswert
-/// over 3 comparable days. The Bundesland sets the holidays (counted as Sundays);
-/// the reason (`STS+Z40`) goes on every substitute except a value rejected as
-/// negative or above capacity, which carries `ZA1` *Messwert unplausibel*.
+/// The rule set a [`Policy`] fills by.
+#[derive(Debug, Clone, PartialEq)]
+enum Chain {
+    /// MeteringCode 2006: interpolation, Vergleichswert over comparable days, Haltewert.
+    MeteringCode {
+        land: Bundesland,
+        days: usize,
+        hold: bool,
+    },
+    /// The VDE FNN Lastgang chain.
+    Fnn(fnn::Inputs),
+}
+
+/// How [`substitute`] fills.
+///
+/// [`Policy::strom`] is the Lastgang chain of the VDE FNN Hinweis for the
+/// Messwertverarbeiter ([`Procedure`]); [`Policy::gas`] and
+/// [`Policy::metering_code`] the MeteringCode 2006 chain: interpolation up to
+/// 2 h, else the Vergleichswert over 3 comparable days, the Bundesland's
+/// holidays counted as Sundays. The reason (`STS+Z40`) goes on every substitute
+/// except a value rejected as negative or above capacity, which carries `ZA1`
+/// *Messwert unplausibel*.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Policy {
     sparte: Sparte,
-    land: Bundesland,
     reason: SubstitutionReason,
     short: SignedDuration,
-    days: usize,
-    hold: bool,
     outages: Vec<(Timestamp, Timestamp)>,
     anchor: Option<(MeterReading, MeterReading)>,
     history: Option<Series>,
+    chain: Chain,
 }
 
 impl Policy {
-    /// The default for `sparte`.
+    /// The Strom chain of the VDE FNN Hinweis, with the caller's Fristenkalender.
+    /// Interpolates up to 7 quarter-hours (`MVE008`).
     #[must_use]
-    pub const fn new(sparte: Sparte, land: Bundesland, reason: SubstitutionReason) -> Self {
+    pub const fn strom(calendar: Fristenkalender, reason: SubstitutionReason) -> Self {
         Self {
-            sparte,
-            land,
+            sparte: Sparte::Strom,
             reason,
-            short: SignedDuration::from_hours(2),
-            days: 3,
-            hold: false,
+            short: SignedDuration::from_mins(7 * 15),
             outages: Vec::new(),
             anchor: None,
             history: None,
+            chain: Chain::Fnn(fnn::Inputs {
+                calendar,
+                states: Vec::new(),
+                forecasts: Vec::new(),
+            }),
         }
     }
 
-    /// The electricity default.
+    /// The MeteringCode 2006 chain for `sparte`.
     #[must_use]
-    pub const fn strom(land: Bundesland, reason: SubstitutionReason) -> Self {
-        Self::new(Sparte::Strom, land, reason)
+    pub const fn metering_code(
+        sparte: Sparte,
+        land: Bundesland,
+        reason: SubstitutionReason,
+    ) -> Self {
+        Self {
+            sparte,
+            reason,
+            short: SignedDuration::from_hours(2),
+            outages: Vec::new(),
+            anchor: None,
+            history: None,
+            chain: Chain::MeteringCode {
+                land,
+                days: 3,
+                hold: false,
+            },
+        }
     }
 
-    /// The gas default.
+    /// The gas default: the MeteringCode 2006 chain.
     #[must_use]
     pub const fn gas(land: Bundesland, reason: SubstitutionReason) -> Self {
-        Self::new(Sparte::Gas, land, reason)
+        Self::metering_code(Sparte::Gas, land, reason)
     }
 
-    /// The longest gap that is interpolated, inclusive; default 2 h (MeteringCode 2006
-    /// A8.2.2.1: *≤ 2 Stunden*; § 55 Abs. 2 Z 1 ElWG: *weniger als zwei Stunden*). `SignedDuration::ZERO` switches it off.
+    /// The longest gap that is interpolated, inclusive. MeteringCode default 2 h
+    /// (A8.2.2.1, *"Kleine Lücken"* up to two hours; § 55 Abs. 2 Z 1 ElWG
+    /// (AT): *"lineare Interpolation bei fehlenden Daten, die einen Zeitraum von
+    /// weniger als zwei Stunden abdecken"*); Strom default 7 quarter-hours
+    /// (`MVE008`). `SignedDuration::ZERO` switches it off.
     #[must_use]
     pub const fn short(mut self, max_gap: SignedDuration) -> Self {
         self.short = max_gap;
         self
     }
 
-    /// How many comparable days the Vergleichswert averages. Default 3.
-    #[must_use]
-    pub const fn days(mut self, n: usize) -> Self {
-        self.days = n;
-        self
+    fn not_for(&self, option: &'static str) -> PolicyError {
+        PolicyError::NotFor {
+            option,
+            sparte: self.sparte,
+        }
+    }
+
+    /// How many comparable days the Vergleichswert averages; MeteringCode chain only. Default 3.
+    ///
+    /// # Errors
+    ///
+    /// [`PolicyError::NotFor`] on the Strom chain.
+    pub fn days(mut self, n: usize) -> Result<Self, PolicyError> {
+        match &mut self.chain {
+            Chain::MeteringCode { days, .. } => *days = n,
+            Chain::Fnn(_) => return Err(self.not_for("days")),
+        }
+        Ok(self)
     }
 
     /// Fill long gaps with the last measured value (`Z93`), gas only.
     ///
     /// # Errors
     ///
-    /// [`PolicyError::HoldNotCoded`] for any other Sparte.
+    /// [`PolicyError::NotFor`] for any other Sparte.
     pub fn hold(mut self) -> Result<Self, PolicyError> {
-        if self.sparte != Sparte::Gas {
-            return Err(PolicyError::HoldNotCoded(self.sparte));
+        match &mut self.chain {
+            Chain::MeteringCode { hold, .. } if self.sparte == Sparte::Gas => *hold = true,
+            _ => return Err(self.not_for("hold")),
         }
-        self.hold = true;
         Ok(self)
     }
 
@@ -474,6 +556,50 @@ impl Policy {
     pub fn outage(mut self, from: Timestamp, to: Timestamp) -> Self {
         self.outages.push((from, to));
         self
+    }
+
+    /// The device was `state` over `[from, to)`: its slots are zero (`MVE001`,
+    /// `MVE002`) and nothing in it is a reference. Strom chain only.
+    ///
+    /// # Errors
+    ///
+    /// [`PolicyError::EmptyPeriod`], or [`PolicyError::NotFor`] on the MeteringCode chain.
+    pub fn state(
+        mut self,
+        from: Timestamp,
+        to: Timestamp,
+        state: DeviceState,
+    ) -> Result<Self, PolicyError> {
+        if to <= from {
+            return Err(PolicyError::EmptyPeriod { from, to });
+        }
+        match &mut self.chain {
+            Chain::Fnn(inputs) => inputs.states.push((from, to, state)),
+            Chain::MeteringCode { .. } => return Err(self.not_for("state")),
+        }
+        Ok(self)
+    }
+
+    /// The Netzbetreiber's Jahresenergieprognose from `from` on, in the series'
+    /// unit (`MVE015`); a later call takes over from its own date, as the
+    /// Hinweis asks of a change within the year. Strom chain only.
+    ///
+    /// # Errors
+    ///
+    /// [`PolicyError::NegativeForecast`], or [`PolicyError::NotFor`] on the MeteringCode chain.
+    pub fn forecast(mut self, from: Date, annual: Decimal) -> Result<Self, PolicyError> {
+        if annual < Decimal::ZERO {
+            return Err(PolicyError::NegativeForecast(annual));
+        }
+        match &mut self.chain {
+            Chain::Fnn(inputs) => {
+                inputs.forecasts.retain(|(d, _)| *d != from);
+                inputs.forecasts.push((from, annual));
+                inputs.forecasts.sort_by_key(|(d, _)| *d);
+            }
+            Chain::MeteringCode { .. } => return Err(self.not_for("forecast")),
+        }
+        Ok(self)
     }
 
     /// Prior data the Vergleichswert may draw on, besides the series itself.
@@ -510,6 +636,13 @@ impl Policy {
             .iter()
             .any(|(from, to)| *from <= slot.start() && slot.end() <= *to)
     }
+
+    fn state_of(&self, slot: &Period) -> Option<DeviceState> {
+        match &self.chain {
+            Chain::Fnn(inputs) => inputs.state(slot.start(), slot.end()),
+            Chain::MeteringCode { .. } => None,
+        }
+    }
 }
 
 /// One substitute value and its provenance.
@@ -534,8 +667,10 @@ pub struct Substitute {
     pub references: Vec<Timestamp>,
     /// The value it replaced, for a rejected slot.
     pub original: Option<Decimal>,
-    /// `true` when rescaled to a register advance.
+    /// `true` when scaled to a target: a register advance, or a daily average.
     pub scaled: bool,
+    /// The VDE FNN procedure; `None` outside the Strom chain and for an outage.
+    pub procedure: Option<Procedure>,
 }
 
 /// Why a span was left as it was.
@@ -637,19 +772,31 @@ pub fn substitute(
         out: BTreeMap::new(),
         refused: Vec::new(),
     };
+    let mut chain = fnn::State::default();
     for block in blocks(todo.values().map(|(slot, _)| *slot)) {
         let gap = block
             .last()
             .map_or(SignedDuration::ZERO, |l| l.end() - block[0].start());
-        let (outage, rest): (Vec<Period>, Vec<Period>) =
-            block.into_iter().partition(|s| policy.in_outage(s));
-        for slot in outage {
-            filler.put(&slot, Decimal::ZERO, Method::Zero, gap, Vec::new());
+        let mut rest = Vec::with_capacity(block.len());
+        for slot in block {
+            if policy.in_outage(&slot) {
+                filler.put(&slot, Decimal::ZERO, Method::Zero, gap, Vec::new());
+            } else if let Some(state) = policy.state_of(&slot) {
+                let procedure = state.procedure();
+                filler.put(&slot, Decimal::ZERO, procedure.method(), gap, Vec::new());
+                filler.label(&slot, procedure);
+            } else {
+                rest.push(slot);
+            }
         }
         for sub in blocks(rest) {
-            filler.fill(&sub, gap);
+            match policy.chain {
+                Chain::Fnn(_) => filler.fnn(&mut chain, &sub, gap),
+                Chain::MeteringCode { .. } => filler.fill(&sub, gap),
+            }
         }
     }
+    filler.daily(chain);
     let Filler {
         mut out,
         mut refused,
@@ -727,7 +874,7 @@ struct Filler<'a> {
 }
 
 impl Filler<'_> {
-    /// A validated measured value: measured, not rejected, not in an outage.
+    /// A validated measured value: measured, not rejected, not in an outage or a device state.
     fn usable(&self, iv: &MeterInterval) -> bool {
         is_actual(iv.quality())
             && !self.todo.contains_key(&iv.from())
@@ -736,6 +883,16 @@ impl Filler<'_> {
                 .outages
                 .iter()
                 .any(|(f, t)| *f <= iv.from() && iv.to() <= *t)
+            && match &self.policy.chain {
+                Chain::Fnn(inputs) => inputs.state(iv.from(), iv.to()).is_none(),
+                Chain::MeteringCode { .. } => true,
+            }
+    }
+
+    fn label(&mut self, slot: &Period, procedure: Procedure) {
+        if let Some(s) = self.out.get_mut(&slot.start()) {
+            s.procedure = Some(procedure);
+        }
     }
 
     fn put(
@@ -763,6 +920,7 @@ impl Filler<'_> {
                 references,
                 original: self.data.series.get(slot.start()).map(MeterInterval::value),
                 scaled: false,
+                procedure: None,
             },
         );
     }
@@ -785,6 +943,42 @@ impl Filler<'_> {
         self.usable(iv).then_some(iv)
     }
 
+    /// Linear interpolation between `a` and `b` over `sub`.
+    fn interpolate(
+        &mut self,
+        sub: &[Period],
+        a: &MeterInterval,
+        b: &MeterInterval,
+        gap: SignedDuration,
+        procedure: Option<Procedure>,
+    ) {
+        let k = Decimal::from(sub.len() + 1);
+        for (i, slot) in sub.iter().enumerate() {
+            // a + (b − a) × (i + 1) ÷ k: multiply before dividing.
+            let value = b
+                .value()
+                .checked_sub(a.value())
+                .and_then(|d| d.checked_mul(Decimal::from(i + 1)))
+                .and_then(|d| d.checked_div(k))
+                .and_then(|d| d.checked_add(a.value()));
+            match value {
+                Some(v) => {
+                    self.put(
+                        slot,
+                        v,
+                        Method::Interpolation,
+                        gap,
+                        vec![a.from(), b.from()],
+                    );
+                    if let Some(p) = procedure {
+                        self.label(slot, p);
+                    }
+                }
+                None => self.refuse(slot, RefusalReason::Overflow),
+            }
+        }
+    }
+
     /// One run of adjacent slots outside any outage, in a gap `gap` long.
     fn fill(&mut self, sub: &[Period], gap: SignedDuration) {
         let (Some(first), Some(last)) = (sub.first(), sub.last()) else {
@@ -796,29 +990,13 @@ impl Filler<'_> {
         if end - start <= self.policy.short
             && let (Some(a), Some(b)) = (&before, &after)
         {
-            let k = Decimal::from(sub.len() + 1);
-            for (i, slot) in sub.iter().enumerate() {
-                // a + (b − a) × (i + 1) ÷ k: multiply before dividing.
-                let value = b
-                    .value()
-                    .checked_sub(a.value())
-                    .and_then(|d| d.checked_mul(Decimal::from(i + 1)))
-                    .and_then(|d| d.checked_div(k))
-                    .and_then(|d| d.checked_add(a.value()));
-                match value {
-                    Some(v) => self.put(
-                        slot,
-                        v,
-                        Method::Interpolation,
-                        gap,
-                        vec![a.from(), b.from()],
-                    ),
-                    None => self.refuse(slot, RefusalReason::Overflow),
-                }
-            }
+            self.interpolate(sub, a, b, gap, None);
             return;
         }
-        if self.policy.hold {
+        let Chain::MeteringCode { land, days, hold } = self.policy.chain else {
+            return;
+        };
+        if hold {
             let held = self
                 .data
                 .series
@@ -836,14 +1014,9 @@ impl Filler<'_> {
             return;
         }
         for slot in sub {
-            let refs = references(
-                &self.data,
-                slot.start(),
-                start,
-                self.policy.land,
-                self.policy.days,
-                |iv| self.usable(iv),
-            );
+            let refs = references(&self.data, slot.start(), start, land, days, |iv| {
+                self.usable(iv)
+            });
             let mean = refs
                 .iter()
                 .try_fold(Decimal::ZERO, |sum, (_, v)| sum.checked_add(*v))
@@ -861,6 +1034,8 @@ impl Filler<'_> {
 }
 
 /// Rescale the substitutes in `[start.at, end.at)` to the register advance.
+/// A zero substitute (an outage, a device state) stays zero. Where the Strom
+/// chain found no shape for a slot, every one is spread evenly (`MVE005`, `MVE007`).
 fn scale(
     series: &Series,
     out: &mut BTreeMap<Timestamp, Substitute>,
@@ -883,8 +1058,10 @@ fn scale(
     let mut actual = Decimal::ZERO;
     let mut filled: Vec<Timestamp> = Vec::new();
     for slot in slots(boundary, resolution, start.at, end.at) {
-        if out.contains_key(&slot.start()) {
-            filled.push(slot.start());
+        if let Some(s) = out.get(&slot.start()) {
+            if s.method != Method::Zero {
+                filled.push(slot.start());
+            }
             continue;
         }
         let iv = series
@@ -895,44 +1072,37 @@ fn scale(
             .checked_add(iv.value())
             .ok_or(RefusalReason::Overflow)?;
     }
-    let Some((&last, rest)) = filled.split_last() else {
+    if filled.is_empty() {
         return Ok(());
-    };
+    }
     let target = advance.checked_sub(actual).ok_or(RefusalReason::Overflow)?;
     if target < Decimal::ZERO {
         return Err(RefusalReason::AnchorExceeded { actual, advance });
     }
-    let raw = filled
+    let even = filled.iter().filter_map(|at| out.get(at)).any(|s| {
+        matches!(
+            s.procedure,
+            Some(Procedure::RegisterEvenBefore | Procedure::RegisterEvenAfter)
+        )
+    });
+    let raw: Vec<Decimal> = filled
         .iter()
         .filter_map(|at| out.get(at))
-        .try_fold(Decimal::ZERO, |sum, s| sum.checked_add(s.value))
-        .ok_or(RefusalReason::Overflow)?;
-    let n = Decimal::from(filled.len());
-    let mut values = Vec::with_capacity(rest.len());
-    let mut assigned = Decimal::ZERO;
-    for at in rest {
-        let s = out.get(at).ok_or(RefusalReason::AnchorIncomplete)?;
-        // v × target ÷ Σ v, or an even share when every raw value is zero.
-        let v = if raw.is_zero() {
-            target.checked_div(n)
-        } else {
-            s.value.checked_mul(target).and_then(|p| p.checked_div(raw))
-        }
-        .ok_or(RefusalReason::Overflow)?
-        .round_dp_with_strategy(SUBSTITUTE_DP, SUBSTITUTE_STRATEGY);
-        assigned = assigned.checked_add(v).ok_or(RefusalReason::Overflow)?;
-        values.push((*at, v));
-    }
-    values.push((
-        last,
-        target
-            .checked_sub(assigned)
-            .ok_or(RefusalReason::Overflow)?,
-    ));
-    for (at, v) in values {
-        if let Some(s) = out.get_mut(&at) {
+        .map(|s| if even { Decimal::ZERO } else { s.value })
+        .collect();
+    let even = even || raw.iter().all(Decimal::is_zero);
+    let values = fnn::distribute(&raw, target).ok_or(RefusalReason::Overflow)?;
+    for (at, v) in filled.iter().zip(values) {
+        if let Some(s) = out.get_mut(at) {
             s.value = v;
             s.scaled = true;
+            if even {
+                s.procedure = s.procedure.map(|p| match p {
+                    Procedure::RegisterShapeBefore => Procedure::RegisterEvenBefore,
+                    Procedure::RegisterShapeAfter => Procedure::RegisterEvenAfter,
+                    other => other,
+                });
+            }
         }
     }
     Ok(())
@@ -986,7 +1156,7 @@ mod tests {
     }
 
     fn policy() -> Policy {
-        Policy::strom(Bundesland::Be, REASON)
+        Policy::metering_code(Sparte::Strom, Bundesland::Be, REASON)
     }
 
     /// The worked example of MeteringCode 2006 A8.2.2.1.
@@ -1095,7 +1265,7 @@ mod tests {
 
     #[test]
     fn a_holiday_is_compared_with_sundays() {
-        let by = Policy::strom(Bundesland::By, REASON);
+        let by = Policy::metering_code(Sparte::Strom, Bundesland::By, REASON);
         let be = policy();
         let on_holiday = date(2026, 6, 4);
         let days = |p: &Policy| -> Vec<Date> {
@@ -1170,7 +1340,10 @@ mod tests {
     fn hold_is_gas_only_and_zero_needs_a_stated_outage() {
         assert_eq!(
             policy().hold(),
-            Err(PolicyError::HoldNotCoded(Sparte::Strom))
+            Err(PolicyError::NotFor {
+                option: "hold",
+                sparte: Sparte::Strom
+            })
         );
         let d = day(date(2026, 6, 3));
         let mut v = vec![Some(dec!(1)); 96];

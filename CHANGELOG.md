@@ -4,6 +4,35 @@ All notable changes to `metering` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the crate follows
 semver, with the `serde` representation explicitly in scope (see the crate docs).
 
+## [0.38.0] — 2026-12-20
+
+### Changed
+
+- **Breaking:** `Policy::strom(calendar, reason)` follows the Lastgang chain of
+  the VDE FNN Hinweis for the Messwertverarbeiter (V1.0, December 2026):
+  interpolation stops at 7 quarter-hours; longer gaps take the whole-day copy,
+  the scaled daily average, the annual forecast or zero. It takes a
+  `Fristenkalender` instead of a `Bundesland`. Gas keeps the MeteringCode 2006
+  chain; `Policy::metering_code(sparte, land, reason)` replaces `Policy::new`
+  and offers it for any Sparte.
+- **Breaking:** `Policy::days` returns a `Result`, and `PolicyError::HoldNotCoded`
+  is `PolicyError::NotFor`: an option of the other chain is refused.
+- **Breaking:** `Rules::laengsvergleich` takes a `Tolerance`: `Relative` (the
+  former share of the advance) or `Absolute`, with `Tolerance::MVP007`, 1,49 kWh
+  over a month.
+- A register anchor no longer scales a zero substitute (an outage).
+
+### Added
+
+- `vee::substitute::Procedure`, the `MVE` ids of the Lastgang chain, on
+  `Substitute::procedure`; `Fristenkalender`, `DeviceState`, `Policy::state`
+  and `Policy::forecast`.
+- `DayBoundary::days(first, last)`, the Period of whole days.
+- `eeg::schaetzung`: the minimum Sicherheitsaufschlag per estimation method
+  under EnFG § 46 Abs. 3, as the transmission system operators state it
+  (28.01.2026), `reuse_surcharge` and `with_surcharge`. Presets, applied only
+  when called.
+
 ## [0.37.0] — 2026-12-20
 
 ### Added

@@ -22,7 +22,10 @@
 //! the findings: `A` none, `B` warnings only, `C` errors, `F` anything blocking.
 //!
 //! MeteringCode 2006 Anlage 7 (superseded by VDE-AR-N 4400) names the checks,
-//! not their limits; the limits are [`Rules`] parameters with presets per [`Sparte`].
+//! not their limits — A7.2 lists the *"Längsvergleich (Vergleich der
+//! Lastgangsumme in einem Zeitraum mit der zugehörigen
+//! Zählerstandsdifferenz)"*; the limits are [`Rules`] parameters with presets
+//! per [`Sparte`], and the Längsvergleich takes [`Tolerance::MVP007`].
 //!
 //! ```rust
 //! use metering::prelude::*;
@@ -402,7 +405,7 @@ pub struct Rules {
     threshold: Decimal,
     floor: Decimal,
     seasonal: Option<(Bundesland, usize)>,
-    laengsvergleich: Option<(MeterReading, MeterReading, Decimal)>,
+    laengsvergleich: Option<(MeterReading, MeterReading, Tolerance)>,
     history: Option<Series>,
 }
 
@@ -536,18 +539,57 @@ impl Rules {
     }
 
     /// The Längsvergleich (MeteringCode 2006 A7.2): Σ load curve over
-    /// `[start.at, end.at)` against `end.value − start.value`, as a relative
-    /// `tolerance` (`0.007` = 0,7 %). Elexon BSCP502 § 4.1.5 recommends at
-    /// most ±0,7 % for a weekly and ±5 % for a daily check; the caller picks.
+    /// `[start.at, end.at)` against `end.value − start.value`, within
+    /// `tolerance` — [`Tolerance::MVP007`] for a month of a low-voltage iMS,
+    /// or a share of the advance the caller picks.
     #[must_use]
     pub fn laengsvergleich(
         mut self,
         start: MeterReading,
         end: MeterReading,
-        tolerance: Decimal,
+        tolerance: Tolerance,
     ) -> Self {
         self.laengsvergleich = Some((start, end, tolerance));
         self
+    }
+}
+
+/// How far the Längsvergleich lets the load curve and the register advance differ.
+///
+/// ```rust
+/// use metering::dec;
+/// use metering::vee::validation::Tolerance;
+///
+/// assert_eq!(Tolerance::MVP007, Tolerance::Absolute(dec!(1.49)));
+/// assert_eq!(Tolerance::Relative(dec!(0.007)).to_string(), "0.007 of the advance");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Tolerance {
+    /// A share of the advance: `0.007` is 0,7 %. Elexon BSCP502 Appendix 4.1.5:
+    /// the *"recommended maximum levels are ±0.7% where the check is carried
+    /// out on a weekly basis and ±5% where the check is carried out on a daily
+    /// basis"*.
+    Relative(Decimal),
+    /// An amount in the series' unit.
+    Absolute(Decimal),
+}
+
+impl Tolerance {
+    /// `MVP007` of the VDE FNN Hinweis for the Messwertverarbeiter: *"Maximal
+    /// 1,49 kWh Differenz bei einem Längsvergleich über einen Zeitraum von 1
+    /// Monat"* — low voltage, an iMS, values in kWh. The Hinweis derives it from
+    /// three decimal places: *"0,0005 kWh * (96 Werte pro Tag * 31 Tage + 4
+    /// Werte) = 1,49 kWh"*.
+    pub const MVP007: Self = Self::Absolute(dec!(1.49));
+}
+
+impl std::fmt::Display for Tolerance {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Relative(share) => write!(f, "{share} of the advance"),
+            Self::Absolute(amount) => write!(f, "{amount}"),
+        }
     }
 }
 
@@ -888,10 +930,10 @@ fn laengsvergleich(series: &Series, rules: &Rules, out: &mut Vec<Finding>) -> bo
     let Some(deviation) = sum.checked_sub(advance).map(|d| d.abs()) else {
         return false;
     };
-    let allowed = advance
-        .abs()
-        .checked_mul(*tolerance)
-        .unwrap_or(Decimal::MAX);
+    let allowed = match *tolerance {
+        Tolerance::Relative(share) => advance.abs().checked_mul(share).unwrap_or(Decimal::MAX),
+        Tolerance::Absolute(amount) => amount,
+    };
     if deviation > allowed {
         out.push(
             Finding::new(
@@ -900,7 +942,7 @@ fn laengsvergleich(series: &Series, rules: &Rules, out: &mut Vec<Finding>) -> bo
                 to,
                 format!(
                     "the load curve sums to {sum} from {from} to {to}, the register advanced by \
-                     {advance}; the tolerance is {tolerance} of the advance"
+                     {advance}; the tolerance is {tolerance}"
                 ),
             )
             .data(Some(sum), Some(advance)),
@@ -1201,7 +1243,7 @@ mod tests {
             let rules = Rules::strom(d, NOW, None).laengsvergleich(
                 reading(d.start(), dec!(1000)),
                 reading(d.end(), dec!(1000) + advance),
-                dec!(0.007),
+                Tolerance::Relative(dec!(0.007)),
             );
             validate(&s, &rules)
         };
@@ -1222,12 +1264,35 @@ mod tests {
         let rules = Rules::strom(d, NOW, None).laengsvergleich(
             reading(d.start(), dec!(0)),
             reading(d.end(), dec!(24)),
-            dec!(0.007),
+            Tolerance::Relative(dec!(0.007)),
         );
         assert!(
             validate(&series(d.start(), &v), &rules)
                 .skipped()
                 .contains(&Rule::Laengsvergleich)
         );
+    }
+
+    #[test]
+    fn mvp007_allows_1_49_kwh_over_a_month() {
+        let october = DayBoundary::Strom.month(2026, 10).unwrap();
+        let slots = october.intervals(Resolution::QUARTER_HOUR).count();
+        assert_eq!(slots, 96 * 31 + 4);
+        let s = series(october.start(), &vec![Some(dec!(0.1)); slots]);
+        let sum = dec!(0.1) * Decimal::from(slots);
+        let reading = |at, v| MeterReading::measured(at, v);
+        let check = |off: Decimal| {
+            let rules = Rules::strom(october, NOW, None)
+                .without_stale()
+                .laengsvergleich(
+                    reading(october.start(), dec!(0)),
+                    reading(october.end(), sum + off),
+                    Tolerance::MVP007,
+                );
+            validate(&s, &rules).by_rule(Rule::Laengsvergleich).count()
+        };
+        assert_eq!(check(dec!(1.49)), 0);
+        assert_eq!(check(dec!(-1.49)), 0);
+        assert_eq!(check(dec!(1.50)), 1);
     }
 }

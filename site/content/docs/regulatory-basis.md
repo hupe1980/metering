@@ -79,7 +79,7 @@ dieser Verordnung entsprechendem Messgerät ermittelt worden sind"* — DVGW G 6
 | Benutzungsstundenzahl | § 17 Abs. 1 StromNEV; Anlage 4 zu § 17 Abs. 2 — the Gleichzeitigkeitsgrad's two lines meet *"durch die Jahresbenutzungsdauer 2 500 Stunden"* and reach 1 at 8 760 Stunden |
 | Blindmehrarbeit | No national rule. The Freigrenze is the Netzbetreiber's, from its Preisblatt — 50 % der Wirkarbeit or `cos φ = 0,9`; both are offered, neither presumed |
 | Wertestatus, Ersatzwertbildungsverfahren, Grund | EDI@Energy **MSCONS MIG 2.5**: `QTY` (`220` Wahrer Wert, `67` Ersatzwert, `187` Prognosewert, `Z18` Vorläufiger Wert, `20` Nicht verwendbarer Wert); `STS+Z32` (`Z92` Interpolation, `Z93` Haltewert (Gas), `Z95` Historische Messwerte (Gas), `ZJ2` Statistische Methode (Strom)); `STS+Z40` (`SubstitutionReason`) |
-| Plausibilisierung, Ersatzwertverfahren | VDN *MeteringCode 2006* Anlage 7 and A8.2.2; cross-checked against § 55 Abs. 2 ElWG (AT), NL Meetcode § 5.4.3, Elexon BSCP502 § 4.1.5/§ 4.2, CPUC VEE Rev. 2.0 § 4.1 |
+| Plausibilisierung, Ersatzwertverfahren | Strom: VDE FNN Hinweis *Regelwerk zur Plausibilisierung, Ersatzwertbildung und Berechnung durch den Messwertverarbeiter (MV)* V1.0 (December 2026), Kap. 2.3.1.1 (MVP007) and 3.2.3 (MVE001–MVE015, MVE031). Gas and `Policy::metering_code`: VDN *MeteringCode 2006* Anlage 7 and A8.2.2; cross-checked against § 55 Abs. 2 ElWG (AT) and Elexon BSCP502 Appendix 4.1.5 |
 | Berechnungsformel | EDI@Energy UTILTS AHB 1.1 / MIG 1.1e (PID 25001); BDEW AWH *Beispiele von Berechnungsformeln für das Solarpaket 1* v1.1 |
 | MiSpeL | BNetzA Festlegung 618-25-02 (01.10.2026), Anlage 1 (Abgrenzungsoption) and Anlage 2 (Pauschaloption); § 21 EnFG, § 19 EEG |
 | Zeitgleichheit | EnFG § 46 Abs. 3 and 5 |

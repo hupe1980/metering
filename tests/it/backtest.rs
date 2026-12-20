@@ -20,7 +20,11 @@ fn june(value: impl Fn(usize) -> Decimal) -> (Series, Rules) {
 }
 
 fn policy() -> Policy {
-    Policy::strom(Bundesland::Be, SubstitutionReason::CommunicationFailure)
+    Policy::metering_code(
+        Sparte::Strom,
+        Bundesland::Be,
+        SubstitutionReason::CommunicationFailure,
+    )
 }
 
 fn span(series: &Series, slot: usize, quarters: usize) -> (Timestamp, Timestamp) {

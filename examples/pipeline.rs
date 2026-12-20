@@ -24,7 +24,7 @@ use jiff::civil::date;
 use metering::billing::zaehlzeit::{HT, NT, Quarter, RegisterSplit, ST, Zaehlzeitdefinition};
 use metering::series::reading::{LastgangConfig, MeterReading, to_lastgang};
 use metering::time::calendar;
-use metering::vee::substitute::{Policy, SubstitutionReason, substitute};
+use metering::vee::substitute::{Fristenkalender, Policy, SubstitutionReason, substitute};
 use metering::vee::validation::{Grade, Rules, Severity, validate};
 use metering::{
     DayBoundary, Period, Resolution, Series, billing::aggregation::aggregate,
@@ -102,9 +102,12 @@ fn main() {
 
     // ── 4. Ersatzwertbildung ─────────────────────────────────────────────────
     //
-    // Each substitute records its method, the MSCONS codes (STS+Z32, STS+Z40)
-    // and the values it was formed from.
-    let policy = Policy::strom(Bundesland::Nw, SubstitutionReason::ImplausibleValue);
+    // The VDE FNN chain. Each substitute records its procedure (MVE…), the
+    // MSCONS codes (STS+Z32, STS+Z40) and the values it was formed from.
+    let policy = Policy::strom(
+        Fristenkalender::default(),
+        SubstitutionReason::ImplausibleValue,
+    );
     let filled = substitute(&series, &report, &policy).expect("the report is this series'");
     println!(
         "4. Ersatzwerte: {} substituted, {} refused",
@@ -113,8 +116,9 @@ fn main() {
     );
     for s in &filled.substitutes {
         println!(
-            "     + {} {} {:?}/{} from {} value(s)",
+            "     + {} {} {} {:?}/{} from {} value(s)",
             s.from,
+            s.procedure.map_or("-", |p| p.as_str()),
             s.method,
             s.code,
             s.reason.code(),

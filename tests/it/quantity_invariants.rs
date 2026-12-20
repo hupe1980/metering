@@ -110,7 +110,7 @@ proptest! {
         let series = qh(measured);
         let rules = Rules::strom(base_day(), ts("2027-01-01T00:00Z"), None);
         let report = validate(&series, &rules);
-        let policy = Policy::strom(Bundesland::Be, SubstitutionReason::CommunicationFailure)
+        let policy = Policy::metering_code(metering::Sparte::Strom, Bundesland::Be, SubstitutionReason::CommunicationFailure)
             .short(SignedDuration::from_hours(short_hours));
         let filled = substitute(&series, &report, &policy).unwrap();
 
@@ -150,7 +150,7 @@ proptest! {
     ) {
         let series = qh(measured);
         let report = validate(&series, &Rules::strom(base_day(), ts("2027-01-01T00:00Z"), None));
-        let policy = Policy::strom(Bundesland::Be, SubstitutionReason::CommunicationFailure)
+        let policy = Policy::metering_code(metering::Sparte::Strom, Bundesland::Be, SubstitutionReason::CommunicationFailure)
             .short(SignedDuration::from_hours(24));
         let filled = substitute(&series, &report, &policy).unwrap();
         for s in filled.substitutes.iter().filter(|s| s.method == Method::Interpolation) {

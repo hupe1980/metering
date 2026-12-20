@@ -25,7 +25,9 @@
 //! not their limits — A7.2 lists the *"Längsvergleich (Vergleich der
 //! Lastgangsumme in einem Zeitraum mit der zugehörigen
 //! Zählerstandsdifferenz)"*; the limits are [`Rules`] parameters with presets
-//! per [`Sparte`], and the Längsvergleich takes [`Tolerance::MVP007`].
+//! per [`Sparte`], and the Längsvergleich takes [`Tolerance::MVP007`]. The
+//! checks of the VDE FNN Hinweis are named by [`Plausibility`], which says the
+//! rule that runs each.
 //!
 //! ```rust
 //! use metering::prelude::*;
@@ -591,6 +593,116 @@ impl std::fmt::Display for Tolerance {
             Self::Absolute(amount) => write!(f, "{amount}"),
         }
     }
+}
+
+/// A plausibility check of the VDE FNN Hinweis for the Messwertverarbeiter
+/// (V1.0, December 2026): every `MVP` id, so a stored result can name the check.
+///
+/// [`rule`](Self::rule) is the [`Rule`] that runs it, where one does. The
+/// others need an input [`validate`] does not take — a device state with its
+/// removal or Sperrzählerstand (`MVP002`–`MVP005`), a Korrekturenergiemenge
+/// (`MVP006`), the readings of both Messstellenbetreiber at a change
+/// (`MVP010`) — or have no limit yet: `MVP008` and `MVP009`, *"wird eine
+/// maximale Abweichung nach Einführung von iRLM ergänzt"*. A negative
+/// difference the Messwertverarbeiter forms (`MVP011`) is what
+/// [`to_lastgang`](crate::series::reading::to_lastgang) refuses as a
+/// backwards register.
+///
+/// ```rust
+/// use metering::vee::validation::{Plausibility, Rule};
+///
+/// let check: Plausibility = "MVP007".parse()?;
+/// assert_eq!(check.rule(), Some(Rule::Laengsvergleich));
+/// assert_eq!(check.clause(), "Kap. 2.3.1.1");
+/// assert_eq!(Plausibility::LaengsvergleichMs.rule(), None);
+/// # Ok::<(), metering::error::ParseError>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Plausibility {
+    /// `MVP001` — every expected value arrived from the Messstellenbetreiber.
+    Complete,
+    /// `MVP002` — a stillgelegt device's Lastgang holds only zeros.
+    LoadDecommissioned,
+    /// `MVP003` — a gesperrt device's Lastgang holds only zeros.
+    LoadBlocked,
+    /// `MVP004` — after a stillgelegt device's removal, every reading equals the removal reading.
+    ReadingDecommissioned,
+    /// `MVP005` — a gesperrt device's Entsperrzählerstand equals its Sperrzählerstand.
+    ReadingBlocked,
+    /// `MVP006` — a Korrekturenergiemenge is not zero.
+    CorrectionEnergy,
+    /// `MVP007` — the Längsvergleich, low voltage: at most 1,49 kWh a month ([`Tolerance::MVP007`]).
+    LaengsvergleichNs,
+    /// `MVP008` — the Längsvergleich, medium voltage: limit announced, not stated.
+    LaengsvergleichMs,
+    /// `MVP009` — the Längsvergleich, high and extra-high voltage: limit announced, not stated.
+    LaengsvergleichHs,
+    /// `MVP010` — at a change of Messstellenbetreiber, the old end and the new start reading agree.
+    MsbChange,
+    /// `MVP011` — a difference the Messwertverarbeiter forms is not negative.
+    NegativeEnergy,
+}
+
+impl Plausibility {
+    /// Every check, in the order of the Hinweis.
+    pub const ALL: [Self; 11] = [
+        Self::Complete,
+        Self::LoadDecommissioned,
+        Self::LoadBlocked,
+        Self::ReadingDecommissioned,
+        Self::ReadingBlocked,
+        Self::CorrectionEnergy,
+        Self::LaengsvergleichNs,
+        Self::LaengsvergleichMs,
+        Self::LaengsvergleichHs,
+        Self::MsbChange,
+        Self::NegativeEnergy,
+    ];
+
+    /// The `MVP` id; the `serde` tag and [`FromStr`](std::str::FromStr) input.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Complete => "MVP001",
+            Self::LoadDecommissioned => "MVP002",
+            Self::LoadBlocked => "MVP003",
+            Self::ReadingDecommissioned => "MVP004",
+            Self::ReadingBlocked => "MVP005",
+            Self::CorrectionEnergy => "MVP006",
+            Self::LaengsvergleichNs => "MVP007",
+            Self::LaengsvergleichMs => "MVP008",
+            Self::LaengsvergleichHs => "MVP009",
+            Self::MsbChange => "MVP010",
+            Self::NegativeEnergy => "MVP011",
+        }
+    }
+
+    /// The chapter of the Hinweis that states it.
+    #[must_use]
+    pub const fn clause(self) -> &'static str {
+        match self {
+            Self::Complete => "Kap. 2.2.1",
+            Self::NegativeEnergy => "Kap. 2.3.2.1",
+            _ => "Kap. 2.3.1.1",
+        }
+    }
+
+    /// The [`Rule`] of [`validate`] that runs this check: `GAP` for `MVP001`
+    /// (a slot of the declared period without a value), `LAENGSVERGLEICH` for
+    /// `MVP007` with [`Tolerance::MVP007`]; `None` for the rest.
+    #[must_use]
+    pub const fn rule(self) -> Option<Rule> {
+        match self {
+            Self::Complete => Some(Rule::Gap),
+            Self::LaengsvergleichNs => Some(Rule::Laengsvergleich),
+            _ => None,
+        }
+    }
+}
+
+crate::ids::codes::string_codes! {
+    Plausibility;
 }
 
 /// Check `series` against `rules`.

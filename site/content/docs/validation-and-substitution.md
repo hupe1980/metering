@@ -1,6 +1,6 @@
 +++
 title = "Validation and substitution"
-description = "Plausibilisierung, Ersatzwertbildung and the Eichfrist: validation rules and grade, substitution after the VDE FNN chain (MVE001–MVE015) with MSCONS codes, a backtest that measures substitutes against hidden values, and until when a meter's values may be billed (MessEV §§ 34, 35, Anlage 7)."
+description = "Plausibilisierung, Ersatzwertbildung and the Eichfrist: validation rules and grade, substitution after the VDE FNN chains for the Lastgang (MVE001–MVE015) and the register reading (MVE016–MVE029) with MSCONS codes, a backtest that measures substitutes against hidden values, and until when a meter's values may be billed (MessEV §§ 34, 35, Anlage 7)."
 weight = 6
 aliases = ["/docs/validation/", "/docs/substitute-values/"]
 [extra]
@@ -34,6 +34,20 @@ group = "Tasks"
 
 The basis is VDN *MeteringCode 2006*, Anlage 7. It names the checks, not their
 limits, so every threshold is a setter on `Rules` with a documented preset.
+
+**The VDE FNN checks.** `Plausibility` names the eleven `MVP` ids of the
+Hinweis for the Messwertverarbeiter, so a stored result can say which check it
+is; `Plausibility::rule` gives the `Rule` that runs it:
+
+| `Plausibility` | Kap. | Check | Here |
+|---|---|---|---|
+| `MVP001` | 2.2.1 | every expected value arrived | `Gap` |
+| `MVP002`–`MVP005` | 2.3.1.1 | zeros under a stillgelegt or gesperrt device; its removal or Sperrzählerstand held | not run: needs the device state and its readings |
+| `MVP006` | 2.3.1.1 | a Korrekturenergiemenge is not zero | not run: no Korrekturenergiemenge is modelled |
+| `MVP007` | 2.3.1.1 | Längsvergleich, low voltage, 1,49 kWh a month | `Laengsvergleich` with `Tolerance::MVP007` |
+| `MVP008`, `MVP009` | 2.3.1.1 | Längsvergleich, medium and high voltage | the Hinweis states no limit yet: *"wird eine maximale Abweichung nach Einführung von iRLM ergänzt"* |
+| `MVP010` | 2.3.1.1 | old and new MSB's readings agree at a change | not run: needs both readings |
+| `MVP011` | 2.3.2.1 | a difference the MV forms is not negative | `to_lastgang` refuses a backwards register as an `Anomaly` |
 
 **Grade**: `A` no findings, `B` warnings only, `C` errors (repairable by
 substitution), `F` anything blocking. `Report::evaluated` lists the rules that
@@ -114,6 +128,88 @@ VDE-AR-N 4400. The first procedure that applies fills the gap:
   an earlier priority formed are not.
 - **An edge gap of up to 7 values**, which cannot be interpolated, goes to
   Prio 5.2 like a longer one.
+
+### Strom register readings: the Zählerstand chain
+
+`substitute_readings(&readings, &needed, &ReadingPolicy::strom(reason))` forms
+every reading of one register missing at an instant market communication needs,
+by Kap. 3.2.4 of the same Hinweis. A reading present at a needed instant is
+kept, an implausible one too: the Hinweis reclaims it and forms no substitute.
+
+| Prio | `Procedure` | Input | Forms |
+|---|---|---|---|
+| 1 | `MVE016`, `MVE017` | `decommissioned(removal)`, `blocked(sperre, until)` | the removal reading from its instant on; the Sperrzählerstand up to `until` |
+| 3 | `MVE019` | `tariff_sum(registers)` | the sum of an iMS's multi-tariff registers at the instant, Fehlerregister included |
+| 3 | `MVE020`, `MVE021` | `tariff_advance(registers)` | an mME reading: the last one plus the advance of the tariff sum, else the next less it |
+| 4 | `MVE022`, `MVE023` | `load(lastgang)` | the last reading plus the Lastgang energy since, else the next less the energy until it |
+| 5 | `MVE024` | — | at most 7 missing readings between two (`short`), linearly by position |
+| 6.1 | `MVE025`, `MVE026` | — | the daily average of readings more than 90 and at most 366 days apart, per day |
+| 6.2 | `MVE027`, `MVE028` | `forecast(from, annual)` | the Jahresenergieprognose's daily share, per day |
+| 7 | `MVE029` | `new_plant()` | zero, for a new plant's first reading |
+| — | `MVE031` | — | the previous value (*Null-Differenz*); with none, the instant is refused |
+
+```rust
+use jiff::civil::date;
+use metering::dec;
+use metering::prelude::*;
+use metering::series::reading::MeterReading;
+use metering::vee::substitute::{Procedure, ReadingPolicy, SubstitutionReason, substitute_readings};
+
+// The Hinweis's example: a forecast of 19 000 kWh for 2025, the reading of
+// 1 October known, 1 September missing — 2203,802 − 30 × 19000/365.
+let midnight = |d| DayBoundary::Strom.day(d).unwrap().start();
+let known = [MeterReading::measured(midnight(date(2025, 10, 1)), dec!(2203.802))];
+let policy = ReadingPolicy::strom(SubstitutionReason::CommunicationFailure)
+    .forecast(date(2025, 1, 1), dec!(19000))?;
+let filled = substitute_readings(&known, &[midnight(date(2025, 9, 1))], &policy)?;
+assert_eq!(filled.substitutes[0].procedure, Procedure::ReadingForecastAfter); // MVE028
+assert_eq!(filled.substitutes[0].value.round_dp(3), dec!(642.158));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+- **Before, then after**, as for the Lastgang: each procedure forms from the
+  reading before (*fehlender Endwert*), else from the one after (*fehlender
+  Anfangswert*), a negative result taken as zero where the Hinweis says so
+  (`MVE021`, `MVE026`, `MVE028`).
+- **Only the MSB's readings** anchor: a formed reading is never the base of
+  another, and a formed reading outside the billable readings around it is
+  not used — the next procedure tries, as the Hinweis asks of a formed value a
+  later MSB value undercuts.
+- **The Lastgang** is complete first (Kap. 3.2.1); `MVE022` needs every slot
+  between the two instants billable. Multi-tariff registers need every
+  register at each instant read, and an OBIS code each.
+
+**Where the Hinweis is silent or ambiguous**, the crate reads it this way:
+
+- **90 days.** The body of Prio 6.1 says *"mindestens 90 Tagen"*, the
+  headings *">90 Tage"* and *"≤90 Tage"*. The headings agree, so exactly 90
+  days is Prio 6.2.
+- **The Ermittlungszeitraum** runs from the anchor reading at most 366 days
+  away from the gap, to the farthest reading inside it.
+- **Interpolation is by position**: the Hinweis's example divides October to
+  February into equal quarters though the months differ in length.
+- **Days are calendar days** of German time; 1 March to 1 April 2026 is 31
+  days across the clock change, as the example counts.
+- **The forecast's share** of a day is that calendar year's forecast over its
+  days; a span across a new year or a new forecast is summed per part, and
+  rounded once at the end (the example's *"52,054"* is cut for print: its
+  results need 19000/365 unrounded).
+- **The forecast example** has readings 151 days apart, so its own text
+  selects Prio 6.1. The text wins: the table alone gives `MVE026` 0 and
+  `MVE025` 17087,940. With a Sperre in the window, which rules Prio 6.1 out,
+  it gives the printed 642,158 and 16166,429.
+
+### What the crate names but does not form
+
+`Procedure` holds every `MVE` id of the Hinweis, so a value another
+Messwertverarbeiter formed can be read and written. Some ids are named but
+never formed here: `MVE003` and `MVE018` relabel a provisional value whose
+deadline expired — yours to apply. `MVE030` (a Pauschalanlage's
+Korrekturenergiemenge, Kap. 3.2.5), `MVE032` (the highest Leistungswert,
+Kap. 3.2.7) and `MVE033`–`MVE040` (a negative energy, a missing formula,
+parameter or datum, Kap. 4 and 5) work on the Netzbetreiber's formulas, which
+the crate does not hold. `Procedure::method` says how each is reported;
+`Method::Calculated` has no `STS+Z32` code.
 
 ### Gas: the MeteringCode chain
 

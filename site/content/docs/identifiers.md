@@ -1,6 +1,6 @@
 +++
 title = "Identifiers"
-description = "MaLo-ID, MeLo-ID, BDEW-Codenummer, EIC and OBIS as types: parsed at the boundary, check characters verified, one canonical string each."
+description = "MaLo-ID, MeLo-ID, NeLo-ID, LoBü-ID, BDEW-Codenummer, EIC and OBIS as types: parsed at the boundary, check characters verified, one canonical string each."
 weight = 5
 [extra]
 group = "Concepts"
@@ -13,7 +13,9 @@ Parse at the boundary.
 |---|---|---|---|
 | `MaloId` | Marktlokation, 11 digits | check digit, enforced | BDEW Anwendungshilfe *Die neue Marktlokations-Identifikationsnummer* v1.0, § 3.2 |
 | `MeloId` | Messlokation = Zählpunktbezeichnung, 33 characters | structure only — there is no check digit | VDE-AR-N 4400 / DVGW G 2000 |
-| `BdewCode` | Marktpartner-ID, 13 digits | BDEW or GS1 check digit, reported | BDEW *Identifikatoren in der Marktkommunikation* v1.2, § 2.2, § 6.1 |
+| `NeloId` | Netzlokation, `E` + 10 characters | ASCII check digit, enforced | BDEW *Identifikatoren in der Marktkommunikation* v1.3, § 4, § 9.2 |
+| `LokationsbuendelId` | Lokationsbündel (LoBü-ID), `G` + 10 characters | ASCII check digit, enforced | BDEW *Identifikatoren in der Marktkommunikation* v1.3, § 7, § 9.2 |
+| `BdewCode` | Marktpartner-ID, 13 digits | BDEW or GS1 check digit, reported | BDEW *Identifikatoren in der Marktkommunikation* v1.3, § 2.2, § 9.1 |
 | `Eic` | ENTSO-E Energy Identification Code, 16 characters | check character, enforced | EIC Reference Manual § 5.1 |
 | `ObisCode` | measurement channel `A-B:C.D.E` | value groups | EDI@Energy *Codeliste der OBIS-Kennzahlen und Medien* 2.5c |
 
@@ -48,6 +50,28 @@ let melo: MeloId = "DE00056266802AO6G56M11SN51G21M24S".parse().unwrap();
 assert_eq!(melo.country(), "DE");
 assert_eq!(melo.netzbetreiber_nr(), "000562");
 assert!("not a zaehlpunkt".parse::<MeloId>().is_err());
+```
+
+## NeLo-ID and LoBü-ID
+
+A NeLo-ID names a Netzlokation, a LoBü-ID a Lokationsbündel. Both are a
+code-type letter (`E`, `G`), nine of `0–9`/`A–Z` and a check digit by the
+*ASCII-Verfahren*: a letter counts as its ASCII code (`E` = 69), odd positions
+once, even positions twice, to the next multiple of ten. It is not the MaLo-ID's
+procedure, which takes digits only. From 1 October 2027 every Netzlokation
+carries a NeLo-ID and the Lokationsbündel of GPKE Teil 1 Kap. 3.7 applies
+(BNetzA BK6-24-210-1, Tenorziffer 9 c and d).
+
+```rust
+use metering::{LokationsbuendelId, NeloId};
+
+// (69 + 1 + 7 + 5 + 9) + 2 × (1 + 3 + 3 + 5 + 2) = 119 → check digit 1.
+let nelo: NeloId = "E1137355921".parse().unwrap();
+assert_eq!(nelo.check_digit(), 1);
+assert!("E1137355920".parse::<NeloId>().is_err());
+
+// The code type tells the two apart.
+assert!("E1137355921".parse::<LokationsbuendelId>().is_err());
 ```
 
 ## BDEW-Codenummer

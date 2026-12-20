@@ -327,6 +327,12 @@ fn ids_tags_are_pinned() {
     round_trip(malo);
     assert!(serde_json::from_str::<MaloId>(r#""41373559240""#).is_err());
 
+    let nelo: metering::NeloId = "E1137355921".parse().unwrap();
+    assert_eq!(json(&nelo), r#""E1137355921""#);
+    round_trip(nelo);
+    assert!(serde_json::from_str::<metering::NeloId>(r#""E1137355920""#).is_err());
+    assert!(serde_json::from_str::<metering::LokationsbuendelId>(r#""E1137355921""#).is_err());
+
     let melo: MeloId = "DE00056266802AO6G56M11SN51G21M24S".parse().unwrap();
     assert_eq!(json(&melo), r#""DE00056266802AO6G56M11SN51G21M24S""#);
     round_trip(melo);

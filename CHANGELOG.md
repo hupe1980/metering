@@ -4,6 +4,47 @@ All notable changes to `metering` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the crate follows
 semver, with the `serde` representation explicitly in scope (see the crate docs).
 
+## [0.39.0] — 2026-12-20
+
+### Changed
+
+- **Breaking:** `Procedure` names every MVE id of the VDE FNN Hinweis for the
+  Messwertverarbeiter, MVE001 to MVE040, in id order, each with its `clause()`
+  and `method()`. The new variants sit between the old ones, so the derived
+  `Ord`, the discriminants and `Procedure::ALL` change. Ids the crate does not
+  form (MVE030, MVE032–MVE040) are named so a value received from another
+  Messwertverarbeiter can be read; no `Policy` produces them.
+- **Breaking:** `Method::Calculated`, a value formed from other registers or
+  series (MVE019–MVE023, MVE032, MVE033, MVE035, MVE036, MVE038). MSCONS has no
+  `STS+Z32` code for it, so `market_code()` is `None`. `Method::ALL` has five
+  entries.
+- The Lok-und-Waggon check digit is cited as AWH *Identifikatoren in der
+  Marktkommunikation* v1.3 § 9.1 (was § 6.1). The text claiming the NeLo-ID
+  shares it is removed: the NeLo-ID uses the ASCII procedure of § 9.2.
+
+### Added
+
+- `vee::substitute::substitute_readings` fills missing Strom register readings
+  after the Zählerstand chain of the FNN Hinweis (Kap. 3.2.4, MVE016–MVE029),
+  then holds the last value (MVE031). The `ReadingPolicy` carries the inputs
+  the Hinweis names but does not state: removal and Sperre readings, the tariff
+  registers, the Lastgang, the Jahresenergieprognose and a new plant. Each
+  `ReadingSubstitute` carries its `Procedure` and the readings it was formed
+  from. An instant no step can fill, or whose value would fall outside the
+  neighbouring MSB readings or below zero, is refused, not clamped. The four
+  worked examples of Kap. 3.2.4 are reproduced in the tests. The forecast
+  example's table selects Prio 6.1 by the Hinweis's own text; its printed
+  figures follow once a Sperre rules Prio 6.1 out.
+- `PolicyError::UnnamedRegister`: a tariff register without an OBIS code
+  cannot be summed or advanced.
+- `vee::validation::Plausibility`, the MVP ids MVP001 to MVP011 with their
+  clause; `rule()` names the crate's `Rule` where one runs the check (MVP001,
+  MVP007).
+- `NeloId` and `LokationsbuendelId`: the NeLo-ID (`E` + 9 + check digit) and the
+  LoBü-ID (`G` + 9 + check digit) of AWH *Identifikatoren* v1.3 § 4 and § 7,
+  with the ASCII check digit of § 9.2. BNetzA BK6-24-210-1 requires both from
+  1 October 2027. They parse, display and serialise like `MaloId`.
+
 ## [0.38.0] — 2026-12-20
 
 ### Changed

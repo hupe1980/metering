@@ -67,8 +67,12 @@
 
 mod backtest;
 mod fnn;
+mod readings;
 pub use backtest::{BacktestError, Masked, backtest};
 pub use fnn::{DeviceState, Fristenkalender, Procedure};
+pub use readings::{
+    FilledReadings, ReadingPolicy, ReadingSubstitute, ReadingsError, substitute_readings,
+};
 
 use std::collections::BTreeMap;
 
@@ -93,19 +97,25 @@ pub enum Method {
     Interpolation,
     /// Mean of the same slot on the previous days of the same day class.
     Vergleichswert,
-    /// The last measured value, held (gas only).
+    /// A value held: the last measured value of a gas series (`Z93`), or the
+    /// removal or Sperrzählerstand of a register.
     Hold,
-    /// Zero — a confirmed supply interruption.
+    /// Zero — a confirmed supply interruption, a stated device state, or no
+    /// other procedure.
     Zero,
+    /// Computed from other registers, the Lastgang or a formula; no `STS+Z32`
+    /// code names it.
+    Calculated,
 }
 
 impl Method {
     /// Every method, in declaration order.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Interpolation,
         Self::Vergleichswert,
         Self::Hold,
         Self::Zero,
+        Self::Calculated,
     ];
 
     /// Stable code; the `serde` tag and [`FromStr`](std::str::FromStr) input.
@@ -116,11 +126,13 @@ impl Method {
             Self::Vergleichswert => "VERGLEICHSWERT",
             Self::Hold => "HOLD",
             Self::Zero => "ZERO",
+            Self::Calculated => "CALCULATED",
         }
     }
 
     /// The `STS+Z32` code of this method in `sparte` (see the [module table](self));
-    /// `None` for [`Method::Zero`] and for Wärme or Wasser, which the MIG does not code.
+    /// `None` for [`Method::Zero`], [`Method::Calculated`], a Strom
+    /// [`Method::Hold`], and for Wärme or Wasser, which the MIG does not code.
     #[must_use]
     pub const fn market_code(self, sparte: Sparte) -> Option<&'static str> {
         match (self, sparte) {
@@ -408,6 +420,12 @@ pub enum PolicyError {
     /// An annual forecast below zero.
     #[error("the annual forecast {0} is negative")]
     NegativeForecast(Decimal),
+    /// A multi-tariff reading names no register.
+    #[error("the multi-tariff reading at {at} has no OBIS code")]
+    UnnamedRegister {
+        /// Its instant.
+        at: Timestamp,
+    },
     /// The end reading is not after the start reading.
     #[error("the anchor's end reading at {end} is not after its start at {start}")]
     AnchorReversed {
@@ -461,7 +479,25 @@ pub struct Policy {
 
 impl Policy {
     /// The Strom chain of the VDE FNN Hinweis, with the caller's Fristenkalender.
-    /// Interpolates up to 7 quarter-hours (`MVE008`).
+    /// Interpolates up to 7 quarter-hours (`MVE008`); the chain is in
+    /// [`Procedure`].
+    ///
+    /// **Before and after.** A gap is filled from the values before it (a
+    /// *fehlender Endwert*), and from those after it only where the values
+    /// before do not serve (a *fehlender Anfangswert*) — *"Die Lücke wird bei
+    /// \[MVE013\] wie ein „fehlender Endwert" oder bei \[MVE014\] wie ein
+    /// „fehlender Anfangswert" betrachtet."*
+    ///
+    /// **Lastgang and Einspeisegang.** The Einspeisegang rules apply when the
+    /// series' channel names the export direction; otherwise the Lastgang
+    /// rules: *"Wird im nachfolgenden Dokument der Begriff „Lastgang"
+    /// verwendet, sind die Aussagen im nachfolgenden Dokument gleichbedeutend
+    /// für den Einspeisegang gültig, sofern nicht abweichend beschrieben."*
+    ///
+    /// **The holidays** are the caller's [`Fristenkalender`]: the Hinweis
+    /// names the BDEW-Fristenkalender (*"ausgenommen einer der beiden Tage ist
+    /// nach dem BDEW-Fristenkalender ein Feiertag"*) and does not state its
+    /// days.
     #[must_use]
     pub const fn strom(calendar: Fristenkalender, reason: SubstitutionReason) -> Self {
         Self {

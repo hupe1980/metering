@@ -1,4 +1,4 @@
-//! The Lastgang chain of the VDE FNN Hinweis for the Messwertverarbeiter — see [`Procedure`].
+//! The VDE FNN Hinweis for the Messwertverarbeiter: its procedure ids and the Lastgang chain — see [`Procedure`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,15 +20,18 @@ const MIN_DAYS: usize = 7;
 /// How far Prio 5.2 walks weekly for a Lastgang shape: *"bis zu 4 Wochen"*.
 const WEEKS: i64 = 4;
 
-/// The Lastgang chain of the VDE FNN Hinweis *Regelwerk zur Plausibilisierung,
+/// A procedure of the VDE FNN Hinweis *Regelwerk zur Plausibilisierung,
 /// Ersatzwertbildung und Berechnung durch den Messwertverarbeiter (MV)*, V1.0,
-/// December 2026 — [`Policy::strom`](super::Policy::strom).
+/// December 2026: every `MVE` id it introduces as *"marktkommunikationstaugliche
+/// IDs zur Identifikation der Verfahren"*.
 ///
 /// The Hinweis supplements VDE-AR-N 4400 and binds the Messwertverarbeiter:
 /// *"Das vorliegende VDE FNN-Hinweis-Dokument ergänzt die Anwendungsregel
 /// VDE-AR-N 4400 (Metering Code). Die Vorgaben sind von der Marktrolle
-/// Messwertverarbeiter (MV) umzusetzen."* Each substitute carries the
-/// [`Procedure`] id that formed it.
+/// Messwertverarbeiter (MV) umzusetzen."*
+///
+/// **The Lastgang chain** (Kap. 3.2.3, [`Policy::strom`](super::Policy::strom))
+/// fills slots; each [`Substitute`](super::Substitute) carries the id:
 ///
 /// | Prio | Kap. | Procedure | When |
 /// |---|---|---|---|
@@ -40,31 +43,20 @@ const WEEKS: i64 = 4;
 /// | 5.3 | 3.2.3.5 | `MVE015` | otherwise, with an annual forecast: spread evenly |
 /// | — | 3.2.6 | `MVE031` | *"Ist keines der vorherigen Verfahren … anwendbar, ist ein Nullwert"* |
 ///
-/// `MVE003` (a provisional value whose deadline expired becomes the substitute)
-/// relabels a value the caller holds; nothing here forms it.
+/// **The Zählerstand chain** (Kap. 3.2.4, [`substitute_readings`](super::substitute_readings))
+/// forms missing register readings, `MVE016`–`MVE029` and the Null-Differenz
+/// `MVE031`; [`ReadingPolicy`](super::ReadingPolicy) has the table.
 ///
-/// **Before and after.** A gap is filled from the values before it (a
-/// *fehlender Endwert*), and from those after it only where the values before do
-/// not serve (a *fehlender Anfangswert*) — *"Die Lücke wird bei \[MVE013\] wie ein
-/// „fehlender Endwert" oder bei \[MVE014\] wie ein „fehlender Anfangswert"
-/// betrachtet."*
-///
-/// **Lastgang and Einspeisegang.** The Einspeisegang rules apply when the
-/// series' channel names the export direction; otherwise the Lastgang rules:
-/// *"Wird im nachfolgenden Dokument der Begriff „Lastgang" verwendet, sind die
-/// Aussagen im nachfolgenden Dokument gleichbedeutend für den Einspeisegang
-/// gültig, sofern nicht abweichend beschrieben."*
-///
-/// **The holidays** are the caller's [`Fristenkalender`]: the Hinweis names the
-/// BDEW-Fristenkalender (*"ausgenommen einer der beiden Tage ist nach dem
-/// BDEW-Fristenkalender ein Feiertag"*) and does not state its days.
+/// **Named, not formed.** `MVE003` and `MVE018` relabel a provisional value
+/// the caller holds once its deadline expired. `MVE030` (the Pauschalanlage's
+/// Korrekturenergiemenge), `MVE032` (the highest Leistungswert) and
+/// `MVE033`–`MVE040` (a negative energy, a missing formula, parameter or datum:
+/// Kap. 4 and 5) are calculations over the Messwertverarbeiter's formulas,
+/// which this crate does not hold. They are here so a value another system
+/// formed can be read and written.
 ///
 /// Where the Hinweis is silent or ambiguous, the crate's readings are listed in
 /// the [validation and substitution guide](https://hupe1980.github.io/metering/docs/validation-and-substitution/#strom-the-vde-fnn-chain).
-///
-/// An Ersatzwertbildungsverfahren of the Lastgang chapter (Kap. 3.2.3) and
-/// the Nullwert of Kap. 3.2.6 — the `MVE` ids the Hinweis introduces as
-/// *"marktkommunikationstaugliche IDs zur Identifikation der Verfahren"*.
 ///
 /// ```rust
 /// use metering::vee::substitute::{Method, Procedure};
@@ -73,6 +65,7 @@ const WEEKS: i64 = 4;
 /// assert_eq!(p, Procedure::Interpolation);
 /// assert_eq!(p.method(), Method::Interpolation);
 /// assert_eq!(p.clause(), "Kap. 3.2.3.4");
+/// assert_eq!(Procedure::LoadBefore.clause(), "Kap. 3.2.4.4");
 /// # Ok::<(), metering::error::ParseError>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -108,13 +101,61 @@ pub enum Procedure {
     DailyAverageAfter,
     /// `MVE015` — the Netzbetreiber's annual forecast, evenly.
     AnnualForecast,
-    /// `MVE031` — no other procedure applies: zero.
+    /// `MVE016` — the device is stillgelegt: the reading at its removal, from then on.
+    ReadingDecommissioned,
+    /// `MVE017` — the device is gesperrt: the Sperrzählerstand, up to the day before unblocking.
+    ReadingBlocked,
+    /// `MVE018` — a provisional reading whose deadline expired is the substitute.
+    ReadingProvisionalExpired,
+    /// `MVE019` — the sum of the multi-tariff registers at the same instant (iMS).
+    TariffSum,
+    /// `MVE020` — the last reading plus the advance of the multi-tariff sum (mME, missing end value).
+    TariffAdvanceBefore,
+    /// `MVE021` — the next reading less the advance of the multi-tariff sum (mME, missing start value).
+    TariffAdvanceAfter,
+    /// `MVE022` — the last reading plus the Lastgang energy since.
+    LoadBefore,
+    /// `MVE023` — the next reading less the Lastgang energy until it.
+    LoadAfter,
+    /// `MVE024` — linear interpolation over at most 7 missing readings.
+    ReadingInterpolation,
+    /// `MVE025` — the last reading plus the daily average of more than 90 days, per day.
+    ReadingDailyAverageBefore,
+    /// `MVE026` — the next reading less the daily average of more than 90 days, per day.
+    ReadingDailyAverageAfter,
+    /// `MVE027` — the last reading plus the annual forecast's daily share, per day.
+    ReadingForecastBefore,
+    /// `MVE028` — the next reading less the annual forecast's daily share, per day.
+    ReadingForecastAfter,
+    /// `MVE029` — a new plant's missing first reading: zero.
+    NewPlant,
+    /// `MVE030` — a Pauschalanlage's missing Korrekturenergiemenge: the annual forecast's daily share.
+    FlatRateForecast,
+    /// `MVE031` — no other procedure applies: zero, or for a reading the previous value (Null-Differenz).
     Zero,
+    /// `MVE032` — a Leistungswert: the highest of the Lastgang in the period.
+    PeakDemand,
+    /// `MVE033` — a negative energy: as the formula states.
+    NegativeByFormula,
+    /// `MVE034` — a negative energy the formula does not resolve: zero.
+    NegativeZero,
+    /// `MVE035` — no applicable formula, a Pauschalanlage: its own values.
+    NoFormulaFlatRate,
+    /// `MVE036` — no applicable formula, one meter in the Messkonzept: its values.
+    NoFormulaSingleMeter,
+    /// `MVE037` — no applicable formula otherwise: zero.
+    NoFormulaZero,
+    /// `MVE038` — a missing formula parameter: as the formula states.
+    NoParameterByFormula,
+    /// `MVE039` — a missing formula parameter the formula does not resolve: zero.
+    NoParameterZero,
+    /// `MVE040` — any other missing datum: zero.
+    NoDataZero,
 }
 
 impl Procedure {
     /// Every procedure, in the order of the Hinweis.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 40] = [
         Self::Decommissioned,
         Self::Blocked,
         Self::ProvisionalExpired,
@@ -130,7 +171,31 @@ impl Procedure {
         Self::DailyAverageBefore,
         Self::DailyAverageAfter,
         Self::AnnualForecast,
+        Self::ReadingDecommissioned,
+        Self::ReadingBlocked,
+        Self::ReadingProvisionalExpired,
+        Self::TariffSum,
+        Self::TariffAdvanceBefore,
+        Self::TariffAdvanceAfter,
+        Self::LoadBefore,
+        Self::LoadAfter,
+        Self::ReadingInterpolation,
+        Self::ReadingDailyAverageBefore,
+        Self::ReadingDailyAverageAfter,
+        Self::ReadingForecastBefore,
+        Self::ReadingForecastAfter,
+        Self::NewPlant,
+        Self::FlatRateForecast,
         Self::Zero,
+        Self::PeakDemand,
+        Self::NegativeByFormula,
+        Self::NegativeZero,
+        Self::NoFormulaFlatRate,
+        Self::NoFormulaSingleMeter,
+        Self::NoFormulaZero,
+        Self::NoParameterByFormula,
+        Self::NoParameterZero,
+        Self::NoDataZero,
     ];
 
     /// The `MVE` id; the `serde` tag and [`FromStr`](std::str::FromStr) input.
@@ -152,7 +217,31 @@ impl Procedure {
             Self::DailyAverageBefore => "MVE013",
             Self::DailyAverageAfter => "MVE014",
             Self::AnnualForecast => "MVE015",
+            Self::ReadingDecommissioned => "MVE016",
+            Self::ReadingBlocked => "MVE017",
+            Self::ReadingProvisionalExpired => "MVE018",
+            Self::TariffSum => "MVE019",
+            Self::TariffAdvanceBefore => "MVE020",
+            Self::TariffAdvanceAfter => "MVE021",
+            Self::LoadBefore => "MVE022",
+            Self::LoadAfter => "MVE023",
+            Self::ReadingInterpolation => "MVE024",
+            Self::ReadingDailyAverageBefore => "MVE025",
+            Self::ReadingDailyAverageAfter => "MVE026",
+            Self::ReadingForecastBefore => "MVE027",
+            Self::ReadingForecastAfter => "MVE028",
+            Self::NewPlant => "MVE029",
+            Self::FlatRateForecast => "MVE030",
             Self::Zero => "MVE031",
+            Self::PeakDemand => "MVE032",
+            Self::NegativeByFormula => "MVE033",
+            Self::NegativeZero => "MVE034",
+            Self::NoFormulaFlatRate => "MVE035",
+            Self::NoFormulaSingleMeter => "MVE036",
+            Self::NoFormulaZero => "MVE037",
+            Self::NoParameterByFormula => "MVE038",
+            Self::NoParameterZero => "MVE039",
+            Self::NoDataZero => "MVE040",
         }
     }
 
@@ -174,19 +263,59 @@ impl Procedure {
             | Self::DailyAverageBefore
             | Self::DailyAverageAfter
             | Self::AnnualForecast => "Kap. 3.2.3.5",
+            Self::ReadingDecommissioned | Self::ReadingBlocked => "Kap. 3.2.4.1",
+            Self::ReadingProvisionalExpired => "Kap. 3.2.4.2",
+            Self::TariffSum | Self::TariffAdvanceBefore | Self::TariffAdvanceAfter => {
+                "Kap. 3.2.4.3"
+            }
+            Self::LoadBefore | Self::LoadAfter => "Kap. 3.2.4.4",
+            Self::ReadingInterpolation => "Kap. 3.2.4.5",
+            Self::ReadingDailyAverageBefore
+            | Self::ReadingDailyAverageAfter
+            | Self::ReadingForecastBefore
+            | Self::ReadingForecastAfter => "Kap. 3.2.4.6",
+            Self::NewPlant => "Kap. 3.2.4.7",
+            Self::FlatRateForecast => "Kap. 3.2.5",
             Self::Zero => "Kap. 3.2.6",
+            Self::PeakDemand => "Kap. 3.2.7",
+            Self::NegativeByFormula | Self::NegativeZero => "Kap. 4",
+            Self::NoFormulaFlatRate | Self::NoFormulaSingleMeter | Self::NoFormulaZero => {
+                "Kap. 5.1"
+            }
+            Self::NoParameterByFormula | Self::NoParameterZero => "Kap. 5.2",
+            Self::NoDataZero => "Kap. 5.3",
         }
     }
 
     /// The [`Method`] it is reported under in `STS+Z32`. The MIG's `ZJ2`
     /// *Statistische Methode* is the Vergleichswertverfahren *"mit Teilschritten
     /// Wertebestimmung, Ersatzprofilbestimmung und Skalierung"*, which every
-    /// shaped, copied, averaged or spread value is.
+    /// shaped, copied, averaged or spread value is. A value computed from other
+    /// registers, the Lastgang or a formula is [`Method::Calculated`]; a held
+    /// reading [`Method::Hold`].
     #[must_use]
     pub const fn method(self) -> Method {
         match self {
-            Self::Decommissioned | Self::Blocked | Self::Zero => Method::Zero,
-            Self::Interpolation => Method::Interpolation,
+            Self::Decommissioned
+            | Self::Blocked
+            | Self::Zero
+            | Self::NewPlant
+            | Self::NegativeZero
+            | Self::NoFormulaZero
+            | Self::NoParameterZero
+            | Self::NoDataZero => Method::Zero,
+            Self::Interpolation | Self::ReadingInterpolation => Method::Interpolation,
+            Self::ReadingDecommissioned | Self::ReadingBlocked => Method::Hold,
+            Self::TariffSum
+            | Self::TariffAdvanceBefore
+            | Self::TariffAdvanceAfter
+            | Self::LoadBefore
+            | Self::LoadAfter
+            | Self::PeakDemand
+            | Self::NegativeByFormula
+            | Self::NoFormulaFlatRate
+            | Self::NoFormulaSingleMeter
+            | Self::NoParameterByFormula => Method::Calculated,
             Self::ProvisionalExpired
             | Self::RegisterShapeBefore
             | Self::RegisterEvenBefore
@@ -198,7 +327,13 @@ impl Procedure {
             | Self::NextWeek
             | Self::DailyAverageBefore
             | Self::DailyAverageAfter
-            | Self::AnnualForecast => Method::Vergleichswert,
+            | Self::AnnualForecast
+            | Self::ReadingProvisionalExpired
+            | Self::ReadingDailyAverageBefore
+            | Self::ReadingDailyAverageAfter
+            | Self::ReadingForecastBefore
+            | Self::ReadingForecastAfter
+            | Self::FlatRateForecast => Method::Vergleichswert,
         }
     }
 }

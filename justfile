@@ -201,6 +201,10 @@ references:
         'https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_Beschluss_vom_20241024.pdf?__blob=publicationFile&v=1'
     fetch bnetza bk6-24-174-gpke-teil1-lesefassung.pdf \
         'https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_GPKE_Teil1_Lesefassung.pdf?__blob=publicationFile&v=1'
+    fetch bnetza bk6-24-210-1-beschluss-20261216.pdf \
+        'https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-210/BK6-24-210-1/Aenderungsfassung/BK6-24-210-1_Beschluss_vom_20261216.pdf'
+    fetch bnetza bk6-24-210-1-gpke-teil1-lesefassung.pdf \
+        'https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-210/BK6-24-210-1/Lesefassung/BK6-24-210-1_GPKE_1_Lesefassung.pdf'
     # edi-energy/ — the BDEW catalogue, one file per fileId
     fetch edi-energy codeliste-obis-kennzahlen-und-medien-2.5c.pdf \
         'https://www.bdew-mako.de/api/downloadFile/11918'
@@ -241,8 +245,8 @@ references:
         'https://www.bdew.de/media/documents/2025-03-17_AWH_Aktualisierte_SLP_Strom_2025_Ver%C3%B6ffentlichung.pdf'
     fetch bdew bdew-awh-modul-3-v1.1-20250207.pdf \
         'https://www.bdew.de/media/documents/BDEW-AWH_Modul_3_V1.1_Korrektur070225.pdf'
-    fetch bdew bdew-awh-identifikatoren-mako-v1.2.pdf \
-        'https://www.bdew.de/media/documents/AWH_Identifikatoren-in-der-Marktkommunikation_Version.1.2.pdf'
+    fetch bdew bdew-awh-identifikatoren-mako-v1.3.pdf \
+        'https://bdew-codes.de/Content/Files/AWH_Identifikatoren-in-der-Marktkommunikation_Version.1.3.pdf'
     fetch bdew bdew-awh-malo-id-v1.0-20170428.pdf \
         'https://bdew-codes.de/Content/Files/MaLo/2017-04-28-BDEW-Anwendungshilfe-MaLo-ID_Version1.0_FINAL.PDF' \
         'https://www.bundesnetzagentur.de/DE/Beschlusskammern/_SharedDocs/Mitteilungen_zu_BK6_16_200_BK7_16_142_/Mitteilung_Nr_2/Anlage_1_Anwendungshilfe_MaLo_ID.pdf?__blob=publicationFile&v=1'

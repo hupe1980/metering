@@ -36,7 +36,7 @@ use metering::slp::strom::LoadProfile;
 use metering::time::holiday::Bundesland;
 use metering::vee::classification::Messtyp;
 use metering::vee::substitute::{Method, Procedure, SubstitutionReason};
-use metering::vee::validation::{Grade, Rule, Severity};
+use metering::vee::validation::{Grade, Plausibility, Rule, Severity};
 use metering::{Direction, QualityFlag, Sparte, Unit};
 
 /// Assert the full contract for one type.
@@ -172,6 +172,7 @@ fn every_coded_enum_holds_the_contract() {
     assert_contract!(Method);
     assert_contract!(SubstitutionReason);
     assert_contract!(Procedure);
+    assert_contract!(Plausibility);
     assert_contract!(Messtyp);
     assert_contract!(DayGroup);
     assert_contract!(Quarter);

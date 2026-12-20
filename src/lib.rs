@@ -91,7 +91,7 @@
 //!
 //! | Group | Modules |
 //! |---|---|
-//! | Series, time, IDs | [`series`] (intervals, [`Series`], readings, resampling), [`time`] (calendar, holidays, resolution), [`ids`] (MaLo, MeLo, EIC, BDEW codes, OBIS) |
+//! | Series, time, IDs | [`series`] (intervals, [`Series`], readings, resampling), [`time`] (calendar, holidays, resolution), [`ids`] (MaLo, MeLo, NeLo, LoBü, EIC, BDEW codes, OBIS) |
 //! | VEE | [`vee`] — validation and grading, substitute values, Messtyp, Eichfrist |
 //! | Billing | [`billing`] — aggregation, Zählzeiten, reactive energy, imbalance, losses, forecast |
 //! | SLP | [`slp`] — `strom` (BDEW SLP), `gas` (SigLinDe) |
@@ -146,7 +146,7 @@ pub use jiff;
 
 pub use error::ParseError;
 pub use ids::obis::ObisCode;
-pub use ids::{MaloId, MeloId};
+pub use ids::{LokationsbuendelId, MaloId, MeloId, NeloId};
 pub use series::Series;
 pub use series::interval::{Direction, MeterInterval, QualityFlag, Sparte, Unit};
 pub use time::calendar::{DayBoundary, Period};
@@ -163,8 +163,8 @@ pub mod prelude {
     pub use crate::vee::substitute::{Filled, Fristenkalender, Policy, substitute};
     pub use crate::vee::validation::{Report, Rules, validate};
     pub use crate::{
-        DayBoundary, Direction, MaloId, MeloId, MeterInterval, ObisCode, ParseError, Period,
-        QualityFlag, Resolution, Series, Sparte, Unit,
+        DayBoundary, Direction, LokationsbuendelId, MaloId, MeloId, MeterInterval, NeloId,
+        ObisCode, ParseError, Period, QualityFlag, Resolution, Series, Sparte, Unit,
     };
     pub use jiff::civil::{Date, date};
     pub use jiff::{SignedDuration, Timestamp};

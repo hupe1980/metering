@@ -7,7 +7,7 @@
 - [Getting started](https://hupe1980.github.io/metering/docs/getting-started/): install, build a series, validate, substitute, aggregate, convert gas
 - [Time and the calendar](https://hupe1980.github.io/metering/docs/time-and-calendar/): 23-, 24- and 25-hour days, the Gastag, DayBoundary and Period
 - [Series and readings](https://hupe1980.github.io/metering/docs/series-and-readings/): MeterInterval, Series, Zählerstand to Lastgang, resampling
-- [Validation and substitution](https://hupe1980.github.io/metering/docs/validation-and-substitution/): Plausibilisierung, Ersatzwertbildung after the VDE FNN chain (MVE ids) and MeteringCode 2006 with MSCONS codes, a backtest on hidden values, the Eichfrist (MessEV §§ 34, 35, Anlage 7)
+- [Validation and substitution](https://hupe1980.github.io/metering/docs/validation-and-substitution/): Plausibilisierung (VDE FNN MVP ids), Ersatzwertbildung of Lastgang slots and register readings after the VDE FNN chains (MVE ids) and MeteringCode 2006 with MSCONS codes, a backtest on hidden values, the Eichfrist (MessEV §§ 34, 35, Anlage 7)
 - [Billing quantities](https://hupe1980.github.io/metering/docs/billing-quantities/): Arbeitsmenge, Spitzenleistung, Benutzungsstundenzahl, Zählzeitdefinition (HT/NT registers, holidays, DST), § 14a Modul 3
 - [Allocation](https://hupe1980.github.io/metering/docs/allocation/): UTILTS Berechnungsformel, § 42b community allocation, § 42c multi-plant settlement, supplementary supply, checked restoration of archived allocations and the shared § 42c test months
 - [The whole pipeline](https://hupe1980.github.io/metering/docs/pipeline/): one Liefertag from the Zählerstandsgang to the § 14a register split
@@ -15,7 +15,7 @@
 - [Grid](https://hupe1980.github.io/metering/docs/grid/): dated § 14a EnWG Mindestleistung, § 29 MsbG rollout duty
 - [EEG and EnFG](https://hupe1980.github.io/metering/docs/eeg/): MiSpeL, EnFG § 46 Zeitgleichheit and the ÜNB Sicherheitsaufschläge for estimates
 - [Heat](https://hupe1980.github.io/metering/docs/heat/): HeizkostenV monthly information, `heat::heizkosten::cost_shares` for §§ 7–8 exact heat and hot-water fractions, § 9, § 9a and the § 12 3 % reduction rights
-- [Identifiers](https://hupe1980.github.io/metering/docs/identifiers/): MaLo-ID, MeLo-ID, BDEW-Codenummer, EIC, OBIS
+- [Identifiers](https://hupe1980.github.io/metering/docs/identifiers/): MaLo-ID, MeLo-ID, NeLo-ID, LoBü-ID, BDEW-Codenummer, EIC, OBIS
 - [Power quality](https://hupe1980.github.io/metering/docs/power-quality/): EN 50160, VDE-AR-N 4100 Unsymmetrie
 - [Design constraints](https://hupe1980.github.io/metering/docs/design/): purity, exact arithmetic, rounding, serde representation
 - [Regulatory basis](https://hupe1980.github.io/metering/docs/regulatory-basis/): every provision implemented, cited and dated

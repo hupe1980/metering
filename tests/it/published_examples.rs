@@ -159,3 +159,270 @@ fn a_day_holds_92_96_or_100_quarter_hours() {
         }
     }
 }
+
+// ── VDE FNN Hinweis for the Messwertverarbeiter, Kap. 3.2.4 ───────────────────
+
+mod zaehlerstand_chain {
+    use jiff::Timestamp;
+    use jiff::civil::{Date, date};
+    use metering::dec;
+    use metering::series::reading::MeterReading;
+    use metering::vee::substitute::{
+        FilledReadings, Procedure, ReadingPolicy, SubstitutionReason, substitute_readings,
+    };
+    use metering::{DayBoundary, MeterInterval, ObisCode, QualityFlag, Resolution, Series};
+    use rust_decimal::Decimal;
+
+    fn at(d: Date) -> Timestamp {
+        DayBoundary::Strom.day(d).unwrap().start()
+    }
+
+    fn policy() -> ReadingPolicy {
+        ReadingPolicy::strom(SubstitutionReason::CommunicationFailure)
+    }
+
+    fn formed(filled: &FilledReadings) -> Vec<(Timestamp, Decimal, Procedure)> {
+        filled
+            .substitutes
+            .iter()
+            .map(|s| (s.at, s.value.round_dp(3), s.procedure))
+            .collect()
+    }
+
+    /// Kap. 3.2.4.3, p. 21: the mME's tariffless reading carried by the
+    /// advance of the multi-tariff sum — *"x(n) = 13057,788 - (504,025 -
+    /// 330,205)"*, *"x(n) = 13278,112 + (933,578 - 724,349)"*, *"x(n) =
+    /// 13813,295 + (1530,325 - 1323,477)"*.
+    #[test]
+    fn mve020_and_mve021_the_tariff_example() {
+        let months = [
+            (
+                date(2025, 12, 1),
+                [dec!(264.674), dec!(65.531), dec!(0.000)],
+                None,
+            ),
+            (
+                date(2026, 1, 1),
+                [dec!(382.163), dec!(121.800), dec!(0.062)],
+                Some(dec!(13057.788)),
+            ),
+            (
+                date(2026, 2, 1),
+                [dec!(545.725), dec!(178.624), dec!(0.000)],
+                Some(dec!(13278.112)),
+            ),
+            (
+                date(2026, 3, 1),
+                [dec!(676.752), dec!(256.826), dec!(0.000)],
+                None,
+            ),
+            (
+                date(2026, 4, 1),
+                [dec!(798.637), dec!(361.863), dec!(0.000)],
+                Some(dec!(13650.318)),
+            ),
+            (
+                date(2026, 5, 1),
+                [dec!(875.862), dec!(447.615), dec!(0.000)],
+                Some(dec!(13813.295)),
+            ),
+            (
+                date(2026, 6, 1),
+                [dec!(978.653), dec!(551.672), dec!(0.000)],
+                None,
+            ),
+        ];
+        let codes: [ObisCode; 3] =
+            ["1-1:1.8.1", "1-1:1.8.2", "1-1:1.8.9"].map(|c| c.parse().unwrap());
+        let registers = months
+            .iter()
+            .flat_map(|(d, values, _)| {
+                codes
+                    .iter()
+                    .zip(values)
+                    .map(|(c, v)| MeterReading::measured(at(*d), *v).with_obis(*c))
+            })
+            .collect();
+        let mme: Vec<MeterReading> = months
+            .iter()
+            .filter_map(|(d, _, v)| v.map(|v| MeterReading::measured(at(*d), v)))
+            .collect();
+        let needed: Vec<Timestamp> = months.iter().map(|(d, ..)| at(*d)).collect();
+        let p = policy().tariff_advance(registers).unwrap();
+        let filled = substitute_readings(&mme, &needed, &p).unwrap();
+        assert_eq!(
+            formed(&filled),
+            vec![
+                (
+                    at(date(2025, 12, 1)),
+                    dec!(12883.968),
+                    Procedure::TariffAdvanceAfter
+                ),
+                (
+                    at(date(2026, 3, 1)),
+                    dec!(13487.341),
+                    Procedure::TariffAdvanceBefore
+                ),
+                (
+                    at(date(2026, 6, 1)),
+                    dec!(14020.143),
+                    Procedure::TariffAdvanceBefore
+                ),
+            ]
+        );
+    }
+
+    /// July 2026 as a Lastgang summing to the printed 904,412 kWh, 296,240 of
+    /// it before 12 July.
+    fn july() -> Series {
+        let mut out = Vec::new();
+        let mut i = 0;
+        let mut d = date(2026, 7, 1);
+        while d < date(2026, 8, 1) {
+            for slot in DayBoundary::Strom
+                .day(d)
+                .unwrap()
+                .intervals(Resolution::QUARTER_HOUR)
+            {
+                let v = match i {
+                    0..1055 => dec!(0.280),
+                    1055 => dec!(0.840),
+                    1056..2975 => dec!(0.316),
+                    _ => dec!(1.768),
+                };
+                out.push(
+                    MeterInterval::quarter_hour(slot.start(), v, QualityFlag::Measured).unwrap(),
+                );
+                i += 1;
+            }
+            d = d.tomorrow().unwrap();
+        }
+        assert_eq!(i, 2976);
+        Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, out).unwrap()
+    }
+
+    /// Kap. 3.2.4.4, pp. 21–22: *"X = 11331,763 + 904,412"*, *"X = 12236,175 –
+    /// 904,412"*, and the Lücke on 12.07.2026 at 11628,003 from 296,240.
+    #[test]
+    fn mve022_and_mve023_the_lastgang_examples() {
+        let p = policy().load(july());
+        let (first, last, gap) = (
+            at(date(2026, 7, 1)),
+            at(date(2026, 8, 1)),
+            at(date(2026, 7, 12)),
+        );
+
+        let endwert = substitute_readings(
+            &[MeterReading::measured(first, dec!(11331.763))],
+            &[last],
+            &p,
+        )
+        .unwrap();
+        assert_eq!(
+            formed(&endwert),
+            vec![(last, dec!(12236.175), Procedure::LoadBefore)]
+        );
+
+        let anfangswert = substitute_readings(
+            &[MeterReading::measured(last, dec!(12236.175))],
+            &[first],
+            &p,
+        )
+        .unwrap();
+        assert_eq!(
+            formed(&anfangswert),
+            vec![(first, dec!(11331.763), Procedure::LoadAfter)]
+        );
+
+        let both = [
+            MeterReading::measured(first, dec!(11331.763)),
+            MeterReading::measured(last, dec!(12236.175)),
+        ];
+        let luecke = substitute_readings(&both, &[gap], &p).unwrap();
+        assert_eq!(
+            formed(&luecke),
+            vec![(gap, dec!(11628.003), Procedure::LoadBefore)]
+        );
+    }
+
+    /// Kap. 3.2.4.5, p. 23: *"x(n) = 1203,802 + (11219,422-1203,802)/4"* and
+    /// its two successors — by position, though the months differ in length.
+    #[test]
+    fn mve024_the_interpolation_example() {
+        let r = |d: Date, v| MeterReading::measured(at(d), v);
+        let readings = [
+            r(date(2025, 9, 1), dec!(622.073)),
+            r(date(2025, 10, 1), dec!(1203.802)),
+            r(date(2026, 2, 1), dec!(11219.422)),
+            r(date(2026, 3, 1), dec!(13552.730)),
+            r(date(2026, 4, 1), dec!(15441.683)),
+        ];
+        let needed = [date(2025, 11, 1), date(2025, 12, 1), date(2026, 1, 1)].map(at);
+        let filled = substitute_readings(&readings, &needed, &policy()).unwrap();
+        assert_eq!(
+            formed(&filled),
+            vec![
+                (needed[0], dec!(3707.707), Procedure::ReadingInterpolation),
+                (needed[1], dec!(6211.612), Procedure::ReadingInterpolation),
+                (needed[2], dec!(8715.517), Procedure::ReadingInterpolation),
+            ]
+        );
+    }
+
+    /// The MSB readings of Kap. 3.2.4.6, p. 25, 01.10.2025 to 01.03.2026.
+    fn forecast_table() -> Vec<MeterReading> {
+        [
+            (date(2025, 10, 1), dec!(2203.802)),
+            (date(2025, 11, 1), dec!(4296.733)),
+            (date(2025, 12, 1), dec!(6674.684)),
+            (date(2026, 1, 1), dec!(8226.092)),
+            (date(2026, 2, 1), dec!(12219.422)),
+            (date(2026, 3, 1), dec!(14552.730)),
+        ]
+        .into_iter()
+        .map(|(d, v)| MeterReading::measured(at(d), v))
+        .collect()
+    }
+
+    /// Kap. 3.2.4.6, p. 25, *"Jahresenergieprognose 2025 = 19000 kWh"*: *"x(n) =
+    /// 2203,802 - (30*52,054)"* = 642,158 and *"x(n) = 14552,730 + (31*52,054)"*
+    /// = 16166,429, on the whole table. Both need 19000/365 unrounded (the
+    /// printed 52,054 is cut for display), and the 31 days of March count
+    /// across the clock change.
+    ///
+    /// The table's readings lie 151 days apart, so the text puts Prio 6.1
+    /// first: *"Liegen dem MV Zählerstände mit einem Abstand von mindestens 90
+    /// Tagen … vor, und ist der Zustand des Messgerätes im Ermittlungszeitraum
+    /// nicht „gesperrt“"*. The example reaches Prio 6.2 only when that
+    /// condition fails. A Sperre in the window is the one state the text names
+    /// that removes Prio 6.1, and with it the chain prints the example's
+    /// figures. Without it the chain follows the text, not the picture.
+    #[test]
+    fn mve027_and_mve028_the_forecast_example() {
+        let (sep, apr) = (at(date(2025, 9, 1)), at(date(2026, 4, 1)));
+        let forecast = policy().forecast(date(2025, 1, 1), dec!(19000)).unwrap();
+
+        let sperre = MeterReading::measured(at(date(2025, 11, 15)), dec!(5000));
+        let blocked = forecast
+            .clone()
+            .blocked(sperre, at(date(2025, 11, 20)))
+            .unwrap();
+        let filled = substitute_readings(&forecast_table(), &[sep, apr], &blocked).unwrap();
+        assert_eq!(
+            formed(&filled),
+            vec![
+                (sep, dec!(642.158), Procedure::ReadingForecastAfter),
+                (apr, dec!(16166.429), Procedure::ReadingForecastBefore),
+            ]
+        );
+
+        let filled = substitute_readings(&forecast_table(), &[sep, apr], &forecast).unwrap();
+        assert_eq!(
+            formed(&filled),
+            vec![
+                (sep, dec!(0), Procedure::ReadingDailyAverageAfter),
+                (apr, dec!(17087.940), Procedure::ReadingDailyAverageBefore),
+            ]
+        );
+    }
+}

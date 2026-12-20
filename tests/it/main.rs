@@ -17,6 +17,7 @@ mod order_independence;
 mod parameters;
 mod published_examples;
 mod quantity_invariants;
+mod reading_chain;
 mod reduction_rights;
 mod scale;
 mod scanners;

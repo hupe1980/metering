@@ -1,4 +1,5 @@
-//! Typed market identifiers — [`MaloId`], [`MeloId`], [`BdewCode`] and [`Eic`].
+//! Typed market identifiers — [`MaloId`], [`MeloId`], [`NeloId`],
+//! [`LokationsbuendelId`], [`BdewCode`] and [`Eic`].
 //!
 //! Parse at the boundary (`"41373559241".parse::<MaloId>()?`): every type
 //! validates its Bildungsvorschrift, including the check digit where one
@@ -34,6 +35,23 @@
 //!
 //! The scheme misses a ±5 change in an even position and adjacent
 //! transpositions of digits that differ by 5.
+//!
+//! ## NeLo-ID and LoBü-ID
+//!
+//! [`NeloId`] identifies a Netzlokation, [`LokationsbuendelId`] a
+//! Lokationsbündel (BDEW *Identifikatoren in der Marktkommunikation* v1.3,
+//! §4 and §7): a code-type letter (`E`, `G`), nine of `0–9`/`A–Z`, and a
+//! check digit by the *ASCII-Verfahren* (§9.2) — a letter counts as its ASCII
+//! code, not as a digit, so the Lok-/Waggon procedure of the MaLo-ID does not
+//! apply:
+//!
+//! ```text
+//! A 1 1 3 7 3 5 5 9 2 →  a) A = 65
+//!                         b) 65 + 1 + 7 + 5 + 9 = 87
+//!                         c) (1 + 3 + 3 + 5 + 2) × 2 = 28
+//!                         d) 87 + 28 = 115
+//!                         e) 120 − 115 = 5  →  A1137355925
+//! ```
 //!
 //! ## MeLo-ID and Zählpunktbezeichnung
 //!
@@ -210,7 +228,7 @@ impl From<MaloId> for String {
 /// The check digit for a run of leading digits, by the *Lok- und
 /// Waggon-Kennzeichnungsverfahren*.
 ///
-/// BDEW *Identifikatoren in der Marktkommunikation*, §6.1, verbatim:
+/// BDEW *Identifikatoren in der Marktkommunikation* v1.3, §9.1, verbatim:
 ///
 /// > a) Quersumme aller Ziffern in ungerader Position
 /// > b) Quersumme aller Ziffern auf gerader Position multipliziert mit 2
@@ -218,8 +236,11 @@ impl From<MaloId> for String {
 /// > d) Differenz von c) zum nächsten Vielfachen von 10 (ergibt sich hier 10,
 /// >    wird die Prüfziffer 0 genommen)
 ///
-/// Shared by the MaLo-ID (§3.3), the BDEW-/DVGW-Codenummer (§2.3) and the
-/// NeLo-ID (§4.3). `None` unless every byte is an ASCII digit.
+/// Shared by the MaLo-ID (§3.3) and the BDEW-/DVGW-Codenummer (§2.3): *"Das
+/// Lok- and Waggon-Kennzeichnungsverfahren zur Berechnung der Prüfziffer findet
+/// bei der BDEW-Codenummer, der DVGW-Codenummer und der MaLo-ID Anwendung."*
+/// The alphanumeric identifiers take the [ASCII procedure](ascii_check_digit).
+/// `None` unless every byte is an ASCII digit.
 fn lok_waggon_check_digit(digits: &str) -> Option<u8> {
     let bytes = digits.as_bytes();
     if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
@@ -232,6 +253,210 @@ fn lok_waggon_check_digit(digits: &str) -> Option<u8> {
     Some(((10 - (total % 10)) % 10) as u8)
 }
 
+// ── the ASCII-Verfahren ───────────────────────────────────────────────────────
+
+/// The check digit for the ten leading characters of an alphanumeric
+/// identifier, by the *ASCII-Verfahren*.
+///
+/// BDEW *Identifikatoren in der Marktkommunikation* v1.3, §9.2, verbatim:
+///
+/// > a) Umwandlung der Buchstaben mittels ASCII-Tabelle in Zahlenwerte
+/// > b) Addition aller Zahlen in ungerader Position
+/// > c) Addition aller Zahlen auf gerader Position multipliziert mit 2
+/// > d) Summe von b) und c)
+/// > e) Differenz von d) zum nächsthöheren Vielfachen von 10 (ergibt sich hier
+/// >    10, wird die Prüfziffer 0 genommen)
+///
+/// A letter counts as its whole code (`A` = 65), a digit as itself. Used by
+/// the NeLo-ID (§4.3) and the LoBü-ID (§7.3). `None` unless every byte is a
+/// digit or an uppercase ASCII letter.
+fn ascii_check_digit(chars: &str) -> Option<u8> {
+    let mut total: u32 = 0;
+    for (i, b) in chars.bytes().enumerate() {
+        let value = match b {
+            b'0'..=b'9' => u32::from(b - b'0'),
+            b'A'..=b'Z' => u32::from(b),
+            _ => return None,
+        };
+        total += if i % 2 == 1 { value * 2 } else { value };
+    }
+    (!chars.is_empty()).then(|| ((10 - total % 10) % 10) as u8)
+}
+
+/// An 11-character location identifier of the AWH: a code-type letter, nine
+/// of `0–9`/`A–Z`, an ASCII-procedure check digit.
+macro_rules! location_id {
+    (
+        $(#[$doc:meta])*
+        $ty:ident, $name:literal, code = $code:literal, format = $format:literal
+    ) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $ty {
+            /// The eleven ASCII characters, uppercase.
+            chars: [u8; 11],
+        }
+
+        impl $ty {
+            /// The identifier's length: always eleven characters.
+            pub const LEN: usize = 11;
+
+            /// The code type, its first character.
+            pub const CODE_TYPE: char = $code as char;
+
+            /// The check digit for the ten leading characters (code type
+            /// included), to complete an ID; `None` unless `chars` is ten
+            /// digits or uppercase letters.
+            #[must_use]
+            pub fn compute_check_digit(chars: &str) -> Option<u8> {
+                (chars.len() == 10).then(|| ascii_check_digit(chars)).flatten()
+            }
+
+            /// The check digit this ID carries (its eleventh character).
+            #[must_use]
+            pub const fn check_digit(&self) -> u8 {
+                self.chars[10] - b'0'
+            }
+
+            /// The eleven characters as a `&str`, uppercase.
+            #[must_use]
+            pub fn as_str(&self) -> &str {
+                std::str::from_utf8(&self.chars).unwrap_or_default()
+            }
+        }
+
+        impl fmt::Display for $ty {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.pad(self.as_str())
+            }
+        }
+
+        impl FromStr for $ty {
+            type Err = ParseError;
+
+            /// Parses eleven characters, ignoring surrounding whitespace and
+            /// canonicalising to uppercase; rejects a wrong length, another
+            /// code type, a character outside `0–9`/`A–Z`, a non-digit check
+            /// character and a check-digit mismatch.
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                let err = |kind| ParseError::format(kind, $name, s, $format);
+                let t = s.trim();
+                if t.len() != Self::LEN {
+                    return Err(err(ParseErrorKind::Length));
+                }
+                let mut chars = [0u8; Self::LEN];
+                chars.copy_from_slice(t.as_bytes());
+                chars.make_ascii_uppercase();
+                if chars[0] != $code
+                    || !chars.iter().all(u8::is_ascii_alphanumeric)
+                    || !chars[10].is_ascii_digit()
+                {
+                    return Err(err(ParseErrorKind::Charset));
+                }
+                let head = std::str::from_utf8(&chars[..10]).unwrap_or_default();
+                let expected = Self::compute_check_digit(head)
+                    .ok_or_else(|| err(ParseErrorKind::Charset))?;
+                if chars[10] - b'0' != expected {
+                    return Err(err(ParseErrorKind::CheckDigit));
+                }
+                Ok(Self { chars })
+            }
+        }
+
+        impl TryFrom<&str> for $ty {
+            type Error = ParseError;
+            fn try_from(s: &str) -> Result<Self, Self::Error> {
+                s.parse()
+            }
+        }
+
+        /// Accepts an owned `String` for generic `TryInto` bounds.
+        impl TryFrom<String> for $ty {
+            type Error = ParseError;
+            fn try_from(s: String) -> Result<Self, Self::Error> {
+                s.parse()
+            }
+        }
+
+        impl From<$ty> for String {
+            fn from(id: $ty) -> String {
+                id.as_str().to_owned()
+            }
+        }
+
+        #[cfg(feature = "serde")]
+        impl serde::Serialize for $ty {
+            /// Writes the canonical uppercase string.
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_str(self)
+            }
+        }
+
+        #[cfg(feature = "serde")]
+        impl<'de> serde::Deserialize<'de> for $ty {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let text = <std::borrow::Cow<'de, str> as serde::Deserialize>::deserialize(deserializer)?;
+                text.parse().map_err(serde::de::Error::custom)
+            }
+        }
+    };
+}
+
+// ── NeloId ────────────────────────────────────────────────────────────────────
+
+location_id! {
+    /// A validated Netzlokations-Identifikationsnummer: `E`, nine of
+    /// `0–9`/`A–Z`, an ASCII-procedure check digit.
+    ///
+    /// BDEW *Identifikatoren in der Marktkommunikation* v1.3, §4.2: *"Bei der
+    /// NeLo-ID handelt es sich um eine alphanummerische, 11-stellige
+    /// Identifikationsnummer."* §4.3: *"Für die Prüfziffernberechnung der
+    /// NeLo-ID wird das ASCII-Verfahren (siehe Kapitel 9.2) angewendet."* From
+    /// 01.10.2027 every Netzlokation carries one (BNetzA BK6-24-210-1,
+    /// Tenorziffer 9 c).
+    ///
+    /// ```rust
+    /// use metering::NeloId;
+    ///
+    /// // E = 69: (69 + 1 + 7 + 5 + 9) + (1 + 3 + 3 + 5 + 2) × 2 = 119 → 1.
+    /// assert_eq!(NeloId::compute_check_digit("E113735592"), Some(1));
+    /// let nelo: NeloId = "E1137355921".parse()?;
+    /// assert_eq!(nelo.check_digit(), 1);
+    /// assert_eq!("e1137355921".parse::<NeloId>()?, nelo, "canonicalised to uppercase");
+    /// assert!("E1137355920".parse::<NeloId>().is_err(), "wrong check digit");
+    /// assert!("G1137355921".parse::<NeloId>().is_err(), "a LoBü-ID's code type");
+    /// # Ok::<(), metering::ParseError>(())
+    /// ```
+    NeloId, "NeloId", code = b'E',
+    format = "an 11-character NeLo-ID: E, nine of 0-9/A-Z, an ASCII check digit (BDEW AWH Identifikatoren §4.2)"
+}
+
+// ── LokationsbuendelId ────────────────────────────────────────────────────────
+
+location_id! {
+    /// A validated Lokationsbündel-Identifikationsnummer (LoBü-ID): `G`, nine
+    /// of `0–9`/`A–Z`, an ASCII-procedure check digit.
+    ///
+    /// BDEW *Identifikatoren in der Marktkommunikation* v1.3, §7.2: *"Bei der
+    /// LoBü-ID handelt es sich um eine alphanummerische, 11-stellige
+    /// Identifikationsnummer."* §7.3: *"Für die Prüfziffernberechnung der
+    /// LoBü-ID wird das ASCII-Verfahren (siehe Kapitel 9.2) angewendet."* The
+    /// Lokationsbündel of GPKE Teil 1 Kap. 3.7 applies from 01.10.2027 (BNetzA
+    /// BK6-24-210-1, Tenorziffer 9 d).
+    ///
+    /// ```rust
+    /// use metering::LokationsbuendelId;
+    ///
+    /// let check = LokationsbuendelId::compute_check_digit("G0000000A1").unwrap();
+    /// let lobue: LokationsbuendelId = format!("G0000000A1{check}").parse()?;
+    /// assert_eq!(lobue.to_string(), format!("G0000000A1{check}"));
+    /// assert!("E0000000A10".parse::<LokationsbuendelId>().is_err(), "a NeLo-ID's code type");
+    /// # Ok::<(), metering::ParseError>(())
+    /// ```
+    LokationsbuendelId, "LokationsbuendelId", code = b'G',
+    format = "an 11-character LoBü-ID: G, nine of 0-9/A-Z, an ASCII check digit (BDEW AWH Identifikatoren §7.2)"
+}
+
 // ── BdewCode ──────────────────────────────────────────────────────────────────
 
 /// A 13-digit **Marktpartner-Identifikationsnummer** — the BDEW- or
@@ -241,7 +466,7 @@ fn lok_waggon_check_digit(digits: &str) -> Option<u8> {
 ///
 /// # Bildungsvorschrift
 ///
-/// BDEW *Identifikatoren in der Marktkommunikation* v1.2, §2.2:
+/// BDEW *Identifikatoren in der Marktkommunikation* v1.3, §2.2:
 ///
 /// | Position | Content |
 /// |---|---|
@@ -291,7 +516,7 @@ impl BdewCode {
     pub const LEN: usize = 13;
 
     /// The BDEW check digit for the twelve leading digits (*Identifikatoren in
-    /// der Marktkommunikation* §6.1); `None` unless `digits` is exactly twelve
+    /// der Marktkommunikation* v1.3, §9.1); `None` unless `digits` is exactly twelve
     /// ASCII digits. Not the GS1 procedure — see the [type docs](Self).
     #[must_use]
     pub fn compute_check_digit(digits: &str) -> Option<u8> {
@@ -1063,6 +1288,64 @@ mod serde_impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The worked example of the AWH *Identifikatoren* v1.3, §9.2.
+    #[test]
+    fn the_ascii_example_is_reproduced() {
+        assert_eq!(ascii_check_digit("A113735592"), Some(5));
+        assert_eq!(
+            ascii_check_digit("a113735592"),
+            None,
+            "lowercase is canonicalised before"
+        );
+        assert_eq!(ascii_check_digit(""), None);
+    }
+
+    /// A NeLo-ID differs from a LoBü-ID only in its code type; neither parses as the other.
+    #[test]
+    fn the_code_type_tells_the_two_apart() {
+        let head = "E00000000A";
+        let nelo = format!("{head}{}", NeloId::compute_check_digit(head).unwrap());
+        assert!(nelo.parse::<NeloId>().is_ok());
+        assert!(nelo.parse::<LokationsbuendelId>().is_err());
+        let head = "G00000000A";
+        let lobue = format!(
+            "{head}{}",
+            LokationsbuendelId::compute_check_digit(head).unwrap()
+        );
+        assert!(lobue.parse::<LokationsbuendelId>().is_ok());
+        assert!(lobue.parse::<NeloId>().is_err());
+    }
+
+    /// The procedure differs from the Lok-/Waggon one on any letter: `E` is 69, not a digit.
+    #[test]
+    fn a_letter_counts_as_its_ascii_code() {
+        // E = 69 alone: 70 − 69 = 1.
+        assert_eq!(NeloId::compute_check_digit("E000000000"), Some(1));
+        // E at 1, A = 65 at the odd position 9: 69 + 65 = 134 → 6.
+        assert_eq!(NeloId::compute_check_digit("E0000000A0"), Some(6));
+        // Z = 90 at the even position 10, doubled: 69 + 180 = 249 → 1.
+        assert_eq!(NeloId::compute_check_digit("E00000000Z"), Some(1));
+        let e = "E000000000".parse::<NeloId>();
+        assert_eq!(e.unwrap_err().kind(), ParseErrorKind::Length);
+        assert_eq!(
+            "E0000000001".parse::<NeloId>().map(|n| n.check_digit()),
+            Ok(1)
+        );
+        assert_eq!(
+            "E0000000002".parse::<NeloId>().unwrap_err().kind(),
+            ParseErrorKind::CheckDigit
+        );
+        assert_eq!(
+            "E00000000-1".parse::<NeloId>().unwrap_err().kind(),
+            ParseErrorKind::Charset
+        );
+        assert_eq!(
+            "E00000000AB".parse::<NeloId>().unwrap_err().kind(),
+            ParseErrorKind::Charset,
+            "the check character is a digit"
+        );
+    }
 
     /// The worked example from the BDEW Anwendungshilfe §3.2.
     #[test]

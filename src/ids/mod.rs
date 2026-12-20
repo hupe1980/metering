@@ -1,4 +1,4 @@
-//! Market identifiers: MaLo/MeLo-IDs, EIC, BDEW codes, Regelzonen and OBIS
+//! Market identifiers: MaLo-, MeLo-, NeLo- and LoBü-IDs, EIC, BDEW codes, Regelzonen and OBIS
 //! codes.
 
 pub(crate) mod codes;

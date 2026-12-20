@@ -210,8 +210,24 @@ fn closed_vocabularies_round_trip_and_stay_injective() {
 // ── MaloId / MeloId ──────────────────────────────────────────────────────────
 
 mod market_ids {
-    use metering::{MaloId, MeloId};
+    use metering::{LokationsbuendelId, MaloId, MeloId, NeloId};
     use proptest::prelude::*;
+
+    /// A valid NeLo-ID: `E`, nine of `0–9`/`A–Z`, the ASCII check digit.
+    pub fn arb_nelo() -> impl Strategy<Value = NeloId> {
+        ("E[0-9A-Z]{9}").prop_map(|head| {
+            let check = NeloId::compute_check_digit(&head).expect("ten characters");
+            format!("{head}{check}").parse().expect("constructed valid")
+        })
+    }
+
+    /// A valid LoBü-ID: `G`, nine of `0–9`/`A–Z`, the ASCII check digit.
+    pub fn arb_lobue() -> impl Strategy<Value = LokationsbuendelId> {
+        ("G[0-9A-Z]{9}").prop_map(|head| {
+            let check = LokationsbuendelId::compute_check_digit(&head).expect("ten characters");
+            format!("{head}{check}").parse().expect("constructed valid")
+        })
+    }
 
     /// A structurally valid MaLo-ID: leading digit 1–9, nine free digits, and
     /// the check digit the Bildungsvorschrift derives from them.
@@ -251,6 +267,33 @@ mod market_ids {
                 // Corrupting the leading digit to 0 fails on structure;
                 // everything else fails on the check digit.
                 prop_assert!(corrupted.parse::<MaloId>().is_err(), "{}", corrupted);
+            }
+        }
+
+        /// A NeLo-ID round-trips, lowercase converges on uppercase, and any
+        /// other check digit is refused.
+        #[test]
+        fn nelo_round_trips_and_guards_its_check_digit(id in arb_nelo(), other in 0u8..10) {
+            let s = id.to_string();
+            prop_assert_eq!(s.len(), NeloId::LEN);
+            prop_assert_eq!(s.parse::<NeloId>(), Ok(id));
+            prop_assert_eq!(s.to_lowercase().parse::<NeloId>(), Ok(id));
+            prop_assert!(s.parse::<LokationsbuendelId>().is_err());
+            if other != id.check_digit() {
+                let corrupted = format!("{}{other}", &s[..10]);
+                prop_assert!(corrupted.parse::<NeloId>().is_err(), "{}", corrupted);
+            }
+        }
+
+        /// The same for a LoBü-ID.
+        #[test]
+        fn lobue_round_trips_and_guards_its_check_digit(id in arb_lobue(), other in 0u8..10) {
+            let s = id.to_string();
+            prop_assert_eq!(s.parse::<LokationsbuendelId>(), Ok(id));
+            prop_assert!(s.parse::<NeloId>().is_err());
+            if other != id.check_digit() {
+                let corrupted = format!("{}{other}", &s[..10]);
+                prop_assert!(corrupted.parse::<LokationsbuendelId>().is_err(), "{}", corrupted);
             }
         }
 
@@ -444,13 +487,29 @@ mod marktpartner_id {
 
 #[cfg(feature = "serde")]
 mod serde_agrees_with_display {
-    use super::market_ids::arb_malo;
+    use super::market_ids::{arb_lobue, arb_malo, arb_nelo};
     use super::marktpartner_id::arb_bdew_code;
     use super::{arb_obis, arb_resolution};
-    use metering::{MaloId, MeloId, ObisCode, Resolution, ids::BdewCode};
+    use metering::{
+        LokationsbuendelId, MaloId, MeloId, NeloId, ObisCode, Resolution, ids::BdewCode,
+    };
     use proptest::prelude::*;
 
     proptest! {
+        #[test]
+        fn nelo_serde_form_is_the_display_form(id in arb_nelo()) {
+            let encoded = serde_json::to_string(&id).unwrap();
+            prop_assert_eq!(&encoded, &format!("\"{id}\""));
+            prop_assert_eq!(serde_json::from_str::<NeloId>(&encoded).unwrap(), id);
+        }
+
+        #[test]
+        fn lobue_serde_form_is_the_display_form(id in arb_lobue()) {
+            let encoded = serde_json::to_string(&id).unwrap();
+            prop_assert_eq!(&encoded, &format!("\"{id}\""));
+            prop_assert_eq!(serde_json::from_str::<LokationsbuendelId>(&encoded).unwrap(), id);
+        }
+
         /// A value written by `serde` and a value written by `Display` must be
         /// the same bytes. Two writers, one spelling.
         #[test]

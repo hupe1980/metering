@@ -6,7 +6,7 @@
 //! operands therefore multiply in 380 bits, and summing a slice adds at most
 //! `usize::BITS` bits. `U512` leaves room for scaling to millionths as well.
 
-use bnum::types::U512;
+use bnum::{cast::As, n, types::U512};
 use rust_decimal::Decimal;
 
 use super::ShareRounding;
@@ -21,7 +21,7 @@ fn common_units(values: &[Decimal]) -> Vec<U512> {
 }
 
 fn offer(pool: Decimal, weight: U512, total: U512, rounding: ShareRounding) -> Option<Decimal> {
-    if total == U512::ZERO {
+    if total == n!(0) {
         return Some(Decimal::ZERO);
     }
     match rounding {
@@ -41,7 +41,7 @@ fn offer(pool: Decimal, weight: U512, total: U512, rounding: ShareRounding) -> O
 }
 
 pub(super) fn equal(pool: Decimal, count: usize, rounding: ShareRounding) -> Option<Vec<Decimal>> {
-    let share = offer(pool, U512::ONE, U512::from(count), rounding)?;
+    let share = offer(pool, n!(1), count.as_::<U512>(), rounding)?;
     Some(vec![share; count])
 }
 
@@ -104,16 +104,16 @@ pub(super) fn cascade(
     let micro = TEN.pow(scale - ALLOCATION_DP);
     let mut weights = common_units(weights);
     let caps: Vec<_> = caps.iter().map(|v| units(*v, scale)).collect();
-    let mut credits = vec![U512::ZERO; caps.len()];
+    let mut credits = vec![n!(0); caps.len()];
     let mut nominal = Vec::with_capacity(caps.len());
     let mut remaining = units(pool, scale);
     loop {
         let total: U512 = weights.iter().copied().sum();
         let first = nominal.is_empty();
-        let mut moved = U512::ZERO;
+        let mut moved = n!(0);
         for ((weight, cap), credited) in weights.iter_mut().zip(&caps).zip(&mut credits) {
-            let millionths = if total == U512::ZERO {
-                U512::ZERO
+            let millionths = if total == n!(0) {
+                n!(0)
             } else {
                 remaining * *weight / total / micro
             };
@@ -123,12 +123,12 @@ pub(super) fn cascade(
             }
             let give = offered.min(*cap - *credited);
             if give < offered {
-                *weight = U512::ZERO;
+                *weight = n!(0);
             }
             *credited += give;
             moved += give;
         }
-        if moved == U512::ZERO {
+        if moved == n!(0) {
             break;
         }
         remaining -= moved;

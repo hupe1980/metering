@@ -620,7 +620,23 @@ pub(super) fn check_key(
 pub(super) mod arithmetic;
 
 /// Where a derived equal or proportional share is truncated toward zero.
-/// A fixed key supplies its fraction. A cascade truncates each quantity offered.
+///
+/// The places of what is credited follow from the key and this choice:
+///
+/// | Key | Nominal share | Places of the nominal share |
+/// |---|---|---|
+/// | equal, proportional, `Quantity` | the kWh cut at [`ALLOCATION_DP`] | at most six |
+/// | equal, proportional, `Fraction` | the fraction cut at [`FORMULA_QUOTIENT_DP`], times the pool, exact | up to six plus the pool's |
+/// | constant | the pool times the agreed fraction, exact | up to the pool's plus the fraction's |
+/// | cascading | each offer cut at [`ALLOCATION_DP`] | at most six |
+///
+/// A share capped at consumption is credited the consumption, at its own
+/// places. The residual is per quarter, the pool less what was credited,
+/// exactly. Store the quantities at their full scale; round once where the
+/// bill is made.
+///
+/// [`ALLOCATION_DP`]: crate::precision::ALLOCATION_DP
+/// [`FORMULA_QUOTIENT_DP`]: crate::precision::FORMULA_QUOTIENT_DP
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "SCREAMING_SNAKE_CASE"))]

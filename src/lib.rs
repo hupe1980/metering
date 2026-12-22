@@ -117,6 +117,11 @@ pub mod decimal;
 /// The decimal type used for metered quantities is available as `metering::rust_decimal::Decimal`.
 pub use rust_decimal;
 
+/// The wide unsigned integers behind an exact `CostShare`, available as
+/// `metering::bnum::types::U1024`, so a consumer never matches this crate's
+/// version of `bnum` by hand.
+pub use bnum;
+
 /// Instants in unit tests, written as RFC 3339.
 #[cfg(test)]
 pub(crate) mod test_support {

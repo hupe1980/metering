@@ -487,3 +487,66 @@ fn an_empty_roster_leaves_the_whole_pool_residual() {
     assert_eq!(t.residual, t.pool);
     assert!(t.participants.is_empty());
 }
+
+/// The places of a credited quantity follow from its key and rounding, as
+/// `ShareRounding` documents: six only under `Quantity` and for a cascade.
+#[test]
+fn credited_quantities_carry_the_places_of_their_key_and_rounding() {
+    let window = (BASE, BASE + SignedDuration::from_mins(15));
+    let plant = series(&[Decimal::new(1037, 2)]);
+    let hundred = series(&[Decimal::ONE_HUNDRED]);
+    let members = [1, 2, 3].map(|id| (melo(id), &hundred));
+    let credited = |key: &AllocationKey, rounding| {
+        let rows = allocate(window, &plant, &members, key, rounding).unwrap();
+        let row = &rows[0];
+        assert_eq!(row.allocated() + row.residual, row.pool());
+        row.shares[0].allocated
+    };
+
+    let quantity = credited(&AllocationKey::Proportional, ShareRounding::Quantity);
+    assert_eq!(
+        (quantity, quantity.scale()),
+        (Decimal::new(3_456_666, 6), 6)
+    );
+
+    // 0.333333 × 10.37: six places of fraction plus the pool's two.
+    let fraction = credited(&AllocationKey::Proportional, ShareRounding::Fraction);
+    assert_eq!(
+        (fraction, fraction.scale()),
+        (Decimal::new(345_666_321, 8), 8)
+    );
+
+    let factor = SplitFactor::new(Decimal::new(123_457, 6)).unwrap();
+    let constant = AllocationKey::Constant {
+        fractions: (1..=3).map(|id| (melo(id), factor)).collect(),
+    };
+    let product = credited(&constant, ShareRounding::Quantity);
+    assert_eq!(
+        (product, product.scale()),
+        (Decimal::new(128_024_909, 8), 8)
+    );
+
+    let cascade = AllocationKey::Cascading {
+        weights: (1..=3).map(|id| (melo(id), Decimal::ONE)).collect(),
+    };
+    let offered = credited(&cascade, ShareRounding::Quantity);
+    assert_eq!((offered, offered.scale()), (Decimal::new(3_456_666, 6), 6));
+
+    // A share capped at consumption is credited the consumption, at its places.
+    let small = series(&[Decimal::new(12_345_678, 8)]);
+    let capped = [(melo(1), &small)];
+    let rows = allocate(
+        window,
+        &plant,
+        &capped,
+        &AllocationKey::Proportional,
+        ShareRounding::Quantity,
+    )
+    .unwrap();
+    let share = &rows[0].shares[0];
+    assert!(share.capped());
+    assert_eq!(
+        (share.allocated, share.allocated.scale()),
+        (Decimal::new(12_345_678, 8), 8)
+    );
+}

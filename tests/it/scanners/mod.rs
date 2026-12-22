@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 mod arithmetic_conventions;
 mod code_contract;
 mod doc_conventions;
+mod exported_macros;
 mod internal_references;
 mod purity;
 mod serde_wire;

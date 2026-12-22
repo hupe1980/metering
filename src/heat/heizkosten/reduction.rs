@@ -305,6 +305,13 @@ pub enum ReductionError {
 /// connected to a Smart-Meter-Gateway (§ 5 Abs. 2 Satz 3, Abs. 4) is no Satz 2
 /// ground.
 ///
+/// § 6a Abs. 1 Nr. 1 (for periods beginning from 1 December 2021: quarterly on
+/// request or with electronic billing, otherwise at least twice a year) is not
+/// judged. From January 2022 the monthly duty of Nr. 2 covers every interval
+/// it asks for, so Nr. 1 can matter only in December 2021 or in a month listed
+/// in `partly_served`, and "at least twice a year" cannot be judged within one
+/// month. Those months are the caller's.
+///
 /// ```
 /// use jiff::civil::date;
 /// use metering::heat::heizkosten::{reduction_rights, Device, RemoteReadingRule, Right};

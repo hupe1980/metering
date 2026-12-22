@@ -25,7 +25,7 @@ pub use shares::{
 };
 
 use crate::{dec, decimal::exact};
-use bnum::types::U512;
+use bnum::{cast::As, n, types::U512};
 use jiff::{SignedDuration, Timestamp};
 use rust_decimal::Decimal;
 
@@ -98,9 +98,9 @@ impl WarmWaterAdjustments {
             return exact::decimal(coefficient, scale);
         }
         let (num, den) = GEWERBLICHE_WAERMELIEFERUNG_FAKTOR;
-        coefficient *= U512::from_digit(num);
-        let divisor = U512::from_digit(den);
-        if coefficient % divisor == U512::ZERO {
+        coefficient *= num.as_::<U512>();
+        let divisor = den.as_::<U512>();
+        if coefficient % divisor == n!(0) {
             return exact::decimal(coefficient / divisor, scale);
         }
         recurring_heat_quotient(coefficient, divisor * exact::TEN.pow(scale))
@@ -117,11 +117,11 @@ fn recurring_heat_quotient(numerator: U512, denominator: U512) -> Option<Decimal
     let mut scaled = numerator * exact::TEN.pow(Decimal::MAX_SCALE);
     for places in (0..=Decimal::MAX_SCALE).rev() {
         let whole = scaled / denominator;
-        if whole.bits() <= 96 {
+        if whole.bit_width() <= 96 {
             let remainder = scaled - whole * denominator;
             // A factor 23 remains in the reduced denominator, so an exact tie is impossible.
-            let rounded = whole + U512::from(u8::from(remainder * U512::TWO > denominator));
-            if rounded.bits() <= 96 {
+            let rounded = whole + U512::from(remainder * n!(2) > denominator);
+            if rounded.bit_width() <= 96 {
                 return exact::decimal(rounded, places);
             }
         }

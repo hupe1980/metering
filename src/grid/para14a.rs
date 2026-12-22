@@ -23,7 +23,7 @@
 //! The Netzentgelt modules are BK8-22/010-A; Modul 3's tariff windows are
 //! [`crate::billing::zaehlzeit`].
 
-use bnum::types::U512;
+use bnum::{cast::As, n, types::U512};
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 
@@ -535,8 +535,8 @@ pub fn mindestleistung_ems(anlagen: &[Anlage], config: &Para14aConfig) -> Option
     // largest product of scaled Decimal inputs plus a usize count fits U512.
     let units = |q| exact::units(q, Decimal::MAX_SCALE);
     let base = units(base_kw) * units(factor);
-    let extra = config.gleichzeitigkeitsfaktor(n).map_or(U512::ZERO, |gzf| {
-        U512::from(n - 1) * units(gzf) * units(parameters.mindestleistung_kw)
+    let extra = config.gleichzeitigkeitsfaktor(n).map_or(n!(0), |gzf| {
+        (n - 1).as_::<U512>() * units(gzf) * units(parameters.mindestleistung_kw)
     });
     Some(Mindestleistung {
         kw: exact::decimal(base + extra, 2 * Decimal::MAX_SCALE)?,

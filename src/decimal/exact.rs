@@ -1,12 +1,12 @@
 //! Wide intermediates for exact decimal settlement quantities.
 
-use bnum::types::U512;
+use bnum::{cast::As, n, types::U512};
 use rust_decimal::Decimal;
 
-pub(crate) const TEN: U512 = U512::from_digit(10);
+pub(crate) const TEN: U512 = n!(10);
 
 pub(crate) fn coefficient(value: Decimal) -> U512 {
-    U512::from(value.mantissa().unsigned_abs())
+    value.mantissa().unsigned_abs().as_::<U512>()
 }
 
 pub(crate) fn units(value: Decimal, scale: u32) -> U512 {
@@ -17,14 +17,14 @@ pub(crate) fn units(value: Decimal, scale: u32) -> U512 {
 pub(crate) fn decimal(mut value: U512, mut scale: u32) -> Option<Decimal> {
     if scale > Decimal::MAX_SCALE {
         let divisor = TEN.pow(scale - Decimal::MAX_SCALE);
-        if value % divisor != U512::ZERO {
+        if value % divisor != n!(0) {
             return None;
         }
         value /= divisor;
         scale = Decimal::MAX_SCALE;
     }
-    while value.bits() > 96 {
-        if scale == 0 || value % TEN != U512::ZERO {
+    while value.bit_width() > 96 {
+        if scale == 0 || value % TEN != n!(0) {
             return None;
         }
         value /= TEN;
@@ -52,7 +52,7 @@ pub(crate) fn product(lhs: Decimal, rhs: Decimal) -> Option<Decimal> {
 /// 190 a Decimal needs, far inside `U512`.
 pub(crate) fn sum(values: &[Decimal]) -> Option<Decimal> {
     let scale = values.iter().map(Decimal::scale).max().unwrap_or(0);
-    let (mut positive, mut negative) = (U512::ZERO, U512::ZERO);
+    let (mut positive, mut negative) = (n!(0), n!(0));
     for value in values {
         let units = units(*value, scale);
         if value.is_sign_negative() {

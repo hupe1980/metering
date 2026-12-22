@@ -1,14 +1,15 @@
 +++
 title = "Heating and hot-water cost shares (HeizkostenV)"
-description = "HeizkostenV in Rust: exact heating and hot-water cost shares, monthly consumption information, warm-water heat, the 25 % estimation limit and the § 12 3 % reduction rights for devices that are not remotely readable."
+description = "HeizkostenV in Rust: exact heating and hot-water cost shares for a Heizkostenabrechnung, split into Verbrauchskosten and Grundkosten, monthly consumption information, warm-water heat, the 25 % estimation limit and the § 12 3 % reduction rights."
 weight = 9
 [extra]
 group = "Tasks"
 +++
 
 Use `heat::heizkosten::cost_shares` to calculate each user’s fraction of one
-heating or hot-water cost pool. The billing system applies the amount and rounds
-to cents.
+heating or hot-water cost pool, split into its consumption and base parts.
+`CostShare::of` turns a fraction into an amount with the one rounding the
+statement chooses.
 
 | Clause | Function | Quantity |
 |---|---|---|
@@ -74,12 +75,18 @@ assert_eq!(split.shares[1].to_string(), "56/75");
 # Ok::<(), metering::heat::heizkosten::CostShareError>(())
 ```
 
-The ordinary consumption fraction runs from 0.50 to 0.70 inclusive. Central
-heating requires 0.70 when the building falls short of the 1994 insulation
-standard, uses oil or gas heating, and has predominantly insulated exposed
-distribution pipes. Supplied heat follows § 7 Abs. 3. A higher share agreed for
-the service under § 10 is an explicit `ConsumptionRate::HigherAgreement`. The result
-reports the fraction and the legal basis actually used. [§ 10 HeizkostenV](https://www.buzer.de/10_HeizkostenV.htm)
+The ordinary consumption fraction runs from 0.50 to 0.70 inclusive, for every
+service. Central heating requires 0.70 (§ 7 Abs. 1 Satz 2) when the building
+falls short of the 1994 insulation standard, uses oil or gas heating, and has
+predominantly insulated exposed distribution pipes: a choice inside the band
+then becomes 0.70, one outside it is refused. Supplied heat follows § 7 Abs. 3.
+A higher share agreed under § 10 is `ConsumptionRate::HigherAgreement`. The
+result reports the fraction and the legal basis used.
+[§ 10 HeizkostenV](https://www.buzer.de/10_HeizkostenV.htm)
+
+`HeatService::consumption_rate(choice)` gives that fraction and its `ShareRule`
+without a roster, for example when the order is read. The roster can still make
+the pool fixed-only under § 9a Abs. 2, so print the rule from the allocation.
 
 Under § 7 Abs. 1 Sätze 3–4, a technically determined value counts as recorded
 consumption when predominantly uninsulated exposed pipes leave a substantial
@@ -88,7 +95,44 @@ share of heat unrecorded. Supply that value in `UnitInput::consumption`.
 For a § 9a measurement failure, put the affected part of each user's fixed
 measure in `UnitInput::affected_measure`. Through 25% of the roster total, include
 the admitted estimate in the user's consumption. Above 25%, all users share the
-pool by the fixed measure alone. Consumption may then be absent.
+pool by the fixed measure alone, and consumption may be absent.
+
+### Verbrauchskosten, Grundkosten and the amounts
+
+A Heizkostenabrechnung prints consumption costs (Verbrauchskosten) and base
+costs (Grundkosten) as separate lines. `consumption_shares` holds each user's
+fraction of the consumption part and `fixed_shares` of the area or volume part,
+in roster order, each summing to one. A part without weight is `None`: the
+consumption part when § 9a Abs. 2 applies, the fixed part under a § 10
+agreement of 100 %. Every share is exactly `rate × consumption + (1 − rate) × fixed`.
+
+`CostShare::of(amount, places, strategy)` multiplies exactly and rounds once,
+by the `RoundingStrategy` you name.
+
+```rust
+use metering::dec;
+use metering::heat::heizkosten::{ConsumptionRate, HeatService, UnitInput, cost_shares};
+use metering::rust_decimal::RoundingStrategy::MidpointAwayFromZero as CENTS;
+
+let users = [
+    UnitInput::measured(dec!(40), dec!(10)),
+    UnitInput::measured(dec!(80), dec!(40)),
+];
+let split = cost_shares(HeatService::HotWater, ConsumptionRate::Standard(dec!(0.60)), &users)?;
+
+let costs = dec!(1000.00);
+let verbrauchskosten = costs * split.consumption_rate; // 600.00
+let grundkosten = costs - verbrauchskosten; // 400.00
+let by_use = split.consumption_shares.as_ref().unwrap();
+let by_area = split.fixed_shares.as_ref().unwrap();
+assert_eq!(by_use[0].of(verbrauchskosten, 2, CENTS), Some(dec!(120.00))); // 10/50
+assert_eq!(by_area[0].of(grundkosten, 2, CENTS), Some(dec!(133.33))); // 40/120
+assert_eq!(split.shares[0].of(costs, 2, CENTS), Some(dec!(253.33))); // 19/75
+# Ok::<(), metering::heat::heizkosten::CostShareError>(())
+```
+
+Two separately rounded lines can differ by a cent from the rounded total;
+which the statement shows is its choice.
 
 ## § 9 — warm water
 
@@ -184,7 +228,11 @@ assert_eq!(cited, ["HeizkostenV § 12 Abs. 1 Satz 2", "HeizkostenV § 12 Abs. 1 
 
 The statute leaves these to you: whether the two rights add up, whether a
 breach on some days of the period reduces the whole bill, the other § 6a duties,
-and owners in a Wohnungseigentümergemeinschaft (§ 12 Abs. 1 Satz 4). A device
+and owners in a Wohnungseigentümergemeinschaft (§ 12 Abs. 1 Satz 4). Among the
+§ 6a duties, Abs. 1 Nr. 1 (quarterly on request, otherwise at least twice a
+year, for periods from 1 December 2021) is not judged: from January 2022 the
+monthly duty of Nr. 2 covers it, so it can matter only in December 2021 or in a
+`partly_served` month, where "twice a year" has no answer. A device
 that is remotely readable but cannot be connected to a Smart-Meter-Gateway
 (§ 5 Abs. 2 Satz 3, Abs. 4) is no ground for the Satz 2 right.
 [§ 5 HeizkostenV](https://www.buzer.de/5_HeizkostenV.htm) · [§ 6a HeizkostenV](https://www.buzer.de/6a_HeizkostenV.htm) · [§ 12 HeizkostenV](https://www.buzer.de/12_HeizkostenV.htm)

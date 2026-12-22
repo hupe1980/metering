@@ -22,7 +22,7 @@ cargo add metering --features serde   # wire formats for the inputs, codes and r
 
 Enable `serde` for RFC 3339 instants, ISO dates and exact decimal strings.
 The crate requires Rust 1.88 or later (edition 2024). It re-exports
-`rust_decimal` and `jiff`. The prelude includes the compile-time `dec!` literal.
+`rust_decimal`, `jiff` and `bnum`. The prelude includes the compile-time `dec!` literal.
 [Wire formats](https://hupe1980.github.io/metering/docs/design/#serde)
 
 ## Quick start
@@ -79,7 +79,7 @@ day: `cargo run --example pipeline`.
 | Billing | `billing` — Arbeitsmenge, Spitzenleistung, tariff registers and § 14a Modul 3, Blindmehrarbeit, Mehr-/Mindermengen, losses, forecast | [Billing quantities](https://hupe1980.github.io/metering/docs/billing-quantities/) |
 | SLP | `slp` — BDEW SLP Strom, SigLinDe SLP Gas | [Gas and units](https://hupe1980.github.io/metering/docs/gas-and-units/) |
 | Gas | `gas` — m³ → kWh_Hs, Zustandszahl (DVGW G 685) | [Gas and units](https://hupe1980.github.io/metering/docs/gas-and-units/) |
-| Heat | `heat::heizkosten::cost_shares` for exact heating and hot-water fractions, plus monthly consumption, § 9a estimates and the § 12 3 % reduction rights | [Heat](https://hupe1980.github.io/metering/docs/heat/) |
+| Heat | `heat::heizkosten` — exact HeizkostenV cost shares split into Verbrauchskosten and Grundkosten, monthly information, § 9a estimates, § 12 reduction rights | [Heat](https://hupe1980.github.io/metering/docs/heat/) |
 | Grid | `grid` — dated § 14a power floors, EN 50160, rollout | [Grid](https://hupe1980.github.io/metering/docs/grid/) · [Power quality](https://hupe1980.github.io/metering/docs/power-quality/) |
 | Allocation | `allocation` — UTILTS Berechnungsformel, § 42b building allocation, § 42c multi-plant settlement, supplementary supply and [archive restoration](https://hupe1980.github.io/metering/docs/allocation/#reading-an-archived-settlement), sessions | [Allocation](https://hupe1980.github.io/metering/docs/allocation/) |
 | EEG | `eeg` — MiSpeL (in effect from 21.10.2026), EnFG § 46 | [EEG and EnFG](https://hupe1980.github.io/metering/docs/eeg/) |

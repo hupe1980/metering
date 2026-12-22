@@ -2,8 +2,8 @@
 
 use std::fmt;
 
-use bnum::{cast::As, types::U1024};
-use rust_decimal::Decimal;
+use bnum::{cast::As, n, types::U1024};
+use rust_decimal::{Decimal, RoundingStrategy};
 
 use crate::dec;
 use crate::decimal::exact;
@@ -19,9 +19,9 @@ pub struct CostShare {
 
 impl CostShare {
     fn new(numerator: U1024, denominator: U1024) -> Self {
-        debug_assert!(denominator > U1024::ZERO && numerator <= denominator);
+        debug_assert!(denominator > n!(0) && numerator <= denominator);
         let (mut a, mut b) = (denominator, numerator);
-        while b != U1024::ZERO {
+        while b != n!(0) {
             (a, b) = (b, a % b);
         }
         Self {
@@ -40,6 +40,59 @@ impl CostShare {
     #[must_use]
     pub const fn denominator(self) -> U1024 {
         self.denominator
+    }
+
+    /// `value × self`, rounded once to `dp` places by `strategy`; the result
+    /// has scale `dp`. Both are the caller's: a statement owns its rounding.
+    ///
+    /// The product is formed exactly, so every strategy rounds the true value,
+    /// never a rounded intermediate. `None` when `dp` exceeds 28 or the result
+    /// is outside `Decimal`.
+    ///
+    /// ```
+    /// use metering::dec;
+    /// use metering::heat::heizkosten::{ConsumptionRate, HeatService, UnitInput, cost_shares};
+    /// use metering::rust_decimal::RoundingStrategy;
+    ///
+    /// let users = [UnitInput::measured(dec!(40), dec!(10)), UnitInput::measured(dec!(80), dec!(40))];
+    /// let split = cost_shares(HeatService::HotWater, ConsumptionRate::Standard(dec!(0.60)), &users)?;
+    /// // 19/75 of 1 234.57 = 312.757733…
+    /// let euros = split.shares[0].of(dec!(1234.57), 2, RoundingStrategy::MidpointAwayFromZero);
+    /// assert_eq!(euros, Some(dec!(312.76)));
+    /// # Ok::<(), metering::heat::heizkosten::CostShareError>(())
+    /// ```
+    #[must_use]
+    pub fn of(self, value: Decimal, dp: u32, strategy: RoundingStrategy) -> Option<Decimal> {
+        if dp > Decimal::MAX_SCALE {
+            return None;
+        }
+        // |value| × n × 10^dp / (d × 10^scale) = quotient + remainder / divisor.
+        let dividend =
+            value.mantissa().unsigned_abs().as_::<U1024>() * self.numerator * n!(10).pow(dp);
+        let divisor = self.denominator * n!(10).pow(value.scale());
+        let (quotient, remainder) = (dividend / divisor, dividend % divisor);
+        let negative = value.is_sign_negative();
+        let twice = remainder * n!(2);
+        let odd = quotient % n!(2) == n!(1);
+        #[allow(deprecated)] // the old names round as their successors
+        let away = remainder != n!(0)
+            && match strategy {
+                RoundingStrategy::ToZero | RoundingStrategy::RoundDown => false,
+                RoundingStrategy::AwayFromZero | RoundingStrategy::RoundUp => true,
+                RoundingStrategy::ToNegativeInfinity => negative,
+                RoundingStrategy::ToPositiveInfinity => !negative,
+                RoundingStrategy::MidpointAwayFromZero | RoundingStrategy::RoundHalfUp => {
+                    twice >= divisor
+                }
+                RoundingStrategy::MidpointTowardZero | RoundingStrategy::RoundHalfDown => {
+                    twice > divisor
+                }
+                RoundingStrategy::MidpointNearestEven | RoundingStrategy::BankersRounding => {
+                    twice > divisor || (twice == divisor && odd)
+                }
+            };
+        let magnitude = i128::try_from(quotient + U1024::from(away)).ok()?;
+        Decimal::try_from_i128_with_scale(if negative { -magnitude } else { magnitude }, dp).ok()
     }
 }
 
@@ -101,12 +154,73 @@ impl HeatService {
             Self::HotWater => FixedBasis::FloorArea,
         }
     }
+
+    /// The consumption fraction the law applies to `choice` for this service,
+    /// and why: the § 7 Abs. 1 Satz 1 or § 8 Abs. 1 band, the 70 % of § 7
+    /// Abs. 1 Satz 2, or a § 10 agreement. No roster is needed.
+    ///
+    /// § 9a Abs. 2 is not decided here: the roster can still make the whole
+    /// pool fixed-only, so read the rule a statement prints from
+    /// [`CostAllocation::rule`]. [`cost_shares`] starts from this answer.
+    ///
+    /// ```
+    /// use metering::dec;
+    /// use metering::heat::heizkosten::{ConsumptionRate, FixedBasis, HeatService, ShareRule};
+    ///
+    /// let old_gas_building = HeatService::CentralHeating {
+    ///     fixed_basis: FixedBasis::FloorArea,
+    ///     below_1994_insulation_standard: true,
+    ///     oil_or_gas_heating: true,
+    ///     exposed_pipes_mostly_insulated: true,
+    /// };
+    /// let (rate, rule) = old_gas_building.consumption_rate(ConsumptionRate::Standard(dec!(0.50)))?;
+    /// assert_eq!((rate, rule), (dec!(0.70), ShareRule::MandatorySeventyPercent));
+    /// # Ok::<(), metering::heat::heizkosten::CostShareError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`CostShareError::InvalidRate`] for an ordinary choice outside
+    /// 0.50–0.70, for every service, or an agreement not above 0.70 or above one.
+    pub fn consumption_rate(
+        self,
+        choice: ConsumptionRate,
+    ) -> Result<(Decimal, ShareRule), CostShareError> {
+        let mandatory = matches!(
+            self,
+            Self::CentralHeating {
+                below_1994_insulation_standard: true,
+                oil_or_gas_heating: true,
+                exposed_pipes_mostly_insulated: true,
+                ..
+            }
+        );
+        let maximum = dec!(0.70);
+        match choice {
+            ConsumptionRate::Standard(rate) if (dec!(0.50)..=maximum).contains(&rate) => {
+                Ok(if mandatory {
+                    (maximum, ShareRule::MandatorySeventyPercent)
+                } else {
+                    (rate, ShareRule::Standard)
+                })
+            }
+            ConsumptionRate::HigherAgreement(rate) if rate > maximum && rate <= Decimal::ONE => {
+                Ok((rate, ShareRule::HigherAgreement))
+            }
+            ConsumptionRate::Standard(rate) | ConsumptionRate::HigherAgreement(rate) => {
+                Err(CostShareError::InvalidRate(rate))
+            }
+        }
+    }
 }
 
 /// Choice of consumption fraction for this service, expressed in the interval 0–1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConsumptionRate {
-    /// Ordinary choice, inclusive 0.50–0.70. A mandatory § 7 fraction takes precedence.
+    /// Ordinary choice under § 7 Abs. 1 Satz 1 or § 8 Abs. 1, inclusive
+    /// 0.50–0.70, checked for every service. Within the band, the 70 % of
+    /// § 7 Abs. 1 Satz 2 replaces it where that sentence applies; outside it,
+    /// the choice is refused there too.
     Standard(Decimal),
     /// Higher contractual fraction preserved by § 10, strictly above 0.70 through 1.
     HigherAgreement(Decimal),
@@ -162,6 +276,16 @@ pub struct CostAllocation {
     pub rule: ShareRule,
     /// User fractions, in input order. Their exact sum is one.
     pub shares: Vec<CostShare>,
+    /// Each user's fraction of the consumption part, `v_i / V`, in input
+    /// order; their sum is one. `None` when the part carries no weight
+    /// (`consumption_rate` is zero).
+    pub consumption_shares: Option<Vec<CostShare>>,
+    /// Each user's fraction of the part by area or volume, `f_i / F`, in input
+    /// order; their sum is one. `None` when the part carries no weight
+    /// (`consumption_rate` is one).
+    ///
+    /// Every share is `rate × consumption + (1 − rate) × fixed`, exactly.
+    pub fixed_shares: Option<Vec<CostShare>>,
 }
 
 /// Why a heating or warm-water cost pool cannot be divided.
@@ -185,37 +309,6 @@ pub enum CostShareError {
     ZeroConsumptionTotal,
 }
 
-fn applied_rate(
-    service: HeatService,
-    choice: ConsumptionRate,
-) -> Result<(Decimal, ShareRule), CostShareError> {
-    let mandatory = matches!(
-        service,
-        HeatService::CentralHeating {
-            below_1994_insulation_standard: true,
-            oil_or_gas_heating: true,
-            exposed_pipes_mostly_insulated: true,
-            ..
-        }
-    );
-    let maximum = dec!(0.70);
-    match choice {
-        ConsumptionRate::Standard(rate) if (dec!(0.50)..=maximum).contains(&rate) => {
-            Ok(if mandatory {
-                (maximum, ShareRule::MandatorySeventyPercent)
-            } else {
-                (rate, ShareRule::Standard)
-            })
-        }
-        ConsumptionRate::HigherAgreement(rate) if rate > maximum && rate <= Decimal::ONE => {
-            Ok((rate, ShareRule::HigherAgreement))
-        }
-        ConsumptionRate::Standard(rate) | ConsumptionRate::HigherAgreement(rate) => {
-            Err(CostShareError::InvalidRate(rate))
-        }
-    }
-}
-
 // Common scale 28 keeps differently scaled input exact. A coefficient occupies at most
 // 190 bits and a slice total at most 254. The combined denominator uses at most
 // 254 + 254 + 94 bits; its numerator is bounded by the same denominator.
@@ -224,8 +317,12 @@ fn units(value: Decimal) -> U1024 {
 }
 
 fn exceeds_estimation_limit(affected_measure: U1024, total: U1024) -> bool {
-    affected_measure * U1024::from_digit(100)
-        > total * U1024::from(super::SCHAETZGRENZE_PROZENT.mantissa().unsigned_abs())
+    affected_measure * n!(100)
+        > total
+            * super::SCHAETZGRENZE_PROZENT
+                .mantissa()
+                .unsigned_abs()
+                .as_::<U1024>()
 }
 
 pub(super) fn affected_share(affected_measure: Decimal, total: Decimal) -> Option<CostShare> {
@@ -261,10 +358,10 @@ pub fn cost_shares(
     choice: ConsumptionRate,
     users: &[UnitInput],
 ) -> Result<CostAllocation, CostShareError> {
-    let (mut rate, mut rule) = applied_rate(service, choice)?;
-    let mut fixed_total = U1024::ZERO;
-    let mut affected_measure = U1024::ZERO;
-    let mut consumption_total = U1024::ZERO;
+    let (mut rate, mut rule) = service.consumption_rate(choice)?;
+    let mut fixed_total = n!(0);
+    let mut affected_measure = n!(0);
+    let mut consumption_total = n!(0);
     for (index, row) in users.iter().enumerate() {
         if row.fixed_measure < Decimal::ZERO
             || row.affected_measure < Decimal::ZERO
@@ -282,24 +379,24 @@ pub fn cost_shares(
         rate = Decimal::ZERO;
         rule = ShareRule::FixedOnly;
     }
-    if rate < Decimal::ONE && fixed_total == U1024::ZERO {
+    if rate < Decimal::ONE && fixed_total == n!(0) {
         return Err(CostShareError::ZeroFixedTotal);
     }
     if rate > Decimal::ZERO {
         if let Some(index) = users.iter().position(|row| row.consumption.is_none()) {
             return Err(CostShareError::MissingConsumption(index));
         }
-        if consumption_total == U1024::ZERO {
+        if consumption_total == n!(0) {
             return Err(CostShareError::ZeroConsumptionTotal);
         }
     }
 
     // A component with zero weight can have an empty denominator. A unit
     // multiplier then cancels on both sides of the common fraction.
-    let consumption_denominator = consumption_total.max(U1024::ONE);
-    let fixed_denominator = fixed_total.max(U1024::ONE);
-    let scale = U1024::TEN.pow(rate.scale());
-    let rate_units = U1024::from(rate.mantissa().unsigned_abs());
+    let consumption_denominator = consumption_total.max(n!(1));
+    let fixed_denominator = fixed_total.max(n!(1));
+    let scale = n!(10).pow(rate.scale());
+    let rate_units = rate.mantissa().unsigned_abs().as_::<U1024>();
     let consumption_factor = rate_units * fixed_denominator;
     let fixed_factor = (scale - rate_units) * consumption_denominator;
     let denominator = scale * consumption_denominator * fixed_denominator;
@@ -313,11 +410,29 @@ pub fn cost_shares(
             )
         })
         .collect();
+    let part = |weighted: bool, value: fn(&UnitInput) -> U1024, total: U1024| {
+        weighted.then(|| {
+            users
+                .iter()
+                .map(|row| CostShare::new(value(row), total))
+                .collect()
+        })
+    };
     Ok(CostAllocation {
         service,
         consumption_rate: rate,
         rule,
         shares,
+        consumption_shares: part(
+            rate > Decimal::ZERO,
+            |row| row.consumption.map(units).unwrap_or_default(),
+            consumption_total,
+        ),
+        fixed_shares: part(
+            rate < Decimal::ONE,
+            |row| units(row.fixed_measure),
+            fixed_total,
+        ),
     })
 }
 
@@ -390,8 +505,8 @@ mod tests {
         )
         .unwrap();
         let share = &out.shares[0];
-        assert!(share.numerator().bits() > 128);
-        assert!(share.denominator().bits() > 128);
+        assert!(share.numerator().bit_width() > 128);
+        assert!(share.denominator().bit_width() > 128);
         let pair = (
             share.numerator().to_string(),
             share.denominator().to_string(),

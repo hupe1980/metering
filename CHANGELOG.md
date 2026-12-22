@@ -4,6 +4,32 @@ All notable changes to `metering` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the crate follows
 semver, with the `serde` representation explicitly in scope (see the crate docs).
 
+## [0.40.0] — 2026-12-22
+
+### Added
+
+- `HeatService::consumption_rate(choice)`: the fraction HeizkostenV applies
+  and its `ShareRule`, without a roster. `cost_shares` starts from the same
+  answer; § 9a Abs. 2 is still decided by the roster.
+- `CostAllocation::consumption_shares` and `fixed_shares`: each user's exact
+  fraction of the consumption part and of the area or volume part, in roster
+  order, each summing to one; `None` for a part without weight. Every share is
+  exactly `rate × consumption + (1 − rate) × fixed`.
+- `CostShare::of(value, dp, strategy)`: the exact product of a quantity and a
+  share, rounded once to `dp` places (up to 28) by any `RoundingStrategy`.
+- `metering::bnum`, the re-exported wide integers behind `CostShare`.
+
+### Changed
+
+- **Breaking:** `bnum` 0.14 (was 0.12): `CostShare::numerator()` and
+  `denominator()` return its `U1024`.
+- `jiff` 1.1.1 or later, for its fixes to zoned day boundaries and rounding.
+- `ConsumptionRate::Standard` documents, and a test holds, that a choice
+  outside 0.50–0.70 is refused in a § 7 Abs. 1 Satz 2 building too.
+- `ShareRounding` documents the decimal places of every credited quantity per
+  key and rounding; `reduction_rights` documents why § 6a Abs. 1 Nr. 1 is the
+  caller's.
+
 ## [0.39.0] — 2026-12-20
 
 ### Changed

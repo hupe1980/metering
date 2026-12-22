@@ -13,6 +13,7 @@ mod calendar;
 mod decimal_literal;
 mod eeg;
 mod fnn_chain;
+mod heat_shares;
 mod order_independence;
 mod parameters;
 mod published_examples;

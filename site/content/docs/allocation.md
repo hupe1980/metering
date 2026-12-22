@@ -89,6 +89,14 @@ Each participant’s consumption caps its credit. Any uncredited generation
 remains in the residual. The constant key multiplies by its agreed factor
 exactly, with no cut; a cascading key truncates each quantity it offers.
 
+So a credited quantity has at most six places only under `Quantity` and for a
+cascade. Under `Fraction` it carries six plus the pool's places, under a
+constant key the pool's plus the factor's, and a share capped at consumption
+carries the consumption's own. Store them at full scale and round once where
+the bill is made. `metering::precision::ALLOCATION_DP` and
+`FORMULA_QUOTIENT_DP` name the two cuts, if you want to assert them at
+start-up.
+
 `allocate` returns an `Allocation`, which you index like its rows. It also
 records the window and the rounding it was computed under, and holds exact
 totals over the window: per participant (`consumption`, `allocated`,

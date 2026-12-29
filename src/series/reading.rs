@@ -32,7 +32,7 @@
 //!     })
 //!     .collect();
 //!
-//! let channels = to_lastgang(&zsg, &LastgangConfig::strom());
+//! let channels = to_lastgang(&zsg, &LastgangConfig::new());
 //! assert_eq!(channels.len(), 1, "one register, one Lastgang");
 //! let lastgang = &channels[0];
 //! assert_eq!(lastgang.intervals.len(), 3, "n readings give n−1 intervals");
@@ -230,7 +230,7 @@ crate::ids::codes::string_codes! {
 }
 
 /// How to turn a Zählerstandsgang into a Lastgang; build with
-/// [`strom`](Self::strom) or [`default`](Self::default) and the setters.
+/// [`new`](Self::new) and the setters.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct LastgangConfig {
@@ -245,14 +245,16 @@ pub struct LastgangConfig {
 #[cfg_attr(feature = "serde", serde(rename_all = "SCREAMING_SNAKE_CASE"))]
 #[non_exhaustive]
 pub enum ResultChannel {
-    /// Carry each reading's own (Zählerstand) OBIS code through unchanged.
+    /// The code of the difference: the Lastgang of the register
+    /// ([`ObisCode::as_lastgang`]: `1-0:1.8.0` → `1-0:1.29.0`), else its Vorschub
+    /// ([`ObisCode::as_vorschub`]: `1-0:1.8.1` → `1-0:1.9.1`), else the register's
+    /// own. A gas Lastgang is hourly, so a gas interval of another length takes
+    /// the Vorschub.
     #[default]
-    Unchanged,
-
-    /// Relabel each interval as the Lastgang of its register
-    /// ([`ObisCode::as_lastgang`]: `1-0:1.8.0` → `1-0:1.29.0`); a code without
-    /// one keeps its own.
     Derived,
+
+    /// Carry each reading's own (Zählerstand) OBIS code through unchanged.
+    Unchanged,
 
     /// One fixed code on every derived interval, for unlabelled readings. On a
     /// labelled feed-in series it would mislabel the direction; prefer
@@ -261,37 +263,36 @@ pub enum ResultChannel {
 }
 
 impl ResultChannel {
-    /// The code to stamp on an interval derived from a reading labelled
-    /// `source`.
+    /// The code to stamp on an interval of length `span` derived from a reading
+    /// labelled `source`.
     #[must_use]
-    pub fn label(self, source: Option<ObisCode>) -> Option<ObisCode> {
+    pub fn label(self, source: Option<ObisCode>, span: SignedDuration) -> Option<ObisCode> {
         match self {
             Self::Unchanged => source,
-            Self::Derived => source.map(|c| c.as_lastgang().unwrap_or(c)),
+            Self::Derived => source.map(|c| {
+                c.as_lastgang()
+                    .filter(|_| !c.is_gas() || span == SignedDuration::from_hours(1))
+                    .or_else(|| c.as_vorschub())
+                    .unwrap_or(c)
+            }),
             Self::Fixed(code) => Some(code),
         }
     }
 }
 
 impl Default for LastgangConfig {
-    /// No wrap reconstruction, no plausibility cap, and
-    /// [`ResultChannel::Unchanged`].
+    /// [`LastgangConfig::new`].
     fn default() -> Self {
-        Self {
-            register_digits: None,
-            max_delta: None,
-            result_channel: ResultChannel::Unchanged,
-        }
+        Self::new()
     }
 }
 
 impl LastgangConfig {
-    /// Electricity: [`ResultChannel::Derived`], no register width and no delta
-    /// cap — add those per device with
-    /// [`register_digits`](Self::register_digits) and
+    /// [`ResultChannel::Derived`], no register width and no delta cap — add
+    /// those per device with [`register_digits`](Self::register_digits) and
     /// [`capacity_kw`](Self::capacity_kw).
     #[must_use]
-    pub const fn strom() -> Self {
+    pub const fn new() -> Self {
         Self {
             register_digits: None,
             max_delta: None,
@@ -435,12 +436,12 @@ impl Lastgang {
 /// ];
 ///
 /// // Without a register width the drop is an anomaly.
-/// let blind = &to_lastgang(&zsg, &LastgangConfig::strom())[0];
+/// let blind = &to_lastgang(&zsg, &LastgangConfig::new())[0];
 /// assert!(blind.intervals.is_empty());
 /// assert_eq!(blind.anomalies.len(), 1);
 ///
 /// // With one: (1 000 000 − 999 998.5) + 1.5 = 3.
-/// let cfg = LastgangConfig::strom().register_digits(6);
+/// let cfg = LastgangConfig::new().register_digits(6);
 /// let wrapped = &to_lastgang(&zsg, &cfg)[0];
 /// assert_eq!(wrapped.intervals[0].value(), dec!(3.0));
 /// assert_eq!(wrapped.rollovers.len(), 1);
@@ -579,7 +580,9 @@ fn difference(
                 next.at,
                 delta,
                 prev.quality.worse_of(next.quality),
-                config.result_channel.label(next.obis_code),
+                config
+                    .result_channel
+                    .label(next.obis_code, next.at.duration_since(prev.at)),
             )
             .ok(),
         );
@@ -759,7 +762,7 @@ mod tests {
         let end = MeterReading::measured(t + SignedDuration::from_hours(24 * 30), dec!(1200))
             .with_obis(nt);
         assert_eq!(
-            consumption_between(&start, &end, &LastgangConfig::strom()),
+            consumption_between(&start, &end, &LastgangConfig::new()),
             Err(ReadingError::ChannelMismatch {
                 start: Some(ht),
                 end: Some(nt),
@@ -768,7 +771,7 @@ mod tests {
         let end_ht = MeterReading::measured(t + SignedDuration::from_hours(24 * 30), dec!(1200))
             .with_obis(ht);
         assert_eq!(
-            consumption_between(&start, &end_ht, &LastgangConfig::strom()),
+            consumption_between(&start, &end_ht, &LastgangConfig::new()),
             Ok(dec!(200))
         );
     }
@@ -777,7 +780,7 @@ mod tests {
     #[test]
     fn the_lastgang_sums_to_the_register_difference() {
         let readings = zsg(&[dec!(1000), dec!(1002.5), dec!(1004.8), dec!(1007)]);
-        let result = to_lastgang(&readings, &LastgangConfig::strom()).remove(0);
+        let result = to_lastgang(&readings, &LastgangConfig::new()).remove(0);
 
         assert_eq!(result.intervals.len(), 3, "n readings give n−1 intervals");
         assert_eq!(result.total(), Some(dec!(7)), "1007 − 1000");
@@ -790,7 +793,7 @@ mod tests {
     #[test]
     fn intervals_tile_the_reading_timestamps() {
         let readings = zsg(&[dec!(0), dec!(1), dec!(2), dec!(3)]);
-        let result = to_lastgang(&readings, &LastgangConfig::strom()).remove(0);
+        let result = to_lastgang(&readings, &LastgangConfig::new()).remove(0);
         assert_eq!(result.intervals[0].from(), readings[0].at);
         for pair in result.intervals.windows(2) {
             assert_eq!(pair[0].to(), pair[1].from());
@@ -800,9 +803,9 @@ mod tests {
 
     #[test]
     fn fewer_than_two_readings_yield_nothing() {
-        assert!(to_lastgang(&[], &LastgangConfig::strom()).is_empty());
+        assert!(to_lastgang(&[], &LastgangConfig::new()).is_empty());
         let one = zsg(&[dec!(1000)]);
-        let result = to_lastgang(&one, &LastgangConfig::strom()).remove(0);
+        let result = to_lastgang(&one, &LastgangConfig::new()).remove(0);
         assert!(result.intervals.is_empty());
         assert!(result.is_clean(), "one reading is short, not corrupt");
     }
@@ -813,8 +816,8 @@ mod tests {
         let mut shuffled = ordered.clone();
         shuffled.reverse();
 
-        let a = to_lastgang(&ordered, &LastgangConfig::strom()).remove(0);
-        let b = to_lastgang(&shuffled, &LastgangConfig::strom()).remove(0);
+        let a = to_lastgang(&ordered, &LastgangConfig::new()).remove(0);
+        let b = to_lastgang(&shuffled, &LastgangConfig::new()).remove(0);
         assert_eq!(a.intervals, b.intervals);
         assert!(
             b.is_clean(),
@@ -829,7 +832,7 @@ mod tests {
             MeterReading::measured(ts("2026-06-01T00:00Z"), dec!(999998.5)),
             MeterReading::measured(ts("2026-06-01T00:15Z"), dec!(1.5)),
         ];
-        let cfg = LastgangConfig::strom().register_digits(6);
+        let cfg = LastgangConfig::new().register_digits(6);
         let result = to_lastgang(&readings, &cfg).remove(0);
 
         assert_eq!(result.intervals[0].value(), dec!(3.0));
@@ -851,7 +854,7 @@ mod tests {
     #[test]
     fn a_backwards_step_without_a_width_is_an_anomaly() {
         let readings = zsg(&[dec!(999998.5), dec!(1.5)]);
-        let result = to_lastgang(&readings, &LastgangConfig::strom()).remove(0);
+        let result = to_lastgang(&readings, &LastgangConfig::new()).remove(0);
         assert!(result.intervals.is_empty(), "no value is invented");
         assert_eq!(
             result.anomalies[0].kind,
@@ -867,7 +870,7 @@ mod tests {
             MeterReading::measured(ts("2026-06-01T00:00Z"), dec!(800000)),
             MeterReading::measured(ts("2026-06-01T00:15Z"), dec!(0)),
         ];
-        let cfg = LastgangConfig::strom()
+        let cfg = LastgangConfig::new()
             .register_digits(6)
             .max_delta(dec!(7.5)); // a 30 kW connection, quarter-hourly
 
@@ -876,15 +879,14 @@ mod tests {
         assert!(result.rollovers.is_empty());
         assert_eq!(result.anomalies[0].kind, AnomalyKind::ImplausibleRollover);
 
-        let uncapped =
-            to_lastgang(&readings, &LastgangConfig::strom().register_digits(6)).remove(0);
+        let uncapped = to_lastgang(&readings, &LastgangConfig::new().register_digits(6)).remove(0);
         assert_eq!(uncapped.intervals[0].value(), dec!(200000));
     }
 
     #[test]
     fn an_implausible_forward_delta_is_refused() {
         let readings = zsg(&[dec!(1000), dec!(9000)]);
-        let cfg = LastgangConfig::strom().max_delta(dec!(7.5));
+        let cfg = LastgangConfig::new().max_delta(dec!(7.5));
         let result = to_lastgang(&readings, &cfg).remove(0);
         assert!(result.intervals.is_empty());
         assert_eq!(result.anomalies[0].kind, AnomalyKind::ImplausibleDelta);
@@ -892,12 +894,12 @@ mod tests {
 
     #[test]
     fn the_delta_cap_can_come_from_a_connection_capacity() {
-        let cfg = LastgangConfig::strom()
+        let cfg = LastgangConfig::new()
             .capacity_kw(dec!(30), Resolution::QUARTER_HOUR)
             .expect("no overflow");
         assert_eq!(cfg.max_delta, Some(dec!(7.5)));
 
-        let hourly = LastgangConfig::strom()
+        let hourly = LastgangConfig::new()
             .capacity_kw(dec!(30), Resolution::Hour)
             .expect("no overflow");
         assert_eq!(hourly.max_delta, Some(dec!(30)));
@@ -911,7 +913,7 @@ mod tests {
     #[test]
     fn a_reading_wider_than_the_register_is_not_a_wrap() {
         let readings = zsg(&[dec!(50000), dec!(10)]);
-        let cfg = LastgangConfig::strom().register_digits(4); // wraps at 10 000
+        let cfg = LastgangConfig::new().register_digits(4); // wraps at 10 000
         let result = to_lastgang(&readings, &cfg).remove(0);
         assert_eq!(result.anomalies[0].kind, AnomalyKind::ImplausibleRollover);
     }
@@ -920,7 +922,7 @@ mod tests {
     fn the_worse_endpoint_quality_wins() {
         let mut readings = zsg(&[dec!(0), dec!(2), dec!(4)]);
         readings[1].quality = QualityFlag::Estimated;
-        let result = to_lastgang(&readings, &LastgangConfig::strom()).remove(0);
+        let result = to_lastgang(&readings, &LastgangConfig::new()).remove(0);
         assert_eq!(result.intervals[0].quality(), QualityFlag::Estimated);
         assert_eq!(result.intervals[1].quality(), QualityFlag::Estimated);
     }
@@ -929,7 +931,7 @@ mod tests {
     fn a_non_billable_endpoint_yields_no_interval() {
         let mut readings = zsg(&[dec!(0), dec!(2), dec!(4)]);
         readings[1].quality = QualityFlag::Faulty;
-        let result = to_lastgang(&readings, &LastgangConfig::strom()).remove(0);
+        let result = to_lastgang(&readings, &LastgangConfig::new()).remove(0);
         assert!(
             result.intervals.is_empty(),
             "both spans touch the bad reading"
@@ -950,14 +952,15 @@ mod tests {
             .map(|r| r.with_obis(ObisCode::STROM_BEZUG_TOTAL))
             .collect::<Vec<_>>();
 
-        let labelled = to_lastgang(&readings, &LastgangConfig::strom()).remove(0);
+        let labelled = to_lastgang(&readings, &LastgangConfig::new()).remove(0);
         assert_eq!(
             labelled.intervals[0].obis(),
             Some(ObisCode::STROM_BEZUG_LASTGANG)
         );
         assert!(labelled.intervals[0].obis().unwrap().is_lastgang());
 
-        let passthrough = to_lastgang(&readings, &LastgangConfig::default()).remove(0);
+        let unchanged = LastgangConfig::new().channel(ResultChannel::Unchanged);
+        let passthrough = to_lastgang(&readings, &unchanged).remove(0);
         assert_eq!(
             passthrough.intervals[0].obis(),
             Some(ObisCode::STROM_BEZUG_TOTAL)
@@ -971,7 +974,7 @@ mod tests {
             MeterReading::measured(at, dec!(100)),
             MeterReading::measured(at, dec!(102)),
         ];
-        let result = to_lastgang(&readings, &LastgangConfig::strom()).remove(0);
+        let result = to_lastgang(&readings, &LastgangConfig::new()).remove(0);
         assert!(result.intervals.is_empty());
         assert_eq!(result.anomalies[0].kind, AnomalyKind::ConflictingReadings);
         assert!(!result.is_clean());
@@ -980,7 +983,7 @@ mod tests {
     #[test]
     fn an_unchanged_register_is_zero_consumption() {
         let readings = zsg(&[dec!(1000), dec!(1000), dec!(1000)]);
-        let result = to_lastgang(&readings, &LastgangConfig::strom()).remove(0);
+        let result = to_lastgang(&readings, &LastgangConfig::new()).remove(0);
         assert!(result.is_clean());
         assert_eq!(result.total(), Some(Decimal::ZERO));
         assert!(result.intervals.iter().all(|iv| iv.value().is_zero()));
@@ -989,7 +992,7 @@ mod tests {
     #[test]
     fn an_absurd_register_width_disables_reconstruction() {
         let readings = zsg(&[dec!(100), dec!(10)]);
-        let cfg = LastgangConfig::strom().register_digits(99);
+        let cfg = LastgangConfig::new().register_digits(99);
         let result = to_lastgang(&readings, &cfg).remove(0);
         assert_eq!(
             result.anomalies[0].kind,
@@ -1031,7 +1034,7 @@ mod tests {
         // One corrupt value: the step down is backwards, the step back up is
         // 506 kWh — far over the 30 kW cap.
         let readings = zsg(&[dec!(1000), dec!(1002), dec!(500), dec!(1006), dec!(1008)]);
-        let cfg = LastgangConfig::strom()
+        let cfg = LastgangConfig::new()
             .capacity_kw(dec!(30), Resolution::QUARTER_HOUR)
             .expect("no overflow");
         let result = to_lastgang(&readings, &cfg).remove(0);
@@ -1118,7 +1121,7 @@ mod channel_and_cadence_tests {
             4,
             Some(ObisCode::STROM_EINSPEISUNG_TOTAL),
         );
-        let result = to_lastgang(&readings, &LastgangConfig::strom()).remove(0);
+        let result = to_lastgang(&readings, &LastgangConfig::new()).remove(0);
 
         for iv in &result.intervals {
             let code = iv.obis().expect("labelled");
@@ -1134,42 +1137,11 @@ mod channel_and_cadence_tests {
             Some(ObisCode::STROM_BEZUG_TOTAL),
         );
         assert_eq!(
-            to_lastgang(&bezug, &LastgangConfig::strom())
+            to_lastgang(&bezug, &LastgangConfig::new())
                 .remove(0)
                 .intervals[0]
                 .obis(),
             Some(ObisCode::STROM_BEZUG_LASTGANG)
-        );
-    }
-
-    #[test]
-    fn a_register_without_a_lastgang_keeps_its_code() {
-        for code in [
-            "1-0:1.8.1".parse::<ObisCode>().unwrap(), // HT — no tariff Lastgang exists
-            ObisCode::GAS_VOLUME_M3,                  // gas — D = 29 means nothing there
-        ] {
-            let readings = zsg(
-                ts("2026-06-01T00:00Z"),
-                SignedDuration::from_mins(15),
-                3,
-                Some(code),
-            );
-            let result = to_lastgang(&readings, &LastgangConfig::strom()).remove(0);
-            assert_eq!(result.intervals[0].obis(), Some(code), "{code}");
-        }
-
-        let bare = zsg(
-            ts("2026-06-01T00:00Z"),
-            SignedDuration::from_mins(15),
-            3,
-            None,
-        );
-        assert_eq!(
-            to_lastgang(&bare, &LastgangConfig::strom())
-                .remove(0)
-                .intervals[0]
-                .obis(),
-            None
         );
     }
 
@@ -1185,12 +1157,12 @@ mod channel_and_cadence_tests {
             |cfg: LastgangConfig| to_lastgang(&readings, &cfg).remove(0).intervals[0].obis();
 
         assert_eq!(
-            label(LastgangConfig::default()),
+            label(LastgangConfig::new().channel(ResultChannel::Unchanged)),
             Some(ObisCode::STROM_BEZUG_TOTAL),
             "Unchanged carries the reading's own code"
         );
         assert_eq!(
-            label(LastgangConfig::strom()),
+            label(LastgangConfig::new()),
             Some(ObisCode::STROM_BEZUG_LASTGANG)
         );
         assert_eq!(
@@ -1198,8 +1170,38 @@ mod channel_and_cadence_tests {
             Some(ObisCode::GAS_VOLUME_M3),
             "Fixed does exactly what it says, including when that is wrong"
         );
-        assert_eq!(ResultChannel::default(), ResultChannel::Unchanged);
-        assert_eq!(ResultChannel::Derived.label(None), None);
+        assert_eq!(ResultChannel::default(), ResultChannel::Derived);
+        assert_eq!(LastgangConfig::default(), LastgangConfig::new());
+    }
+
+    /// The default label is the code of a difference, and a gas profile code
+    /// only for the hour the Codeliste gives it.
+    #[test]
+    fn a_difference_carries_the_code_of_a_difference() {
+        let (quarter, hour, day) = (
+            SignedDuration::from_mins(15),
+            SignedDuration::from_hours(1),
+            SignedDuration::from_hours(24),
+        );
+        for (register, span, label) in [
+            ("1-0:1.8.0", quarter, "1-0:1.29.0"),
+            ("1-0:1.8.0", day, "1-0:1.29.0"),
+            ("1-0:1.8.1", quarter, "1-0:1.9.1"),
+            ("7-0:3.0.0", hour, "7-0:99.23.15"),
+            ("7-0:3.0.0", day, "7-0:3.21.0"),
+            ("7-0:13.2.0", quarter, "7-0:13.21.0"),
+            // Neither table has a row for these.
+            ("7-0:33.2.0", day, "7-0:33.2.0"),
+            ("6-0:1.0.0", hour, "6-0:1.0.0"),
+        ] {
+            let code = |s: &str| s.parse::<ObisCode>().unwrap();
+            assert_eq!(
+                ResultChannel::Derived.label(Some(code(register)), span),
+                Some(code(label)),
+                "{register} over {span}"
+            );
+        }
+        assert_eq!(ResultChannel::Derived.label(None, hour), None);
     }
 
     #[test]
@@ -1344,7 +1346,7 @@ mod channel_and_cadence_tests {
         };
         let m = QualityFlag::Measured;
         let values = |readings: &[MeterReading]| {
-            let l = to_lastgang(readings, &LastgangConfig::strom()).remove(0);
+            let l = to_lastgang(readings, &LastgangConfig::new()).remove(0);
             (
                 l.intervals
                     .iter()

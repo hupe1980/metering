@@ -202,6 +202,18 @@ assert_eq!(filled.substitutes[0].value.round_dp(3), dec!(642.158));
   `MVE025` 17087,940. With a Sperre in the window, which rules Prio 6.1 out,
   it gives the printed 642,158 and 16166,429.
 
+### Each policy fills its own commodity
+
+`Policy::strom`, `Policy::metering_code` and `ReadingPolicy::strom` take
+electricity, `Policy::gas` takes gas. A series or register whose OBIS code belongs
+to another commodity is an error that names the code. No source defines a
+substitution for heat or water, so there is no policy for them. A series without
+a code is taken at your word.
+
+An anchor must be on the register the series was formed from. For gas that is the
+same quantity, status and direction: `7-0:13.2.0` anchors `7-0:99.23.17`, a
+Betriebsvolumen or an Einspeisung register does not.
+
 ### What the crate names but does not form
 
 `Procedure` holds every `MVE` id of the Hinweis, so a value another

@@ -58,7 +58,7 @@ fn main() {
     // keeps an undocumented meter exchange from passing as one.
     let lastgang = to_lastgang(
         &readings,
-        &LastgangConfig::strom()
+        &LastgangConfig::new()
             .register_digits(6)
             .capacity_kw(Decimal::from(30), Resolution::QUARTER_HOUR)
             .expect("no overflow"),

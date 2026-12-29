@@ -130,7 +130,7 @@ let readings: Vec<MeterReading> = [dec!(1000.0), dec!(1002.5), dec!(1004.8), dec
     .map(|(v, i)| MeterReading::measured(t + SignedDuration::from_mins(15 * i), v))
     .collect();
 
-let lastgang = &to_lastgang(&readings, &LastgangConfig::strom())[0];
+let lastgang = &to_lastgang(&readings, &LastgangConfig::new())[0];
 assert!(lastgang.is_clean());
 let series = lastgang.to_series(Resolution::QUARTER_HOUR, DayBoundary::Strom).unwrap();
 assert_eq!(series.len(), 3); // n readings, n − 1 intervals

@@ -304,6 +304,10 @@ pub enum ReadingsError {
     /// something else than the register.
     #[error("{0} does not count with the readings' register")]
     OtherRegister(ObisCode),
+    /// The readings' register is not electricity, the only commodity the chain
+    /// is stated for.
+    #[error("the Strom reading chain does not apply to {0}")]
+    Channel(ObisCode),
 }
 
 /// Form every reading of one register that is missing at a needed instant,
@@ -347,7 +351,8 @@ pub enum ReadingsError {
 ///
 /// [`ReadingsError::MixedRegisters`] when the readings carry different OBIS
 /// codes; [`ReadingsError::Duplicate`] when two share an instant;
-/// [`ReadingsError::OtherRegister`].
+/// [`ReadingsError::OtherRegister`]; [`ReadingsError::Channel`] for a register
+/// that is not electricity.
 pub fn substitute_readings(
     readings: &[MeterReading],
     at: &[Timestamp],
@@ -356,6 +361,9 @@ pub fn substitute_readings(
     let register = readings.first().and_then(|r| r.obis_code);
     if readings.iter().any(|r| r.obis_code != register) {
         return Err(ReadingsError::MixedRegisters);
+    }
+    if let Some(code) = register.filter(|r| !r.is_electricity()) {
+        return Err(ReadingsError::Channel(code));
     }
     if let Some(code) = register.and_then(|register| policy.foreign(register)) {
         return Err(ReadingsError::OtherRegister(code));

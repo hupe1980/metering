@@ -91,7 +91,7 @@
 //!
 //! | Group | Modules |
 //! |---|---|
-//! | Series, time, IDs | [`series`] (intervals, [`Series`], readings, resampling), [`time`] (calendar, holidays, resolution), [`ids`] (MaLo, MeLo, NeLo, LoBü, EIC, BDEW codes, OBIS) |
+//! | Series, time, IDs | [`series`] (intervals, [`Series`], readings, resampling), [`time`] (calendar, holidays, resolution), [`ids`] (MaLo, MeLo, NeLo, LoBü, EIC, BDEW codes, OBIS with commodity, unit and direction) |
 //! | VEE | [`vee`] — validation and grading, substitute values, Messtyp, Eichfrist |
 //! | Billing | [`billing`] — aggregation, the capacity split from 2029, Zählzeiten, reactive energy, imbalance, losses, forecast |
 //! | SLP | [`slp`] — `strom` (BDEW SLP), `gas` (SigLinDe) |

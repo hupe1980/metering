@@ -199,7 +199,7 @@ proptest! {
         let mut permuted: Vec<MeterReading> = readings.clone();
         permuted.sort_by_key(|r| (r.value.to_string(), r.at));
 
-        let cfg = LastgangConfig::strom().register_digits(6);
+        let cfg = LastgangConfig::new().register_digits(6);
         prop_assert_eq!(to_lastgang(&readings, &cfg), to_lastgang(&permuted, &cfg));
     }
 

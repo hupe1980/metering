@@ -26,7 +26,9 @@ statement chooses.
 The last month's consumption in kWh, compared with the previous month and the
 same month of the previous year *"soweit diese Daten erhoben worden sind"*.
 Months are Berlin calendar months; an interval across a month boundary is
-refused; a partial month is marked incomplete. Heizkostenverteiler units need a
+refused; a partial month is marked incomplete. A series with an OBIS code must be
+of the device you name: heat (medium 6) or a Heizkostenverteiler (medium 4).
+Cooling, electricity and volumes are refused. Heizkostenverteiler units need a
 kWh factor, which is an argument. The comparison with a *"normierten oder durch
 Vergleichstests ermittelten Durchschnittsnutzers derselben Nutzerkategorie"* is
 undefined by the Verordnung; supply that figure yourself.
@@ -137,8 +139,8 @@ which the statement shows is its choice.
 
 ## § 9 — warm water
 
-§ 9 Abs. 2 Satz 1 requires a **Wärmezähler**. The two fallback calculations return `None` for
-negative volume or area and for overflow.
+§ 9 Abs. 2 Satz 1 requires a **Wärmezähler**. The two fallback calculations
+return `None` for negative volume or area and for overflow.
 
 | Function | Formula | When |
 |---|---|---|

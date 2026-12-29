@@ -124,6 +124,86 @@ fn the_obis_value_groups_follow_the_codeliste() {
     assert_eq!(ObisCode::STROM_BEZUG_LASTGANG.to_string(), "1-0:1.29.0");
 }
 
+/// EDI@Energy *Codeliste der OBIS-Kennzahlen und Medien* 2.5c, § 4.3 (pp. 32–33):
+/// Einzelwert Zählerstand, Profilwert Zählerstand and Z.-St.-Differenz/h of
+/// every row, Ausspeisung then Einspeisung.
+#[test]
+fn the_gas_registers_have_the_lastgang_of_their_row() {
+    let code = |s: &str| s.parse::<ObisCode>().unwrap();
+    for (register, profile, hourly) in [
+        ("7-0:1.0.0", "7-0:99.21.0", "7-0:99.21.15"),
+        ("7-0:2.0.0", "7-0:99.22.0", "7-0:99.22.15"),
+        ("7-0:3.0.0", "7-0:99.23.0", "7-0:99.23.15"),
+        ("7-0:11.2.0", "7-0:99.21.2", "7-0:99.21.17"),
+        ("7-0:12.2.0", "7-0:99.22.2", "7-0:99.22.17"),
+        ("7-0:13.2.0", "7-0:99.23.2", "7-0:99.23.17"),
+        ("7-0:31.2.0", "7-0:99.31.2", "7-0:99.31.17"),
+        ("7-0:32.2.0", "7-0:99.32.2", "7-0:99.32.17"),
+        ("7-0:33.2.0", "7-0:99.33.2", "7-0:99.33.17"),
+        ("7-0:61.0.0", "7-0:99.61.0", "7-0:99.61.15"),
+        ("7-0:62.0.0", "7-0:99.62.0", "7-0:99.62.15"),
+        ("7-0:63.0.0", "7-0:99.63.0", "7-0:99.63.15"),
+        ("7-0:4.0.0", "7-0:99.24.0", "7-0:99.24.15"),
+        ("7-0:5.0.0", "7-0:99.25.0", "7-0:99.25.15"),
+        ("7-0:6.0.0", "7-0:99.26.0", "7-0:99.26.15"),
+        ("7-0:14.2.0", "7-0:99.24.2", "7-0:99.24.17"),
+        ("7-0:15.2.0", "7-0:99.25.2", "7-0:99.25.17"),
+        ("7-0:16.2.0", "7-0:99.26.2", "7-0:99.26.17"),
+        ("7-0:34.2.0", "7-0:99.34.2", "7-0:99.34.17"),
+        ("7-0:35.2.0", "7-0:99.35.2", "7-0:99.35.17"),
+        ("7-0:36.2.0", "7-0:99.36.2", "7-0:99.36.17"),
+        ("7-0:64.0.0", "7-0:99.64.0", "7-0:99.64.15"),
+        ("7-0:65.0.0", "7-0:99.65.0", "7-0:99.65.15"),
+        ("7-0:66.0.0", "7-0:99.66.0", "7-0:99.66.15"),
+    ] {
+        for from in [register, profile, hourly].map(code) {
+            assert_eq!(from.as_lastgang(), Some(code(hourly)), "{from}");
+            assert_eq!(from.as_zaehlerstand(), Some(code(register)), "{from}");
+        }
+    }
+
+    // The profile rows that are no register: temperature, pressure, K-Zahl, and
+    // a Normvolumen at the time base of a Betriebsvolumen's neighbour.
+    for none in [
+        "7-0:99.41.16",
+        "7-0:99.42.16",
+        "7-0:53.0.16",
+        "7-0:99.33.15",
+    ] {
+        assert_eq!(code(none).as_lastgang(), None, "{none}");
+        assert_eq!(code(none).as_zaehlerstand(), None, "{none}");
+    }
+}
+
+/// The same Codeliste, § 4.1 (p. 30): Zählerstand and Zählerstandsdifferenz.
+#[test]
+fn the_gas_registers_have_the_zaehlerstandsdifferenz_of_their_row() {
+    let code = |s: &str| s.parse::<ObisCode>().unwrap();
+    for (register, difference) in [
+        ("7-0:3.0.0", "7-0:3.21.0"),
+        ("7-0:6.0.0", "7-0:6.21.0"),
+        ("7-0:3.1.0", "7-0:3.22.0"),
+        ("7-0:6.1.0", "7-0:6.22.0"),
+        ("7-0:3.2.0", "7-0:3.23.0"),
+        ("7-0:6.2.0", "7-0:6.23.0"),
+        ("7-0:13.2.0", "7-0:13.21.0"),
+        ("7-0:16.2.0", "7-0:16.21.0"),
+    ] {
+        for from in [register, difference].map(code) {
+            assert_eq!(from.as_vorschub(), Some(code(difference)), "{from}");
+            assert_eq!(from.as_zaehlerstand(), Some(code(register)), "{from}");
+        }
+    }
+    // Only the gesamt volumes have one, and a Vorlauf or Brennwert is no register.
+    for none in ["7-0:1.0.0", "7-0:12.2.0", "7-0:33.86.0", "7-0:54.0.22"] {
+        assert_eq!(code(none).as_vorschub(), None, "{none}");
+    }
+    // Temperaturkompensiert and gemessen have no profile row in § 4.3.
+    for none in ["7-0:3.1.0", "7-0:3.2.0"] {
+        assert_eq!(code(none).as_lastgang(), None, "{none}");
+    }
+}
+
 /// VDN *MeteringCode* 2006, A7.1.2.1: a day holds 96 registration periods,
 /// the spring change day 92 and the autumn change day 100. Each, complete,
 /// validates clean — and a flat 96 on the autumn day is four missing.

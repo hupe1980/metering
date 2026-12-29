@@ -24,8 +24,8 @@ the quality explicitly.
 | `Faulty` | **no** | `20` Nicht verwendbarer Wert |
 | `Unknown` | **no** | — (the status did not arrive) |
 
-`value` is in the channel's unit — kWh for Strom and Wärme, m³ for Gas before
-conversion and for Wasser.
+`value` is in the unit of the series' OBIS code: kWh for Strom, Wärme and
+converted Gas, m³ for Gas as read and for Wasser.
 
 ```rust
 use metering::{MeterInterval, QualityFlag};
@@ -91,10 +91,13 @@ ermittelter Zählerstände von elektrischer Arbeit und stündlich ermittelter
 Zählerstände von Gasmengen"*.
 
 `to_lastgang` groups readings by register (OBIS code), sorts them, and returns
-one `Lastgang` per register; `LastgangConfig::strom()` relabels it as the
-register's Lastgang channel (`1-0:1.8.0` → `1-0:1.29.0`). A backwards step is a
-wrap or a meter exchange, so a rollover is reconstructed only with both a
-register width and a plausibility cap:
+one `Lastgang` per register. Each interval carries the code of the difference:
+the register's Lastgang (`1-0:1.8.0` → `1-0:1.29.0`, hourly gas `7-0:3.0.0` →
+`7-0:99.23.15`), else its Vorschub (`1-0:1.8.1` → `1-0:1.9.1`), else its own.
+`LastgangConfig::channel` changes that.
+
+A backwards step is a wrap or a meter exchange, so a rollover is reconstructed
+only with both a register width and a plausibility cap:
 
 ```rust
 use metering::prelude::*;
@@ -107,12 +110,12 @@ let readings: Vec<MeterReading> = [dec!(999998), dec!(1), dec!(4)]
     .collect();
 
 // No width configured: the backwards step is refused, not guessed.
-let refused = &to_lastgang(&readings, &LastgangConfig::strom())[0];
+let refused = &to_lastgang(&readings, &LastgangConfig::new())[0];
 assert_eq!(refused.anomalies.len(), 1);
 assert_eq!(refused.intervals.len(), 1);
 
 // A six-digit register on a 30 kW connection: the wrap is 3 kWh, plausible.
-let config = LastgangConfig::strom()
+let config = LastgangConfig::new()
     .register_digits(6)
     .capacity_kw(dec!(30), Resolution::QUARTER_HOUR)
     .unwrap();

@@ -81,6 +81,7 @@ use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
 use rust_decimal::Decimal;
 
+use crate::ids::obis::ObisCode;
 use crate::precision::{SUBSTITUTE_DP, SUBSTITUTE_STRATEGY};
 use crate::series::interval::{MeterInterval, QualityFlag, Sparte};
 use crate::series::reading::MeterReading;
@@ -838,6 +839,15 @@ pub enum SubstituteError {
     /// The filled intervals did not form a series.
     #[error(transparent)]
     Series(#[from] SeriesError),
+    /// The series' code belongs to another commodity than the policy, whose
+    /// procedures and market codes do not apply to it.
+    #[error("a {sparte} policy does not apply to {channel}")]
+    Channel {
+        /// The series' code.
+        channel: ObisCode,
+        /// The policy's Sparte.
+        sparte: Sparte,
+    },
 }
 
 /// Replace every slot an error finding of `report` covers — see the [module docs](self).
@@ -846,7 +856,9 @@ pub enum SubstituteError {
 ///
 /// [`SubstituteError::ReportMismatch`] when `report` was produced for another
 /// series; [`SubstituteError::Resolution`] for [`Policy::strom`] on anything but
-/// quarter-hours; [`SubstituteError::History`].
+/// quarter-hours; [`SubstituteError::History`]; [`SubstituteError::Channel`] for
+/// a code of another commodity. A series without a code is taken at the caller's
+/// word.
 pub fn substitute(
     series: &Series,
     report: &Report,
@@ -854,6 +866,14 @@ pub fn substitute(
 ) -> Result<Filled, SubstituteError> {
     if !report.describes(series) {
         return Err(SubstituteError::ReportMismatch);
+    }
+    if let Some(channel) = series.channel()
+        && channel.sparte() != Some(policy.sparte)
+    {
+        return Err(SubstituteError::Channel {
+            channel,
+            sparte: policy.sparte,
+        });
     }
     let (boundary, resolution) = (series.boundary(), series.resolution());
     if matches!(policy.chain, Chain::Fnn(_)) && resolution != Resolution::QUARTER_HOUR {

@@ -25,7 +25,7 @@ Zählerstandsgang ─► Lastgang ─► validate ─► substitute ─► aggre
 1. **Readings.** `build_zaehlerstandsgang` produces one quarter-hourly
    Zählerstand more than the day has slots, with two planted defects: a
    six-digit register that wraps past 999 999, and one corrupt reading.
-2. **Lastgang.** `to_lastgang` with `LastgangConfig::strom().register_digits(6)`
+2. **Lastgang.** `to_lastgang` with `LastgangConfig::new().register_digits(6)`
    and a 30 kW capacity cap. The wrap is reconstructed; the corrupt reading is
    refused, because as a wrap it would imply more than 30 kW. See
    [Series and readings](@/docs/series-and-readings.md).

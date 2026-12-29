@@ -1,6 +1,6 @@
 +++
 title = "Identifiers"
-description = "Parse and check MaLo-ID, MeLo-ID, NeLo-ID, LoBü-ID, BDEW-Codenummer, EIC and OBIS codes: which check digit each has and how it is computed."
+description = "Check digits of MaLo-ID, NeLo-ID, LoBü-ID, BDEW-Codenummer and EIC, the structure of a MeLo-ID, and the commodity, unit and direction of an OBIS code."
 weight = 5
 [extra]
 group = "Concepts"
@@ -115,8 +115,8 @@ assert_eq!(Eic::compute_check_character("10X---ENTSOE---"), Some('L'));
 
 `A-B:C.D.E`: A the medium, C the quantity and **direction** (1 Bezug, 2
 Lieferung), D the Messart (8 Zählerstand, 29 Lastgang, 6 Maximum), E the tariff
-(63 is the Fehlerregister). Kind, unit, tariff and default grid derive from one
-reading of the code.
+(63 is the Fehlerregister, the energy no tariff register could take). Commodity,
+kind, unit, tariff and default grid derive from one reading of the code.
 
 ```rust
 use metering::{Direction, ObisCode, Resolution, Unit};
@@ -135,6 +135,45 @@ assert_eq!(ObisCode::STROM_BEZUG_LASTGANG.lastgang_direction(), Some(Direction::
 assert_eq!(ObisCode::GAS_BRENNWERT_MONATSMITTEL.tariff(), None);
 assert_eq!(ObisCode::GAS_BRENNWERT_MONATSMITTEL.default_resolution(), Some(Resolution::Month));
 ```
+
+### Is a stored series labelled right?
+
+Compare both the commodity (`sparte`) and the unit with the code. One is not
+enough: electricity and heat share kWh, water and gas volumes m³, and gas is
+counted in both.
+
+```rust
+use metering::{ObisCode, Sparte, Unit};
+
+fn fits(code: ObisCode, sparte: Sparte, unit: Unit) -> bool {
+    code.sparte() == Some(sparte) && code.unit() == Some(unit)
+}
+
+let gas_energy: ObisCode = "7-20:99.33.17".parse().unwrap();
+assert!(fits(gas_energy, Sparte::Gas, Unit::KiloWattHour));
+assert!(!fits(gas_energy, Sparte::Gas, Unit::CubicMetre));
+assert!(!fits(ObisCode::STROM_BEZUG_LASTGANG, Sparte::Waerme, Unit::KiloWattHour));
+```
+
+Cooling (A = 5) counts as `Waerme`. A Heizkostenverteiler (A = 4) and an abstract
+code have no commodity.
+
+### Zählerstand, Lastgang, Vorschub
+
+`as_zaehlerstand`, `as_lastgang` and `as_vorschub` give the code of the same
+register as a reading, an equidistant series, or the difference over a period.
+Gas follows the tables of the Codeliste (§§ 4.1, 4.3), where the Lastgang is
+hourly:
+
+| Register | Zählerstand | Lastgang | Vorschub |
+|---|---|---|---|
+| Strom, total | `1-0:1.8.0` | `1-0:1.29.0` | `1-0:1.9.0` |
+| Strom, tariff 1 | `1-0:1.8.1` | none | `1-0:1.9.1` |
+| Gas, Betriebsvolumen | `7-0:3.0.0` | `7-0:99.23.15` | `7-0:3.21.0` |
+| Gas, Normvolumen umgewertet | `7-0:13.2.0` | `7-0:99.23.17` | `7-0:13.21.0` |
+| Gas, Energiewert | `7-0:33.2.0` | `7-0:99.33.17` | none |
+
+### One string
 
 `Display` writes the reduced form — Codeliste § 2.3: *"Wertegruppe F wird für
 die Kommunikation im deutschen Gasmarkt nicht verwendet"*. `{:#}` writes all

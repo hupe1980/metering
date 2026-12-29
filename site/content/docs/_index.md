@@ -4,6 +4,8 @@ description = "Guides for the metering crate, from a first Series to the regulat
 sort_by = "weight"
 template = "section.html"
 page_template = "page.html"
+[extra]
+seo_title = "Rust guides for German energy metering"
 +++
 
 Start with the [first meter profile](@/docs/getting-started.md), or choose a

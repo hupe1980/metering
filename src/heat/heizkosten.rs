@@ -29,8 +29,8 @@ use bnum::{cast::As, n, types::U512};
 use jiff::{SignedDuration, Timestamp};
 use rust_decimal::Decimal;
 
+use crate::ids::obis::ObisCode;
 use crate::series::Series;
-use crate::series::interval::Unit;
 use crate::time::calendar::Period;
 
 // ── Warm water → heat energy (HeizkostenV §9 Abs. 2) ─────────────────────────
@@ -394,9 +394,10 @@ pub enum HeizkostenError {
         /// Its start.
         at: Timestamp,
     },
-    /// The series' channel names a unit other than kWh for a heat meter.
-    #[error("a heat-meter series must be in kWh")]
-    Unit,
+    /// The series' code is not of the device [`Erfassung`] names: heat (medium 6)
+    /// for a heat meter, medium 4 for a Heizkostenverteiler.
+    #[error("{0} is not a register of the stated device")]
+    Channel(ObisCode),
     /// The conversion factor of a Heizkostenverteiler is not positive.
     #[error("the kWh per Heizkostenverteiler unit must be positive")]
     Factor,
@@ -444,8 +445,8 @@ pub struct Verbrauchsinformation {
 ///
 /// # Errors
 ///
-/// [`HeizkostenError`] for a straddling interval, a heat-meter series not
-/// in kWh, a non-positive conversion factor, a month outside the calendar,
+/// [`HeizkostenError`] for a straddling interval, a code of another device
+/// than `erfassung` names, a non-positive conversion factor, a month outside the calendar,
 /// or overflow.
 pub fn verbrauchsinformation(
     series: &Series,
@@ -453,13 +454,18 @@ pub fn verbrauchsinformation(
     year: i16,
     month: i8,
 ) -> Result<Verbrauchsinformation, HeizkostenError> {
-    let factor = match erfassung {
-        Erfassung::Waermemenge => {
-            if series.unit().is_some_and(|u| u != Unit::KiloWattHour) {
-                return Err(HeizkostenError::Unit);
-            }
-            Decimal::ONE
+    if let Some(code) = series.channel() {
+        // Cooling (medium 5) counts kWh too, and is not the Verordnung's.
+        let fits = match erfassung {
+            Erfassung::Waermemenge => code.a == 6,
+            Erfassung::Heizkostenverteiler { .. } => code.is_heat_cost_allocator(),
+        };
+        if !fits {
+            return Err(HeizkostenError::Channel(code));
         }
+    }
+    let factor = match erfassung {
+        Erfassung::Waermemenge => Decimal::ONE,
         Erfassung::Heizkostenverteiler { kwh_je_einheit } => {
             if kwh_je_einheit <= Decimal::ZERO {
                 return Err(HeizkostenError::Factor);
@@ -774,26 +780,38 @@ mod quantity_tests {
         );
     }
 
-    /// A heat-meter series labelled with a volume channel is refused.
+    /// Every device's own medium is accepted, every other code refused by name.
     #[test]
-    fn a_heat_meter_series_not_in_kwh_is_refused() {
-        let m3: crate::ObisCode = "7-0:3.0.0".parse().unwrap();
-        let ivs = (0..31)
-            .map(|i| {
-                let day = DayBoundary::Strom
-                    .day(date(2026, 3, 1).checked_add(Span::new().days(i)).unwrap())
-                    .unwrap();
-                MeterInterval::new(day.start(), day.end(), dec!(1), QualityFlag::Measured)
-                    .unwrap()
-                    .with_obis(m3)
-            })
-            .collect();
-        let series = Series::new(Resolution::Day, DayBoundary::Strom, ivs).unwrap();
-        assert_ne!(series.unit(), Some(Unit::KiloWattHour));
-        assert_eq!(
-            verbrauchsinformation(&series, Erfassung::Waermemenge, 2026, 3),
-            Err(HeizkostenError::Unit)
-        );
+    fn a_series_of_another_device_is_refused() {
+        let hkv = Erfassung::Heizkostenverteiler {
+            kwh_je_einheit: dec!(3),
+        };
+        let day = DayBoundary::Strom.day(date(2026, 3, 1)).unwrap();
+        for (obis, heat_meter, allocator) in [
+            ("6-0:1.0.0", true, false),
+            ("4-0:1.0.0", false, true),
+            ("5-0:1.0.0", false, false),
+            ("1-0:1.29.0", false, false),
+            ("7-0:3.0.0", false, false),
+            ("8-0:1.0.0", false, false),
+        ] {
+            let code: ObisCode = obis.parse().unwrap();
+            let iv = MeterInterval::new(day.start(), day.end(), dec!(2), QualityFlag::Measured)
+                .unwrap()
+                .with_obis(code);
+            let series = Series::new(Resolution::Day, DayBoundary::Strom, vec![iv]).unwrap();
+            for (erfassung, fits, kwh) in [
+                (Erfassung::Waermemenge, heat_meter, dec!(2)),
+                (hkv, allocator, dec!(6)),
+            ] {
+                let info = verbrauchsinformation(&series, erfassung, 2026, 3);
+                if fits {
+                    assert_eq!(info.unwrap().monat.unwrap().kwh, kwh, "{obis}");
+                } else {
+                    assert_eq!(info, Err(HeizkostenError::Channel(code)), "{obis}");
+                }
+            }
+        }
     }
 }
 

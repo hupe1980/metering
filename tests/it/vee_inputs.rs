@@ -186,37 +186,115 @@ fn an_anchor_of_another_register_is_refused() {
     }
 }
 
-/// Gas has no register code that names its Lastgang, so the unit decides.
-#[test]
-fn a_gas_anchor_counts_in_the_unit_of_the_series() {
-    let gas_day = DayBoundary::Gas.day(date(2026, 6, 2)).unwrap();
-    let slots = gas_day
+/// 24 hours of a Gastag from the second on, on `obis`, with the hour before it as
+/// history: the first hour is missing.
+fn gas_day(obis: Option<&str>) -> (Period, Series, Policy) {
+    let day = DayBoundary::Gas.day(date(2026, 6, 2)).unwrap();
+    let hour = |at| MeterInterval::hour(at, dec!(1), QualityFlag::Measured).unwrap();
+    let slots = day
         .intervals(Resolution::Hour)
         .skip(1)
-        .map(|h| {
-            MeterInterval::hour(h.start(), dec!(1), QualityFlag::Measured)
-                .unwrap()
-                .with_obis(code("7-0:99.33.17"))
+        .map(|h| match obis {
+            Some(o) => hour(h.start()).with_obis(code(o)),
+            None => hour(h.start()),
         })
         .collect();
-    let s = Series::new(Resolution::Hour, DayBoundary::Gas, slots).unwrap();
-    let rules = Rules::gas(gas_day, "2027-01-01T00:00Z".parse().unwrap(), None);
-    for (obis, met) in [("7-0:33.2.0", true), ("7-0:3.0.0", false)] {
-        let (a, b) = bounds(gas_day, dec!(25), obis);
-        let policy = Policy::gas(Bundesland::Be, REASON)
-            .history({
-                let hour = gas_day.start() - SignedDuration::from_hours(1);
-                let iv = MeterInterval::hour(hour, dec!(1), QualityFlag::Measured).unwrap();
-                Series::new(Resolution::Hour, DayBoundary::Gas, vec![iv]).unwrap()
-            })
-            .anchor(a, b)
-            .unwrap();
-        let filled = substitute(&s, &validate(&s, &rules), &policy).unwrap();
-        assert_eq!(filled.refusals.is_empty(), met, "{obis}");
+    let before = vec![hour(day.start() - SignedDuration::from_hours(1))];
+    let of = |ivs| Series::new(Resolution::Hour, DayBoundary::Gas, ivs).unwrap();
+    let policy = Policy::gas(Bundesland::Be, REASON).history(of(before));
+    (day, of(slots), policy)
+}
+
+fn fill_gas((day, s, policy): (Period, Series, Policy)) -> Result<Filled, SubstituteError> {
+    let rules = Rules::gas(day, "2027-01-01T00:00Z".parse().unwrap(), None);
+    substitute(&s, &validate(&s, &rules), &policy)
+}
+
+/// A gas register counts with the Lastgang of its own quantity and direction;
+/// a cubic metre of another one is another register. The channel number is not
+/// part of it (Codeliste § 2.3).
+#[test]
+fn a_gas_anchor_is_the_register_of_the_series() {
+    for (channel, obis, met) in [
+        ("7-0:99.33.17", "7-0:33.2.0", true),
+        ("7-20:99.33.17", "7-0:33.2.0", true),
+        ("7-0:99.33.17", "7-0:3.0.0", false),
+        ("7-0:99.23.17", "7-0:13.2.0", true),
+        ("7-0:99.23.17", "7-0:3.0.0", false),
+        ("7-0:99.23.17", "7-0:16.2.0", false),
+        ("7-0:99.23.15", "7-0:3.0.0", true),
+        ("7-0:99.23.15", "7-0:1.0.0", false),
+        // A code outside the tables matches itself.
+        ("7-0:33.86.0", "7-0:33.86.0", true),
+        ("7-0:33.86.0", "7-0:33.2.0", false),
+    ] {
+        let (day, s, policy) = gas_day(Some(channel));
+        let (a, b) = bounds(day, dec!(25), obis);
+        let filled = fill_gas((day, s, policy.anchor(a, b).unwrap())).unwrap();
+        let value = filled.substitutes[0].value;
         assert_eq!(
-            filled.substitutes[0].value,
-            if met { dec!(2) } else { dec!(1) }
+            value,
+            if met { dec!(2) } else { dec!(1) },
+            "{channel} {obis}"
         );
+        let refused: Vec<_> = filled.refusals.iter().map(|r| r.reason).collect();
+        let expected: &[_] = if met {
+            &[]
+        } else {
+            &[RefusalReason::AnchorRegister]
+        };
+        assert_eq!(refused, expected, "{channel} {obis}");
+    }
+}
+
+/// A policy's procedures and market codes are its commodity's: a code of any
+/// other is refused by name, and no code is the caller's word.
+#[test]
+fn a_policy_fills_its_own_commodity_only() {
+    let today = day(2);
+    for (obis, strom, gas) in [
+        (Some("1-0:1.29.0"), true, false),
+        (Some("7-0:99.33.17"), false, true),
+        (Some("6-0:1.0.0"), false, false),
+        (Some("8-0:1.0.0"), false, false),
+        (Some("4-0:1.0.0"), false, false),
+        (None, true, true),
+    ] {
+        let refused = |sparte| SubstituteError::Channel {
+            channel: code(obis.unwrap()),
+            sparte,
+        };
+        let s = quarters(today, obis, dec!(1), 40..44);
+        for policy in [fnn(), Policy::metering_code(Bundesland::Be, REASON)] {
+            match fill(&s, today, &policy) {
+                Ok(filled) => assert!(strom && !filled.substitutes.is_empty(), "{obis:?}"),
+                Err(e) => assert_eq!((strom, e), (false, refused(Sparte::Strom)), "{obis:?}"),
+            }
+        }
+        match fill_gas(gas_day(obis)) {
+            Ok(filled) => assert!(gas && !filled.substitutes.is_empty(), "{obis:?}"),
+            Err(e) => assert_eq!((gas, e), (false, refused(Sparte::Gas)), "{obis:?}"),
+        }
+    }
+}
+
+#[test]
+fn the_reading_chain_forms_electricity_readings_only() {
+    let today = day(2);
+    let needed = [today.start() + SignedDuration::from_hours(5)];
+    let policy = ReadingPolicy::strom(REASON);
+    for (obis, formed) in [
+        ("1-0:1.8.0", true),
+        ("1-0:3.8.0", true),
+        ("6-0:1.0.0", false),
+        ("7-0:3.0.0", false),
+        ("4-0:1.0.0", false),
+    ] {
+        let (a, b) = bounds(today, dec!(24), obis);
+        match substitute_readings(&[a, b], &needed, &policy) {
+            Ok(filled) => assert!(formed && filled.substitutes.len() == 1, "{obis}"),
+            Err(e) => assert_eq!((formed, e), (false, ReadingsError::Channel(code(obis)))),
+        }
     }
 }
 

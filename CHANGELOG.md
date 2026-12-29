@@ -4,6 +4,49 @@ All notable changes to `metering` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the crate follows
 semver, with the `serde` representation explicitly in scope (see the crate docs).
 
+## [0.42.0] — 2026-12-29
+
+An OBIS code names its commodity, and a series of another commodity, device or
+register is refused where it was computed with. Gas registers have the Lastgang
+and Vorschub codes the Codeliste lists.
+
+### Added
+
+- `ObisCode::sparte`: the commodity from value group A, `None` for a
+  Heizkostenverteiler or an abstract code. With `ObisCode::unit` it tells whether
+  a stored series is labelled right. `is_electricity`, `is_gas`, `is_heat`,
+  `is_water`, `is_heat_cost_allocator` and `is_reactive` are `const`.
+- `ObisCode::as_lastgang`, `as_zaehlerstand` and `as_vorschub` convert gas codes by
+  the Codeliste v2.5c §§ 4.1 and 4.3: `7-0:3.0.0` → `7-0:99.23.15` and `7-0:3.21.0`.
+  They answered `None`, and the documentation said no gas Lastgang code exists.
+- `LastgangConfig::new`.
+
+### Changed
+
+- **Breaking:** `substitute` and `substitute_readings` refuse a code of another
+  commodity than the policy's (`SubstituteError::Channel`,
+  `ReadingsError::Channel`). `Policy::gas` put gas `STS+Z32` codes on electricity
+  and heat, and the Strom reading chain formed heat readings. A series without a
+  code is filled as before.
+- **Breaking:** `verbrauchsinformation` refuses a code of another device
+  (`HeizkostenError::Channel`, which replaces `Unit`). An electricity series was
+  reported as heat, and multiplied by a Heizkostenverteiler factor.
+- **Breaking:** a gas anchor counts only on the register of the series: the same
+  quantity, status and direction, whatever the channel number. A Betriebsvolumen
+  or an Einspeisung register scaled a Normvolumen Lastgang, because both are m³.
+  It is now `RefusalReason::AnchorRegister`.
+- **Breaking:** `ResultChannel::Derived` is the default and falls back to the
+  register's Vorschub code: `1-0:1.8.1` gives `1-0:1.9.1`. The default left the
+  code of a cumulative reading on a difference. `LastgangConfig::strom()` is gone,
+  use `new()`; for the old default, `.channel(ResultChannel::Unchanged)`.
+- **Breaking:** `ResultChannel::label` takes the interval's length: a gas Lastgang
+  code is hourly.
+
+### Fixed
+
+- The documentation of value group E called the Fehlerregister a fault counter. It
+  holds the energy no tariff register could take.
+
 ## [0.41.0] — 2026-12-29
 
 An audit release: rules that answered where their source has no answer now

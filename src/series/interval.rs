@@ -26,6 +26,8 @@ pub enum Sparte {
     Gas,
     /// Heat (Fern-/Nahwärme, Wärmemengenzähler per EN 1434 / MID MI-004),
     /// registered directly in thermal kWh. Governed by **HeizkostenV**, not MsbG.
+    /// Cooling is filed here too ([`ObisCode::sparte`]); the HeizkostenV does not
+    /// cover it, and the code's medium tells the two apart.
     Waerme,
     /// Water (Kalt-/Warmwasser), metered **and billed** in m³. For the heat
     /// share of warm water see [`crate::heat::heizkosten::warm_water_heat_kwh`]
@@ -525,8 +527,8 @@ crate::ids::codes::string_codes! {
 ///
 /// [`new`](Self::new) refuses an empty or reversed span, and every
 /// constructor takes the [`QualityFlag`] explicitly. [`value`](Self::value) is
-/// in the channel's unit ([`ObisCode::unit`], [`Sparte::billing_unit`]): kWh
-/// (gas after conversion), or m³ for Wasser.
+/// in its code's unit ([`ObisCode::unit`]). Gas converted to kWh is therefore an
+/// Energiewert (`7-20:99.33.17`), no longer the volume it was read as.
 ///
 /// ```rust
 /// use metering::{MeterInterval, QualityFlag};

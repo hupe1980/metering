@@ -68,7 +68,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use crate::error::{ParseError, ParseErrorKind};
-use crate::series::interval::Unit;
+use crate::series::interval::{Sparte, Unit};
 use crate::time::resolution::Resolution;
 
 /// What a register measures over time — read off value group D on the
@@ -123,8 +123,8 @@ pub struct ObisCode {
     /// (Zeitintegral 5), 7 = instantaneous value.
     pub d: u8,
     /// Tarifstufe: 0 = Total, 1 = HT, 2 = NT, … up to 62 (0–9 before
-    /// 2023-10-01), and [`TARIFF_FEHLERREGISTER`] (63) for the fault counter,
-    /// which is not a tariff.
+    /// 2023-10-01), and [`TARIFF_FEHLERREGISTER`] (63) for the
+    /// energy no tariff register could take, which is not a tariff.
     ///
     /// [`TARIFF_FEHLERREGISTER`]: Self::TARIFF_FEHLERREGISTER
     pub e: u8,
@@ -425,29 +425,70 @@ impl ObisCode {
         f: Self::STORAGE_UNUSED,
     };
 
+    /// The commodity this code belongs to, from value group A.
+    ///
+    /// | A | Sparte |
+    /// |---|---|
+    /// | 1 | [`Strom`](Sparte::Strom) |
+    /// | 5 cooling, 6 heat | [`Waerme`](Sparte::Waerme) |
+    /// | 7 | [`Gas`](Sparte::Gas) |
+    /// | 8 cold, 9 hot water | [`Wasser`](Sparte::Wasser) |
+    /// | anything else | `None` |
+    ///
+    /// `None` includes a Heizkostenverteiler (A = 4), which counts unitless
+    /// shares, and an abstract code (A = 0).
+    ///
+    /// Together with [`unit`](Self::unit) it tells whether a stored series is
+    /// labelled right. Neither alone does: electricity and heat share kWh, and
+    /// gas is counted in m³ and in kWh.
+    ///
+    /// ```rust
+    /// use metering::{ObisCode, Sparte, Unit};
+    ///
+    /// let labelled = |code: &str, sparte, unit| -> Result<bool, metering::ParseError> {
+    ///     let code: ObisCode = code.parse()?;
+    ///     Ok(code.sparte() == Some(sparte) && code.unit() == Some(unit))
+    /// };
+    /// assert!(labelled("7-20:99.33.17", Sparte::Gas, Unit::KiloWattHour)?);
+    /// // Gas energy is not m³, and an electricity code holds no heat.
+    /// assert!(!labelled("7-20:99.33.17", Sparte::Gas, Unit::CubicMetre)?);
+    /// assert!(!labelled("1-0:1.29.0", Sparte::Waerme, Unit::KiloWattHour)?);
+    /// # Ok::<(), metering::ParseError>(())
+    /// ```
+    #[must_use]
+    pub const fn sparte(&self) -> Option<Sparte> {
+        match self.a {
+            1 => Some(Sparte::Strom),
+            5 | 6 => Some(Sparte::Waerme),
+            7 => Some(Sparte::Gas),
+            8 | 9 => Some(Sparte::Wasser),
+            _ => None,
+        }
+    }
+
     /// `true` when this code refers to electricity (medium A = 1).
     #[must_use]
-    pub fn is_electricity(&self) -> bool {
-        self.a == 1
+    pub const fn is_electricity(&self) -> bool {
+        matches!(self.sparte(), Some(Sparte::Strom))
     }
 
     /// `true` when this code refers to gas (medium A = 7).
     #[must_use]
-    pub fn is_gas(&self) -> bool {
-        self.a == 7
+    pub const fn is_gas(&self) -> bool {
+        matches!(self.sparte(), Some(Sparte::Gas))
     }
 
     /// `true` when this code refers to thermal energy — cooling (A = 5) or
     /// heat (A = 6).
     #[must_use]
-    pub fn is_heat(&self) -> bool {
-        matches!(self.a, 5 | 6)
+    pub const fn is_heat(&self) -> bool {
+        matches!(self.sparte(), Some(Sparte::Waerme))
     }
 
     /// `true` when this code refers to water — cold (A = 8) or hot (A = 9).
     #[must_use]
-    pub fn is_water(&self) -> bool {
-        matches!(self.a, 8 | 9)
+    pub const fn is_water(&self) -> bool {
+        matches!(self.sparte(), Some(Sparte::Wasser))
     }
 
     /// `true` when this code refers to a Heizkostenverteiler (A = 4).
@@ -458,7 +499,7 @@ impl ObisCode {
     /// eichrechtliche Bestimmungen zur Anwendung kommen"* (EN 834 / EN 835).
     /// An Eichfrist check must skip them.
     #[must_use]
-    pub fn is_heat_cost_allocator(&self) -> bool {
+    pub const fn is_heat_cost_allocator(&self) -> bool {
         self.a == 4
     }
 
@@ -467,7 +508,7 @@ impl ObisCode {
     ///
     /// C = 3 positiv, 4 negativ, 5…8 the quadrants Q I…Q IV.
     #[must_use]
-    pub fn is_reactive(&self) -> bool {
+    pub const fn is_reactive(&self) -> bool {
         self.a == 1 && matches!(self.c, 3..=8)
     }
 
@@ -505,13 +546,28 @@ impl ObisCode {
     }
 
     /// Whether a register reading on `self` advances by the energies of a series
-    /// on `channel`: electricity needs the same channel group, Messgröße and
-    /// tariff register (`1-0:1.8.0` and `1-0:1.29.0`), any other medium the same
-    /// unit.
+    /// on `channel`. Electricity needs the same channel group, Messgröße and
+    /// tariff register (`1-0:1.8.0` and `1-0:1.29.0`). Gas needs the same
+    /// quantity, status and direction (`7-0:13.2.0` and `7-0:99.23.17`): a
+    /// Betriebsvolumen and a Normvolumen are both m³. Any other medium needs the
+    /// same unit.
     pub(crate) fn counts_with(self, channel: Self) -> bool {
         self.unit() == channel.unit()
             && self.a == channel.a
-            && (self.a != 1 || (self.b, self.c, self.e) == (channel.b, channel.c, channel.e))
+            && match self.a {
+                1 => (self.b, self.c, self.e) == (channel.b, channel.c, channel.e),
+                7 => self.gas_register() == channel.gas_register(),
+                _ => true,
+            }
+    }
+
+    /// The gas register a code belongs to, as the value groups C and D of its
+    /// Zählerstand. B is left out: § 2.3 calls it irrelevant.
+    const fn gas_register(self) -> (u8, u8) {
+        match self.as_zaehlerstand() {
+            Some(z) => (z.c, z.d),
+            None => (self.c, self.d),
+        }
     }
 
     /// The direction this code counts in, if it counts in one.
@@ -796,73 +852,145 @@ impl ObisCode {
     }
 
     /// The **Lastgang** channel of this register — the same measurement as a
-    /// series of energies per equidistant interval (D = 29).
+    /// series of quantities per equidistant interval.
     ///
-    /// The label for a Zählerstandsgang differenced into intervals:
-    /// `1-0:1.8.0` → `1-0:1.29.0`.
-    ///
-    /// `None` unless the code is electricity (A = 1) with an active or reactive
-    /// Messgröße (C = 1…8) and is the total register (E = 0): the Codeliste
-    /// v2.5c §3.1 lists the Lastgang only as `1-b:1.29.0`, with no tariff
-    /// variant. Split a total Lastgang across registers with
+    /// Electricity (D = 29): the total register (E = 0) of an active or reactive
+    /// Messgröße (C = 1…8). The Codeliste v2.5c §3.1 lists no tariff variant;
+    /// split a total Lastgang across registers with
     /// [`Zaehlzeitdefinition`](crate::billing::zaehlzeit::Zaehlzeitdefinition).
+    ///
+    /// Gas (C = 99): the **hourly** difference of the same row of §4.3, which
+    /// has Betriebsvolumen, umgewertetes Normvolumen, Energiewert and mass, each
+    /// ungestört, gestört and gesamt, for Aus- and Einspeisung.
+    ///
+    /// `None` for every other code.
     ///
     /// ```rust
     /// use metering::ObisCode;
     ///
     /// let bezug: ObisCode = "1-0:1.8.0".parse()?;
     /// assert_eq!(bezug.as_lastgang(), Some(ObisCode::STROM_BEZUG_LASTGANG));
-    ///
-    /// // Direction is preserved.
-    /// let einspeisung: ObisCode = "1-0:2.8.0".parse()?;
-    /// assert_eq!(
-    ///     einspeisung.as_lastgang(),
-    ///     Some(ObisCode::STROM_EINSPEISUNG_LASTGANG),
-    /// );
-    ///
-    /// // ...and it round-trips.
     /// assert_eq!(bezug.as_lastgang().unwrap().as_zaehlerstand(), Some(bezug));
     ///
-    /// // No Lastgang exists for a tariff register or off the electricity axis.
+    /// // Gas: Betriebsvolumen, then Normvolumen umgewertet.
+    /// assert_eq!(ObisCode::GAS_VOLUME_M3.as_lastgang(), Some("7-0:99.23.15".parse()?));
+    /// assert_eq!(
+    ///     ObisCode::GAS_NORMVOLUMEN_UMGEWERTET.as_lastgang(),
+    ///     Some("7-0:99.23.17".parse()?),
+    /// );
+    ///
+    /// // No Lastgang exists for a tariff register.
     /// assert_eq!("1-0:1.8.1".parse::<ObisCode>()?.as_lastgang(), None);
-    /// assert_eq!(ObisCode::GAS_VOLUME_M3.as_lastgang(), None);
     /// # Ok::<(), metering::ParseError>(())
     /// ```
     #[must_use]
     pub const fn as_lastgang(&self) -> Option<Self> {
-        if !self.is_convertible_messart() || self.e != 0 {
+        if self.is_convertible_messart() && self.e == 0 {
+            return Some(Self { d: 29, ..*self });
+        }
+        if self.a != 7 {
             return None;
         }
-        Some(Self { d: 29, ..*self })
+        // § 4.3: the profile's D is the register's C, volumes both at 21…26,
+        // and its E is 15 at Betriebs- and 17 at Normbedingungen.
+        let (d, e) = match (self.c, self.d, self.e) {
+            (1..=6, 0, 0) => (self.c + 20, 15),
+            (11..=16, 2, 0) => (self.c + 10, 17),
+            (31..=36, 2, 0) => (self.c, 17),
+            (61..=66, 0, 0) => (self.c, 15),
+            (99, 21..=26 | 61..=66, 0 | 15) => (self.d, 15),
+            (99, 21..=26 | 31..=36, 2 | 17) => (self.d, 17),
+            _ => return None,
+        };
+        Some(Self {
+            c: 99,
+            d,
+            e,
+            ..*self
+        })
     }
 
     /// The **Zählerstand** channel of this register — the cumulative reading
-    /// the Lastgang was differenced out of (D = 8, *Zeitintegral 1*).
+    /// the Lastgang or Vorschub was differenced out of.
     ///
-    /// The inverse of [`as_lastgang`](Self::as_lastgang), defined for every
-    /// tariff (`1-b:1.8.e`). `None` unless electricity with C = 1…8.
+    /// Electricity: D = 8 (*Zeitintegral 1*), for every tariff (`1-b:1.8.e`).
+    /// Gas: the Einzelwert Zählerstand of the same row of the Codeliste v2.5c
+    /// §§4.1 and 4.3. `None` for every other code.
+    ///
+    /// ```rust
+    /// use metering::ObisCode;
+    ///
+    /// assert_eq!(
+    ///     ObisCode::STROM_BEZUG_LASTGANG.as_zaehlerstand(),
+    ///     Some(ObisCode::STROM_BEZUG_TOTAL),
+    /// );
+    /// let hourly: ObisCode = "7-0:99.23.17".parse()?;
+    /// assert_eq!(hourly.as_zaehlerstand(), Some(ObisCode::GAS_NORMVOLUMEN_UMGEWERTET));
+    /// # Ok::<(), metering::ParseError>(())
+    /// ```
     #[must_use]
     pub const fn as_zaehlerstand(&self) -> Option<Self> {
-        if !self.is_convertible_messart() {
+        if self.is_convertible_messart() {
+            return Some(Self { d: 8, ..*self });
+        }
+        if self.a != 7 {
             return None;
         }
-        Some(Self { d: 8, ..*self })
+        let (c, d) = match (self.c, self.d, self.e) {
+            (1..=6 | 61..=66, 0, 0) | (11..=16 | 31..=36, 2, 0) | (3 | 6, 1 | 2, 0) => {
+                (self.c, self.d)
+            }
+            (3 | 6, 21..=23, 0) => (self.c, self.d - 21),
+            (13 | 16, 21, 0) => (self.c, 2),
+            (99, 21..=26, 0 | 15) => (self.d - 20, 0),
+            (99, 21..=26, 2 | 17) => (self.d - 10, 2),
+            (99, 31..=36, 2 | 17) => (self.d, 2),
+            (99, 61..=66, 0 | 15) => (self.d, 0),
+            _ => return None,
+        };
+        Some(Self {
+            c,
+            d,
+            e: 0,
+            ..*self
+        })
     }
 
-    /// The **Vorschub** channel of this register — the energy over an arbitrary
-    /// period, i.e. the difference of two Zählerstände (D = 9, *Zeitintegral
-    /// 2*).
+    /// The **Vorschub** channel of this register — the quantity of an arbitrary
+    /// period, i.e. the difference of two Zählerstände.
     ///
     /// The label for what
     /// [`consumption_between`](crate::series::reading::consumption_between)
-    /// computes. Defined for every tariff; `None` unless electricity with
-    /// C = 1…8.
+    /// computes. Electricity: D = 9 (*Zeitintegral 2*), for every tariff. Gas:
+    /// the *Zählerstandsdifferenz* of the Codeliste v2.5c §4.1, which lists one
+    /// for the gesamt volumes only. `None` for every other code.
+    ///
+    /// ```rust
+    /// use metering::ObisCode;
+    ///
+    /// assert_eq!(
+    ///     ObisCode::STROM_BEZUG_TOTAL.as_vorschub(),
+    ///     Some(ObisCode::STROM_BEZUG_VORSCHUB),
+    /// );
+    /// assert_eq!(ObisCode::GAS_VOLUME_M3.as_vorschub(), Some("7-0:3.21.0".parse()?));
+    /// // An energy register has no Zählerstandsdifferenz in the Codeliste.
+    /// assert_eq!("7-0:33.2.0".parse::<ObisCode>()?.as_vorschub(), None);
+    /// # Ok::<(), metering::ParseError>(())
+    /// ```
     #[must_use]
     pub const fn as_vorschub(&self) -> Option<Self> {
-        if !self.is_convertible_messart() {
-            return None;
+        if self.is_convertible_messart() {
+            return Some(Self { d: 9, ..*self });
         }
-        Some(Self { d: 9, ..*self })
+        let Some(register) = self.as_zaehlerstand() else {
+            return None;
+        };
+        let d = match (register.c, register.d) {
+            (3 | 6, 0..=2) => register.d + 21,
+            (13 | 16, 2) => 21,
+            _ => return None,
+        };
+        Some(Self { d, ..register })
     }
 
     /// Electricity with an active or reactive Messgröße (C = 1…8).
@@ -1265,7 +1393,7 @@ mod mako_semantics_tests {
         assert_eq!(
             fehler.default_resolution(),
             None,
-            "a fault counter is not a time series"
+            "the Fehlerregister is not a time series"
         );
 
         assert_eq!(ObisCode::STROM_BEZUG_HT.tariff(), Some(1));
@@ -1565,6 +1693,76 @@ mod default_resolution_tests {
                                 matches!(r, R::Day | R::Month | R::Year),
                                 "{code}"
                             );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every value of group A, written out: no other table may disagree.
+    #[test]
+    fn value_group_a_names_the_commodity() {
+        for a in 0..=u8::MAX {
+            let code = ObisCode {
+                a,
+                ..ObisCode::STROM_BEZUG_TOTAL
+            };
+            let expected = match a {
+                1 => Some(Sparte::Strom),
+                5 | 6 => Some(Sparte::Waerme),
+                7 => Some(Sparte::Gas),
+                8 | 9 => Some(Sparte::Wasser),
+                _ => None,
+            };
+            assert_eq!(code.sparte(), expected, "{code}");
+            assert_eq!(
+                [
+                    code.is_electricity(),
+                    code.is_gas(),
+                    code.is_heat(),
+                    code.is_water()
+                ],
+                [Sparte::Strom, Sparte::Gas, Sparte::Waerme, Sparte::Wasser]
+                    .map(|s| expected == Some(s)),
+                "{code}"
+            );
+            assert!(code.sparte().is_some() || code.unit().is_none(), "{code}");
+        }
+    }
+
+    /// A converted code stays in its unit and its register, for every code.
+    #[test]
+    fn a_converted_code_counts_the_same_register() {
+        for a in [1u8, 5, 6, 7, 8] {
+            for c in 0..=99u8 {
+                for d in 0..=99u8 {
+                    for e in [0u8, 1, 2, 15, 17, 63] {
+                        let code = ObisCode {
+                            a,
+                            b: 3,
+                            c,
+                            d,
+                            e,
+                            f: ObisCode::STORAGE_UNUSED,
+                        };
+                        let z = code.as_zaehlerstand();
+                        for (to, kind) in [
+                            (z, Messart::Zaehlerstand),
+                            (code.as_lastgang(), Messart::Lastgang),
+                            (code.as_vorschub(), Messart::Vorschub),
+                        ] {
+                            let Some(to) = to else { continue };
+                            assert_eq!(to.as_zaehlerstand(), z, "{code} → {to}");
+                            assert_eq!((to.a, to.b), (code.a, code.b));
+                            // The Codeliste gives a mass no unit this crate models.
+                            if to.unit().is_some() {
+                                assert_eq!(to.kind(), kind, "{code} → {to}");
+                            }
+                            if a == 7 {
+                                assert_eq!(to.unit(), code.unit(), "{code} → {to}");
+                                assert!(to.counts_with(code), "{code} → {to}");
+                            }
                         }
                     }
                 }

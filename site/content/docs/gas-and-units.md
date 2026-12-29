@@ -30,6 +30,11 @@ assert!(normalize_to_kwh(dec!(100), "m3", None, None).is_err());
 already state-converted; use `GasConversionParams::already_converted(hs)`,
 which fixes the Zustandszahl at 1. `GasConversionParams` has no `Default`.
 
+**Give the converted series an energy code.** Every function reads a value's unit
+from its OBIS code, so kWh left under `7-0:3.0.0` are read as m³. An hourly
+series is `7-10:99.33.17` with the Bilanzierungsbrennwert and `7-20:99.33.17`
+with the Abrechnungsbrennwert (Codeliste § 2.3).
+
 ### The Zustandszahl
 
 From the Netzbetreiber's Höhenzonen table, or computed from the DVGW G 685-3

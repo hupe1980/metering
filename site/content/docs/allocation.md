@@ -205,7 +205,7 @@ The same balances are available on every `out.rows()[i].balance`. Each member
 chooses a supplier for supplementary supply under § 42c Abs. 6. The service
 provider may handle several generating and consuming market locations.
 Pass the agreed key, plant order and rounding policy explicitly.
-[§ 42c EnWG, BGBl. 2025 I Nr. 347](https://www.recht.bund.de/bgbl/1/2025/347/VO.html) ·
+[§ 42c EnWG, BGBl. 2025 I Nr. 347](https://www.buzer.de/42c_EnWG.htm) ·
 [BNetzA Mitteilung 73](https://www.bundesnetzagentur.de/1111070) ·
 [BDEW guidance](https://www.bdew.de/service/bdew-anwendungshilfe-zum-energy-sharing/)
 
@@ -224,7 +224,7 @@ one of the two.
 
 ### Reading an archived settlement
 
-Enable `metering/serde` in your application’s `serde` feature and deserialize the original bytes directly into
+Enable the `serde` feature and deserialize the original bytes directly into
 `SharingAllocation`. The reader checks the quarter sequence, rosters and
 plant-to-member credits, recomputes window totals and verifies the archived totals.
 

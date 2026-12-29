@@ -717,7 +717,7 @@ proptest! {
             })
             .collect();
 
-        let out = to_lastgang(&readings, &LastgangConfig::strom()).remove(0);
+        let out = to_lastgang(&readings, &LastgangConfig::new()).remove(0);
         prop_assert!(out.is_clean(), "a monotone register has nothing to explain");
         prop_assert_eq!(out.intervals.len(), readings.len() - 1);
         prop_assert_eq!(

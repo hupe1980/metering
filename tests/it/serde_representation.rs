@@ -441,7 +441,8 @@ fn a_dynamic_slp_profile_travels_as_a_list_of_day_tables() {
 
     let encoded = json(&profile);
     assert!(
-        encoded.contains(r#""days":[{"month":1,"day_type":"SAMSTAG","values":["0.25","#),
+        encoded
+            .contains(r#""days":[{"month":1,"season":null,"day_type":"SAMSTAG","values":["0.25","#),
         "{encoded}"
     );
     let back: DynamicSlpProfile = serde_json::from_str(&encoded).expect("reads back");
@@ -584,7 +585,19 @@ fn para14a_field_names_are_stable() {
     let device = Anlage::new(SteuVeFallgruppe::Waermepumpe, dec!(20));
     assert_eq!(
         json(&device),
-        r#"{"fallgruppe":"WAERMEPUMPE","netzanschlussleistung_kw":"20"}"#,
+        r#"{"fallgruppe":"WAERMEPUMPE","netzanschlussleistung_kw":"20","betreiber":null}"#,
+    );
+    assert_eq!(
+        json(&device.with_betreiber(3)),
+        r#"{"fallgruppe":"WAERMEPUMPE","netzanschlussleistung_kw":"20","betreiber":3}"#,
+    );
+    // A device stored without the key reads as one with no Betreiber named.
+    assert_eq!(
+        serde_json::from_str::<Anlage>(
+            r#"{"fallgruppe":"WAERMEPUMPE","netzanschlussleistung_kw":"20"}"#
+        )
+        .unwrap(),
+        device,
     );
 
     // The full dated edition travels with its GZF breakpoints.
@@ -593,9 +606,9 @@ fn para14a_field_names_are_stable() {
     assert_eq!(value["skalierungsfaktor"], "0.4");
     assert_eq!(
         value["gleichzeitigkeitsfaktoren"][0],
-        serde_json::json!({"ab": 2, "faktor": "0.80"})
+        serde_json::json!({"from_count": 2, "factor": "0.80"})
     );
-    assert_eq!(value["gueltig_ab"], "2024-01-01");
+    assert_eq!(value["valid_from"], "2024-01-01");
     assert_eq!(value["mindestleistung_kw"], "4.2");
     assert_eq!(value["skalierung_schwelle_kw"], "11");
     assert_eq!(serde_json::from_value::<Para14aConfig>(value).unwrap(), cfg);

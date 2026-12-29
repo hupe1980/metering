@@ -5,6 +5,7 @@ weight = 4
 aliases = ["/docs/readings/"]
 [extra]
 group = "Concepts"
+seo_title = "Zählerstand to Lastgang: series and readings"
 +++
 
 ## `MeterInterval`: one value, one span, one quality

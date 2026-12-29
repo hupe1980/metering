@@ -351,6 +351,9 @@ pub(super) fn affected_share(affected_measure: Decimal, total: Decimal) -> Optio
 ///
 /// # Errors
 ///
+/// `users` is one group measured alike. Where § 6 Abs. 2 splits a building into
+/// groups first, divide the pool between the groups, then call this per group.
+///
 /// Refuses invalid rates or quantities, missing required consumption and a zero total
 /// for either component carrying weight. A zero-weight component needs no denominator.
 pub fn cost_shares(

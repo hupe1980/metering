@@ -75,8 +75,8 @@ day: `cargo run --example pipeline`.
 | Group | Modules | Guide |
 |---|---|---|
 | Series, time, IDs | `series` (intervals, `Series`, readings, resampling), `time` (`DayBoundary`, `Period`, holidays), `ids` (MaLo, MeLo, NeLo, LoBü, EIC, BDEW codes, OBIS) | [Time](https://hupe1980.github.io/metering/docs/time-and-calendar/) · [Series and readings](https://hupe1980.github.io/metering/docs/series-and-readings/) · [Identifiers](https://hupe1980.github.io/metering/docs/identifiers/) |
-| VEE | `vee` — validation, grading, Ersatzwertbildung of Lastgang slots and register readings after the VDE FNN chains (`MVE` ids) with MSCONS codes, a backtest that measures it on hidden values, the Eichfrist (MessEV §§ 34, 35, Anlage 7) | [Validation and substitution](https://hupe1980.github.io/metering/docs/validation-and-substitution/) |
-| Billing | `billing` — Arbeitsmenge, Spitzenleistung, tariff registers and § 14a Modul 3, Blindmehrarbeit, Mehr-/Mindermengen, losses, forecast | [Billing quantities](https://hupe1980.github.io/metering/docs/billing-quantities/) |
+| VEE | `vee` — validation, grading, Ersatzwertbildung of Lastgang slots and register readings after the VDE FNN chains (`MVE` ids) with MSCONS codes, a backtest on hidden values, the Eichfrist (MessEV §§ 34, 35, Anlage 7) | [Validation and substitution](https://hupe1980.github.io/metering/docs/validation-and-substitution/) · [Eichfrist](https://hupe1980.github.io/metering/docs/eichfrist/) |
+| Billing | `billing` — Arbeitsmenge, Spitzenleistung, the AgNes capacity split from 2029, tariff registers and § 14a Modul 3, Blindmehrarbeit, Mehr-/Mindermengen, losses, forecast | [Billing quantities](https://hupe1980.github.io/metering/docs/billing-quantities/) |
 | SLP | `slp` — BDEW SLP Strom, SigLinDe SLP Gas | [Gas and units](https://hupe1980.github.io/metering/docs/gas-and-units/) |
 | Gas | `gas` — m³ → kWh_Hs, Zustandszahl (DVGW G 685) | [Gas and units](https://hupe1980.github.io/metering/docs/gas-and-units/) |
 | Heat | `heat::heizkosten` — exact HeizkostenV cost shares split into Verbrauchskosten and Grundkosten, monthly information, § 9a estimates, § 12 reduction rights | [Heat](https://hupe1980.github.io/metering/docs/heat/) |
@@ -108,5 +108,6 @@ they do not, is on the [Status](https://hupe1980.github.io/metering/docs/status/
 ## Contributing and license
 
 Issues and pull requests welcome; a change to a regulated calculation cites the
-provision it implements. Report a security issue privately: [SECURITY.md](SECURITY.md). Licensed under [Apache-2.0](LICENSE-APACHE) or
-[MIT](LICENSE-MIT) at your option.
+provision it implements. Report a security issue privately: [SECURITY.md](SECURITY.md).
+
+Licensed under [Apache-2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT) at your option.

@@ -1,7 +1,7 @@
 //! iMSys rollout obligations per § 29 MsbG and the § 45 MsbG Rollout-Fahrplan.
 //!
-//! Start at [`classify_rollout_obligation`]. Verified against the consolidated
-//! MsbG (gesetze-im-internet.de).
+//! Start at [`classify_rollout_obligation`]. It takes the day asked about,
+//! because BGBl. 2026 I Nr. 426 Art. 4 changes § 29 from [`MSBG_2027`] on.
 //!
 //! ## § 29 Abs. 1 MsbG
 //!
@@ -9,13 +9,15 @@
 //!   6 000 Kilowattstunden"*.
 //! - **Nr. 2**: *"mit intelligenten Messsystemen und einer Steuerungseinrichtung
 //!   am Netzanschlusspunkt"* — at **a)** Letztverbraucher with a § 14a EnWG
-//!   agreement, at **b)** Anlagenbetreiber *"mit einer installierten Leistung
-//!   von mehr als 7 Kilowatt"*.
+//!   agreement, at **b)** Betreiber of a plant above a capacity threshold:
+//!
+//! | Nr. 2b | up to 31.12.2026 | from 01.01.2027 |
+//! |---|---|---|
+//! | threshold ([`pflicht_generation_kw`]) | more than 7 kW | *"mehr als 2 Kilowatt"* |
+//! | condition ([`RolloutAssessment::quota_conditional`]) | only as far as the § 45 quotas require it | none |
 //!
 //! - the Steuerungseinrichtung belongs to **Nr. 2**, so both letters owe one —
 //!   [`RolloutObligation::requires_steuerungseinrichtung`];
-//! - Nr. 2b is **quota-conditional** —
-//!   [`RolloutObligation::is_quota_conditional`];
 //! - the grounds are **cumulative** (*"sowie"*), so
 //!   [`classify_rollout_obligation`] returns every ground that applies.
 //!
@@ -29,8 +31,26 @@ use rust_decimal::Decimal;
 /// The consumption threshold of § 29 Abs. 1 Nr. 1 MsbG (kWh per year).
 pub const PFLICHT_CONSUMPTION_KWH_PER_YEAR: u32 = 6_000;
 
-/// The generation threshold of § 29 Abs. 1 Nr. 2b MsbG (kW installed).
-pub const PFLICHT_GENERATION_KW: u32 = 7;
+/// The day BGBl. 2026 I Nr. 426 Art. 4 changes § 29 MsbG: **1 January 2027**.
+pub const MSBG_2027: Date = date(2027, 1, 1);
+
+/// The generation threshold of § 29 Abs. 1 Nr. 2b MsbG on the day `on`, kW
+/// installed: 7 before [`MSBG_2027`], 2 from then on.
+///
+/// The new text has no transitional rule for plants already running, so the
+/// day asked about decides, not the day of commissioning.
+///
+/// ```rust
+/// use metering::grid::rollout::pflicht_generation_kw;
+/// use jiff::civil::date;
+///
+/// assert_eq!(pflicht_generation_kw(date(2026, 12, 31)), 7);
+/// assert_eq!(pflicht_generation_kw(date(2027, 1, 1)), 2);
+/// ```
+#[must_use]
+pub fn pflicht_generation_kw(on: Date) -> u32 {
+    if on < MSBG_2027 { 7 } else { 2 }
+}
 
 /// The § 29 Abs. 3 MsbG deadline for a moderne Messeinrichtung everywhere the
 /// iMSys duty does not reach: **31 December 2032**.
@@ -54,10 +74,7 @@ pub enum RolloutObligation {
     PflichtConsumption,
     /// § 29 Abs. 1 Nr. 2a: a § 14a EnWG agreement exists.
     PflichtSteuerbare14a,
-    /// § 29 Abs. 1 Nr. 2b: a plant above 7 kW installed capacity.
-    ///
-    /// Owed only **to the extent** the § 45 Abs. 1 quotas require it
-    /// ([`is_quota_conditional`](Self::is_quota_conditional)).
+    /// § 29 Abs. 1 Nr. 2b: a plant above [`pflicht_generation_kw`].
     PflichtGeneration,
     /// § 29 Abs. 2: an optionaler Einbaufall — an iMSys is permitted, not
     /// required; § 29 Abs. 3 still owes a moderne Messeinrichtung by
@@ -101,16 +118,6 @@ impl RolloutObligation {
         matches!(self, Self::PflichtSteuerbare14a | Self::PflichtGeneration)
     }
 
-    /// `true` when the duty applies only *"soweit dies erforderlich ist"* to
-    /// meet the § 45 Abs. 1 quotas — Nr. 2b, and only Nr. 2b.
-    ///
-    /// Whether a given plant is due depends on the Messstellenbetreiber's
-    /// portfolio progress, which only the caller knows.
-    #[must_use]
-    pub const fn is_quota_conditional(self) -> bool {
-        matches!(self, Self::PflichtGeneration)
-    }
-
     /// Statutory basis, for audit output.
     #[must_use]
     pub const fn legal_basis(self) -> &'static str {
@@ -125,62 +132,57 @@ impl RolloutObligation {
 
 // ── the § 29 Abs. 5 waiver ───────────────────────────────────────────────────
 
-/// Whether a plant operator has taken the § 29 Abs. 5 MsbG waiver.
+/// Whether a plant operator is exempt from the Steuerungseinrichtung under
+/// § 29 Abs. 5 MsbG.
 ///
-/// Applies only when **both** conditions hold: feed-in permanently limited to
-/// 0 % of installed capacity, *and* a Textform declaration to the
-/// grundzuständiger Messstellenbetreiber.
+/// Applies only when **both** conditions hold. What counts depends on the day:
+///
+/// | | up to 31.12.2026 | from 01.01.2027: a Nulleinspeiseanlage (§ 2 Satz 1 Nr. 16a) |
+/// |---|---|---|
+/// | [`no_feed_in`](Self::no_feed_in) | feed-in permanently limited to 0 % of the installed capacity | electricity is fed in *"nicht oder nur in technisch nicht vermeidbaren und geringfügigen Mengen"* |
+/// | [`declared`](Self::declared) | in Textform to the grundzuständiger Messstellenbetreiber | to the **Netzbetreiber** |
+///
+/// The operator can end it at the earliest *"vier Jahre nach Zugang der
+/// Erklärung"*.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FeedInWaiver {
-    /// *"die maximale Wirkleistungseinspeisung dauerhaft auf 0 Prozent der
-    /// installierten Leistung begrenzt"*.
-    feed_in_limited_to_zero: bool,
-    /// *"gegenüber dem grundzuständigen Messstellenbetreiber in Textform
-    /// erklärt hat, sicherzustellen, dass seine Anlage dauerhaft keinen Strom in
-    /// die Elektrizitätsversorgungsnetze einspeist"*.
-    declared_in_textform: bool,
+    no_feed_in: bool,
+    declared: bool,
 }
 
 impl FeedInWaiver {
     /// Neither condition met — the ordinary case.
-    pub const NONE: Self = Self {
-        feed_in_limited_to_zero: false,
-        declared_in_textform: false,
-    };
+    pub const NONE: Self = Self::new(false, false);
 
     /// Both conditions met.
-    pub const GRANTED: Self = Self {
-        feed_in_limited_to_zero: true,
-        declared_in_textform: true,
-    };
+    pub const GRANTED: Self = Self::new(true, true);
 
     /// The two conditions as found — either may hold without the other.
     #[must_use]
-    pub const fn new(feed_in_limited_to_zero: bool, declared_in_textform: bool) -> Self {
+    pub const fn new(no_feed_in: bool, declared: bool) -> Self {
         Self {
-            feed_in_limited_to_zero,
-            declared_in_textform,
+            no_feed_in,
+            declared,
         }
     }
 
-    /// Whether the maximum Wirkleistungseinspeisung is permanently limited to
-    /// 0 % of installed capacity.
+    /// Whether the plant feeds nothing in, by the measure of the day.
     #[must_use]
-    pub const fn feed_in_limited_to_zero(self) -> bool {
-        self.feed_in_limited_to_zero
+    pub const fn no_feed_in(self) -> bool {
+        self.no_feed_in
     }
 
-    /// Whether the operator declared in Textform that the plant never feeds in.
+    /// Whether the operator made the declaration the day's text asks for.
     #[must_use]
-    pub const fn declared_in_textform(self) -> bool {
-        self.declared_in_textform
+    pub const fn declared(self) -> bool {
+        self.declared
     }
 
-    /// `true` only when **both** conditions of Abs. 5 Satz 1 are met.
+    /// `true` only when **both** conditions are met.
     #[must_use]
     pub const fn applies(self) -> bool {
-        self.feed_in_limited_to_zero && self.declared_in_textform
+        self.no_feed_in && self.declared
     }
 }
 
@@ -202,7 +204,9 @@ pub struct RolloutAssessment {
     /// `true` when a Steuerungseinrichtung is owed at the Netzanschlusspunkt,
     /// after the § 29 Abs. 5 waiver has been applied.
     pub steuerungseinrichtung_required: bool,
-    /// `true` when the only Pflicht ground is the quota-conditional Nr. 2b.
+    /// `true` when the only Pflicht ground is Nr. 2b before [`MSBG_2027`]: the
+    /// duty then reaches only as far as the § 45 quotas require, which depends
+    /// on the Messstellenbetreiber's portfolio.
     pub quota_conditional: bool,
 }
 
@@ -270,17 +274,19 @@ impl Jahresverbrauch {
 /// ```rust
 /// use metering::grid::rollout::{Jahresverbrauch, Messstelle, RolloutObligation, classify_rollout_obligation};
 /// use metering::dec;
+/// use jiff::civil::date;
 ///
+/// let on = date(2027, 1, 1);
 /// // A heat-pump household whose last three years average 7 000 kWh.
 /// let hp = Messstelle::new(Jahresverbrauch::Erfasst([dec!(6500), dec!(7000), dec!(7500)]))
 ///     .vereinbarung_14a(true);
-/// let a = classify_rollout_obligation(&hp);
+/// let a = classify_rollout_obligation(&hp, on);
 /// assert!(a.has(RolloutObligation::PflichtConsumption));
 /// assert!(a.has(RolloutObligation::PflichtSteuerbare14a));
 ///
 /// // One heavy year is not a mean above 6 000 kWh.
 /// let once = Messstelle::new(Jahresverbrauch::Erfasst([dec!(9000), dec!(4000), dec!(4000)]));
-/// assert!(!classify_rollout_obligation(&once).imsys_required());
+/// assert!(!classify_rollout_obligation(&once, on).imsys_required());
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -288,7 +294,7 @@ pub struct Messstelle {
     jahresverbrauch: Jahresverbrauch,
     installierte_leistung_kw: Option<Decimal>,
     vereinbarung_14a: bool,
-    einspeiseverzicht: FeedInWaiver,
+    feed_in_waiver: FeedInWaiver,
 }
 
 impl Messstelle {
@@ -300,7 +306,7 @@ impl Messstelle {
             jahresverbrauch,
             installierte_leistung_kw: None,
             vereinbarung_14a: false,
-            einspeiseverzicht: FeedInWaiver::NONE,
+            feed_in_waiver: FeedInWaiver::NONE,
         }
     }
 
@@ -320,35 +326,37 @@ impl Messstelle {
 
     /// The § 29 Abs. 5 declaration, where one exists.
     #[must_use]
-    pub const fn einspeiseverzicht(mut self, waiver: FeedInWaiver) -> Self {
-        self.einspeiseverzicht = waiver;
+    pub const fn feed_in_waiver(mut self, waiver: FeedInWaiver) -> Self {
+        self.feed_in_waiver = waiver;
         self
     }
 }
 
-/// Classify a Messstelle against § 29 MsbG.
+/// Classify a Messstelle against § 29 MsbG as it stands on the day `on`.
 ///
 /// Thresholds are **strict**, as the statute writes them: *"mehr als 6 000
-/// Kilowattstunden"*, *"mehr als 7 Kilowatt"*.
+/// Kilowattstunden"*, *"mehr als 2 Kilowatt"*.
 ///
 /// ```rust
 /// use metering::grid::rollout::{FeedInWaiver, Jahresverbrauch, Messstelle, RolloutObligation, classify_rollout_obligation};
 /// use metering::dec;
+/// use jiff::civil::date;
 ///
-/// // A 12 kW roof: due under Nr. 2b, but only to the extent the § 45 quotas need it.
-/// let roof = Messstelle::new(Jahresverbrauch::Prognose(dec!(2000))).installierte_leistung(dec!(12));
-/// let a = classify_rollout_obligation(&roof);
+/// // A 5 kW roof falls due on 1 January 2027, control unit included.
+/// let roof = Messstelle::new(Jahresverbrauch::Prognose(dec!(2000))).installierte_leistung(dec!(5));
+/// assert!(!classify_rollout_obligation(&roof, date(2026, 12, 31)).imsys_required());
+/// let a = classify_rollout_obligation(&roof, date(2027, 1, 1));
 /// assert_eq!(a.primary(), RolloutObligation::PflichtGeneration);
-/// assert!(a.quota_conditional);
 /// assert!(a.steuerungseinrichtung_required);
 ///
-/// // ...and with the Abs. 5 waiver the iMSys stays owed and the control unit does not.
-/// let waived = classify_rollout_obligation(&roof.einspeiseverzicht(FeedInWaiver::GRANTED));
-/// assert!(waived.imsys_required());
-/// assert!(!waived.steuerungseinrichtung_required);
+/// // As a Nulleinspeiseanlage it still owes the iMSys, but no control unit.
+/// let zero = roof.feed_in_waiver(FeedInWaiver::GRANTED);
+/// let a = classify_rollout_obligation(&zero, date(2027, 1, 1));
+/// assert!(a.imsys_required());
+/// assert!(!a.steuerungseinrichtung_required);
 /// ```
 #[must_use]
-pub fn classify_rollout_obligation(messstelle: &Messstelle) -> RolloutAssessment {
+pub fn classify_rollout_obligation(messstelle: &Messstelle, on: Date) -> RolloutAssessment {
     let mut grounds = Vec::new();
     if messstelle
         .jahresverbrauch
@@ -361,7 +369,7 @@ pub fn classify_rollout_obligation(messstelle: &Messstelle) -> RolloutAssessment
     }
     if messstelle
         .installierte_leistung_kw
-        .is_some_and(|kw| kw > Decimal::from(PFLICHT_GENERATION_KW))
+        .is_some_and(|kw| kw > Decimal::from(pflicht_generation_kw(on)))
     {
         grounds.push(RolloutObligation::PflichtGeneration);
     }
@@ -370,14 +378,14 @@ pub fn classify_rollout_obligation(messstelle: &Messstelle) -> RolloutAssessment
     }
 
     // Abs. 5 reaches the plant ground only, not a § 14a agreement.
-    let waiver = messstelle.einspeiseverzicht.applies();
+    let waiver = messstelle.feed_in_waiver.applies();
     let steuerungseinrichtung_required = grounds.iter().any(|g| {
         g.requires_steuerungseinrichtung()
             && !(*g == RolloutObligation::PflichtGeneration && waiver)
     });
 
     RolloutAssessment {
-        quota_conditional: grounds == [RolloutObligation::PflichtGeneration],
+        quota_conditional: on < MSBG_2027 && grounds == [RolloutObligation::PflichtGeneration],
         grounds,
         steuerungseinrichtung_required,
     }
@@ -462,14 +470,13 @@ impl RolloutMilestone {
 /// Nr. 4 covers Letztverbraucher in the cases of § 30 Abs. 1 Nr. 2 to 5 and
 /// § 30 Abs. 2. The other tracks of § 45 Abs. 1 are not modelled:
 ///
-/// | Track | Population | Starts | Shape |
-/// |---|---|---|---|
-/// | Nr. 1 | Anlagenbetreiber, § 30 Abs. 1 Nr. 1 (the large ones) | 2028 | share of **installed capacity** newly commissioned in a window |
-/// | Nr. 2 | other Anlagenbetreiber under § 30 Abs. 1 | 2025 | as Nr. 1, plus 50 % of the 2018–25.02.2025 stock by end-2028 |
-/// | Nr. 3 | Letztverbraucher, § 30 Abs. 1 Nr. 1 | 2028 | share **je Einbaufallgruppe** |
+/// | Track | Population | Counts, from 01.01.2027 |
+/// |---|---|---|
+/// | Nr. 1 | Anlagenbetreiber, § 30 Abs. 1 Nr. 1 (the large ones) | Messstellen; before, installed capacity |
+/// | Nr. 2 | other Anlagenbetreiber under § 30 Abs. 1 | Messstellen; in Buchst. a installed capacity or Messstellen, as the Messstellenbetreiber chooses |
+/// | Nr. 3 | Letztverbraucher, § 30 Abs. 1 Nr. 1 | share per Einbaufallgruppe |
 ///
-/// Their denominators differ (kW, Einbaufallgruppe), so a caller who needs
-/// them states its own table.
+/// A caller who needs them states its own table.
 pub const ROLLOUT_MILESTONES: [RolloutMilestone; 5] = [
     RolloutMilestone {
         window_from: None,
@@ -514,6 +521,10 @@ mod tests {
     use super::*;
     use crate::dec;
 
+    /// The last day of the old text and the first of the new.
+    const OLD: Date = date(2026, 12, 31);
+    const NEW: Date = MSBG_2027;
+
     fn messstelle(consumption: Decimal, kw: Option<Decimal>, steuve: bool) -> Messstelle {
         let m = Messstelle::new(Jahresverbrauch::Prognose(consumption)).vereinbarung_14a(steuve);
         match kw {
@@ -523,7 +534,7 @@ mod tests {
     }
 
     fn plain(consumption: Decimal, kw: Option<Decimal>, steuve: bool) -> RolloutAssessment {
-        classify_rollout_obligation(&messstelle(consumption, kw, steuve))
+        classify_rollout_obligation(&messstelle(consumption, kw, steuve), NEW)
     }
 
     #[test]
@@ -558,13 +569,11 @@ mod tests {
         );
         assert_eq!(a.primary(), RolloutObligation::PflichtConsumption);
         assert!(a.steuerungseinrichtung_required);
-        // Not quota-conditional: Nr. 1 and Nr. 2a are due regardless of the
-        // portfolio's progress.
         assert!(!a.quota_conditional);
     }
 
     /// The Steuerungseinrichtung sits in Nummer 2, which covers both letters —
-    /// a plant above 7 kW owes one exactly as a § 14a delivery point does.
+    /// a plant above the threshold owes one exactly as a § 14a delivery point does.
     #[test]
     fn both_letters_of_nummer_2_owe_a_steuerungseinrichtung() {
         assert!(RolloutObligation::PflichtSteuerbare14a.requires_steuerungseinrichtung());
@@ -573,31 +582,33 @@ mod tests {
         assert!(plain(dec!(0), Some(dec!(12)), false).steuerungseinrichtung_required);
     }
 
+    /// Nr. 2b: strict at 7 kW before 2027 and at 2 kW from then on, with no
+    /// upper bracket.
     #[test]
-    fn generation_over_7_kw_is_pflicht_nr2b_with_no_upper_cap() {
-        assert_eq!(
-            plain(dec!(0), Some(dec!(7.1)), false).primary(),
-            RolloutObligation::PflichtGeneration
-        );
-        // § 29 has no upper bracket.
-        assert_eq!(
-            plain(dec!(0), Some(dec!(950)), false).primary(),
-            RolloutObligation::PflichtGeneration
-        );
-        assert_eq!(
-            plain(dec!(0), Some(dec!(7)), false).primary(),
-            RolloutObligation::Optionsfall
-        );
+    fn the_plant_threshold_follows_the_day() {
+        let due = |kw, on| {
+            classify_rollout_obligation(&messstelle(dec!(0), Some(kw), false), on)
+                .has(RolloutObligation::PflichtGeneration)
+        };
+        assert!(!due(dec!(7), OLD));
+        assert!(due(dec!(7.1), OLD));
+        assert!(!due(dec!(2), NEW));
+        assert!(due(dec!(2.1), NEW));
+        assert!(due(dec!(950), OLD) && due(dec!(950), NEW));
     }
 
-    /// Nr. 2b applies "soweit dies erforderlich ist" to meet the § 45 quotas.
+    /// Up to the end of 2026 Nr. 2b applies "soweit dies erforderlich ist" to
+    /// meet the § 45 quotas; the new text drops the condition.
     #[test]
-    fn the_plant_ground_reports_its_condition() {
-        assert!(RolloutObligation::PflichtGeneration.is_quota_conditional());
-        assert!(!RolloutObligation::PflichtConsumption.is_quota_conditional());
-        assert!(plain(dec!(0), Some(dec!(12)), false).quota_conditional);
-        // ...but not when another, unconditional ground applies as well.
-        assert!(!plain(dec!(9000), Some(dec!(12)), false).quota_conditional);
+    fn the_quota_condition_ends_with_2026() {
+        let at = |kwh, on| {
+            classify_rollout_obligation(&messstelle(kwh, Some(dec!(12)), false), on)
+                .quota_conditional
+        };
+        assert!(at(dec!(0), OLD));
+        assert!(!at(dec!(0), NEW));
+        // Nor when another, unconditional ground applies as well.
+        assert!(!at(dec!(9000), OLD));
     }
 
     /// § 29 Abs. 5 lifts the Steuerungseinrichtung, and only for the plant.
@@ -605,7 +616,8 @@ mod tests {
     #[test]
     fn the_abs_5_waiver_lifts_only_the_control_unit() {
         let waived = classify_rollout_obligation(
-            &messstelle(dec!(0), Some(dec!(12)), false).einspeiseverzicht(FeedInWaiver::GRANTED),
+            &messstelle(dec!(0), Some(dec!(12)), false).feed_in_waiver(FeedInWaiver::GRANTED),
+            NEW,
         );
         assert!(waived.imsys_required());
         assert!(!waived.steuerungseinrichtung_required);
@@ -613,23 +625,26 @@ mod tests {
         // A § 14a agreement is a Letztverbraucher fact; the plant waiver does
         // not reach it.
         let steered = classify_rollout_obligation(
-            &messstelle(dec!(0), Some(dec!(12)), true).einspeiseverzicht(FeedInWaiver::GRANTED),
+            &messstelle(dec!(0), Some(dec!(12)), true).feed_in_waiver(FeedInWaiver::GRANTED),
+            NEW,
         );
         assert!(steered.steuerungseinrichtung_required);
     }
 
-    /// Both conditions of Abs. 5 Satz 1 or neither: a 0 % limitation without
-    /// the Textform declaration is not a waiver.
+    /// Both conditions of Abs. 5 Satz 1 or neither: a plant that feeds nothing
+    /// in without the declaration is not exempt.
     #[test]
     fn half_a_waiver_is_no_waiver() {
         let half = FeedInWaiver::new(true, false);
         assert!(!half.applies());
         assert!(
             classify_rollout_obligation(
-                &messstelle(dec!(0), Some(dec!(12)), false).einspeiseverzicht(half)
+                &messstelle(dec!(0), Some(dec!(12)), false).feed_in_waiver(half),
+                NEW
             )
             .steuerungseinrichtung_required
         );
+        assert!(!FeedInWaiver::new(false, true).applies());
     }
 
     #[test]
@@ -643,6 +658,12 @@ mod tests {
             next_milestone(date(2026, 7, 1)).unwrap().deadline,
             date(2026, 12, 31)
         );
+        // Due on its deadline still, the next one the day after.
+        assert_eq!(
+            next_milestone(date(2026, 12, 31)).unwrap().deadline,
+            date(2026, 12, 31)
+        );
+        assert!(next_milestone(date(2027, 1, 1)).unwrap().deadline > date(2027, 1, 1));
         assert!(next_milestone(date(2033, 1, 1)).is_none());
     }
 
@@ -685,7 +706,7 @@ mod tests {
     #[test]
     fn the_three_year_mean_decides() {
         let erfasst = |a, b, c| {
-            classify_rollout_obligation(&Messstelle::new(Jahresverbrauch::Erfasst([a, b, c])))
+            classify_rollout_obligation(&Messstelle::new(Jahresverbrauch::Erfasst([a, b, c])), NEW)
                 .has(RolloutObligation::PflichtConsumption)
         };
         assert!(

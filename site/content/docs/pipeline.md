@@ -4,6 +4,7 @@ description = "A tour of examples/pipeline.rs: one Liefertag from the Zählersta
 weight = 2
 [extra]
 group = "Start"
+seo_title = "From Zählerstandsgang to tariff registers: a full pipeline"
 +++
 
 [`examples/pipeline.rs`](https://github.com/hupe1980/metering/blob/main/examples/pipeline.rs)

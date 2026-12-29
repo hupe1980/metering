@@ -27,7 +27,9 @@
 //! 15-Minuten-Zeitintervalls in der Solaranlage erzeugt oder von allen
 //! teilnehmenden Letztverbrauchern verbraucht wird, je nachdem welche dieser
 //! Strommengen geringer ist."* The per-participant `Pos()` cap implies it:
-//! `Σ min(cᵢ, shareᵢ) ≤ min(Σ cᵢ, pool)`.
+//! `Σ min(cᵢ, shareᵢ) ≤ min(Σ cᵢ, pool)`. What a cap refuses stays residual, as
+//! the Berechnungsformeln of the BDEW Anwendungshilfe compute it; the law is
+//! silent on offering it again, which only a cascading key does.
 //!
 //! Negative consumption or generation is clamped to zero for that quarter.
 //! [`Share::clamped`] and [`AllocationRow::clamped`] report the adjustment.
@@ -64,6 +66,7 @@ pub enum AllocationKey {
     /// one per participant, summing to at most 1.
     Constant {
         /// Participant → fraction of the generation.
+        #[cfg_attr(feature = "serde", serde(deserialize_with = "crate::wire::unique_map"))]
         fractions: BTreeMap<MeloId, SplitFactor>,
     },
     /// Proportional to each participant's consumption in the interval.
@@ -116,7 +119,9 @@ impl Share {
     }
 
     /// `true` when the participant's own consumption bounded what they were
-    /// credited (§ 42b Abs. 5 Satz 4), so part of the share stayed residual.
+    /// credited below their nominal [`share`](Self::share) (§ 42b Abs. 5
+    /// Satz 4). The rest stayed residual, or for
+    /// [`Cascading`](AllocationKey::Cascading) went on to the others first.
     #[must_use]
     pub fn capped(&self) -> bool {
         self.allocated < self.share

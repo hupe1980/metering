@@ -417,7 +417,7 @@ pub struct Monatsverbrauch {
     /// Consumption in the covered part of the month, kWh.
     pub kwh: Decimal,
     /// `true` when billable intervals cover the whole month.
-    pub vollstaendig: bool,
+    pub complete: bool,
 }
 
 /// The § 6a Abs. 2 Nr. 1 and 2 figures of one month.
@@ -503,7 +503,7 @@ pub fn verbrauchsinformation(
         Ok(any.then_some(Monatsverbrauch {
             monat: period,
             kwh: kwh.checked_mul(factor).ok_or(HeizkostenError::Overflow)?,
-            vollstaendig: covered == period.duration(),
+            complete: covered == period.duration(),
         }))
     };
     Ok(Verbrauchsinformation {
@@ -730,7 +730,7 @@ mod quantity_tests {
         let feb_mar = daily(date(2026, 2, 1), &vec![dec!(2); 28 + 31]);
         let info = verbrauchsinformation(&feb_mar, Erfassung::Waermemenge, 2026, 3).unwrap();
         let m = info.monat.unwrap();
-        assert_eq!((m.kwh, m.vollstaendig), (dec!(62), true));
+        assert_eq!((m.kwh, m.complete), (dec!(62), true));
         assert_eq!(info.vormonat.unwrap().kwh, dec!(56));
         assert_eq!(info.vorjahresmonat, None);
 
@@ -747,7 +747,7 @@ mod quantity_tests {
         .unwrap()
         .monat
         .unwrap();
-        assert_eq!((m.kwh, m.vollstaendig), (dec!(45), false));
+        assert_eq!((m.kwh, m.complete), (dec!(45), false));
         assert_eq!(
             verbrauchsinformation(
                 &partial,

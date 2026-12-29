@@ -18,7 +18,7 @@ use metering::eeg::mispel::abgrenzung::{
     Monat, VorrangAnlage, jahr, jahr_einzelzaehler,
 };
 use metering::eeg::mispel::geltung::{
-    EINVERSTAENDNIS_BIS, Geltung, Grund, Optionsart, Umstaende, WIRKSAM_AB, geltung,
+    CONSENT_UNTIL, EFFECTIVE_FROM, Geltung, Grund, Optionsart, Umstaende, geltung,
 };
 use metering::eeg::mispel::pauschal::{
     Pauschalbasis, Pauschalgrenzen, Pauschaloption, SolarAnlage, Zeitraum,
@@ -48,6 +48,25 @@ fn series_at(start: Timestamp, values: &[i64]) -> Series {
         .collect();
     Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, ivs).unwrap()
 }
+
+/// `values` from [`T0`] on, zero in every other quarter-hour of `zeitraum`.
+fn within(zeitraum: Zeitraum, values: &[i64]) -> Series {
+    let day = |d| DayBoundary::Strom.day(d).unwrap();
+    let (start, end) = match zeitraum {
+        Zeitraum::Kalenderjahr(y) => DayBoundary::Strom.year(y).unwrap().range(),
+        Zeitraum::Rumpfjahr {
+            first_day,
+            last_day,
+        } => (day(first_day).start(), day(last_day).end()),
+    };
+    let quarters = |a: Timestamp, b: Timestamp| usize::try_from((b - a).as_mins() / 15).unwrap();
+    let mut all = vec![0; quarters(start, end)];
+    let first = quarters(start, T0);
+    all[first..first + values.len()].copy_from_slice(values);
+    series_at(start, &all)
+}
+
+const YEAR: Zeitraum = Zeitraum::Kalenderjahr(2026);
 
 fn s(values: &[i64]) -> Series {
     series_at(T0, values)
@@ -760,15 +779,15 @@ fn published_anlage2_p12_tabellen_1_und_2() {
     );
 }
 
-fn year_rows(start: Timestamp, z1ne: &[i64], z1nb: &[i64]) -> (Series, Series) {
-    (series_at(start, z1nb), series_at(start, z1ne))
+fn year_rows(zeitraum: Zeitraum, z1ne: &[i64], z1nb: &[i64]) -> (Series, Series) {
+    (within(zeitraum, z1nb), within(zeitraum, z1ne))
 }
 
 /// Anl. 2 p. 13, Beispielrechnung 1: 8 kWp, 10 kWh, feed-in 3 000 kWh —
 /// all förderfähig, no room for Saldierung.
 #[test]
 fn published_anlage2_p13_beispielrechnung_1() {
-    let (nb, ne) = year_rows(T0, &[3000], &[0]);
+    let (nb, ne) = year_rows(YEAR, &[3000], &[0]);
     let y = Pauschaloption {
         z1nb: &nb,
         einspeisung: Einspeisung::Z1(&ne),
@@ -801,7 +820,7 @@ fn published_anlage2_p13_beispielrechnung_1() {
 /// Umlage falls to zero for the whole withdrawal.
 #[test]
 fn published_anlage2_p14_beispielrechnung_2() {
-    let (nb, ne) = year_rows(T0, &[6000], &[1500]);
+    let (nb, ne) = year_rows(YEAR, &[6000], &[1500]);
     let y = Pauschaloption {
         z1nb: &nb,
         einspeisung: Einspeisung::Z1(&ne),
@@ -870,7 +889,7 @@ fn p_run(
     basis: Pauschalbasis,
     plants: Vec<(Decimal, Vec<u8>)>,
 ) -> metering::eeg::mispel::pauschal::Pauschaljahr {
-    let (z1nb, z1ne) = (s(nb), s(ne));
+    let (z1nb, z1ne) = (within(YEAR, nb), within(YEAR, ne));
     let sp = flags(sp);
     let aw: Vec<BTreeSet<Timestamp>> = plants.iter().map(|(_, b)| flags(b)).collect();
     Pauschaloption {
@@ -1016,7 +1035,10 @@ fn crate_derived_p4() {
 /// P5 (crate-derived): feed-in at ZW, same values, own code.
 #[test]
 fn crate_derived_p5() {
-    let (z1nb, zwne) = (s(&[0, 1500, 0]), s(&[5000, 2000, 1000]));
+    let (z1nb, zwne) = (
+        within(YEAR, &[0, 1500, 0]),
+        within(YEAR, &[5000, 2000, 1000]),
+    );
     let (sp, aw) = (flags(&[1, 0, 1]), flags(&[1, 0, 0]));
     let y = Pauschaloption {
         z1nb: &z1nb,
@@ -1076,8 +1098,8 @@ fn crate_derived_rumpfjahre() {
             aw: Gate::Always,
         }],
         zeitraum: Zeitraum::Rumpfjahr {
-            erster_tag: date(2026, 1, 1),
-            letzter_tag: date(2026, 5, 16),
+            first_day: date(2026, 1, 1),
+            last_day: date(2026, 5, 16),
         },
     }
     .jahr()
@@ -1150,13 +1172,13 @@ fn g(option: Optionsart, einverstaendnis: bool, genehmigung: Option<Date>) -> Ge
 /// The Tenor's dates: the Amtsblatt of 07.10.2026 plus two weeks, and 9 a.
 #[test]
 fn geltung_constants_are_the_tenor_dates() {
-    assert_eq!(WIRKSAM_AB, date(2026, 10, 21));
+    assert_eq!(EFFECTIVE_FROM, date(2026, 10, 21));
     assert_eq!(
-        date(2026, 10, 7).until(WIRKSAM_AB).unwrap().get_days(),
+        date(2026, 10, 7).until(EFFECTIVE_FROM).unwrap().get_days(),
         14,
         "two weeks"
     );
-    assert_eq!(EINVERSTAENDNIS_BIS, date(2027, 9, 30));
+    assert_eq!(CONSENT_UNTIL, date(2027, 9, 30));
 }
 
 /// Tenorziffer 8: with consent, the Abgrenzungsoption governs from the
@@ -1164,7 +1186,7 @@ fn geltung_constants_are_the_tenor_dates() {
 #[test]
 fn geltung_abgrenzung_from_the_bekanntgabe() {
     let a = g(Optionsart::Abgrenzung, true, None);
-    assert_eq!((a.ab, a.grund), (date(2026, 10, 21), Grund::Bekanntgabe));
+    assert_eq!((a.from, a.grund), (date(2026, 10, 21), Grund::Bekanntgabe));
     // The approval binds only the Pauschaloption.
     assert_eq!(g(Optionsart::Abgrenzung, true, Some(date(2027, 6, 15))), a);
 }
@@ -1173,10 +1195,16 @@ fn geltung_abgrenzung_from_the_bekanntgabe() {
 #[test]
 fn geltung_without_consent_waits_for_the_window_to_close() {
     let a = g(Optionsart::Abgrenzung, false, None);
-    assert_eq!((a.ab, a.grund), (date(2027, 10, 1), Grund::Einverstaendnis));
-    assert_eq!(a.ab, EINVERSTAENDNIS_BIS.tomorrow().unwrap());
+    assert_eq!(
+        (a.from, a.grund),
+        (date(2027, 10, 1), Grund::Einverstaendnis)
+    );
+    assert_eq!(a.from, CONSENT_UNTIL.tomorrow().unwrap());
     let p = g(Optionsart::Pauschal, false, Some(date(2027, 1, 14)));
-    assert_eq!((p.ab, p.grund), (date(2027, 10, 1), Grund::Einverstaendnis));
+    assert_eq!(
+        (p.from, p.grund),
+        (date(2027, 10, 1), Grund::Einverstaendnis)
+    );
 }
 
 /// Tenorziffer 9 b: the first day of the month *after* the approval, even
@@ -1189,11 +1217,14 @@ fn geltung_pauschal_from_the_month_after_the_approval() {
         (date(2027, 12, 31), date(2028, 1, 1)),
     ] {
         let p = g(Optionsart::Pauschal, true, Some(approval));
-        assert_eq!((p.ab, p.grund), (first, Grund::Genehmigung), "{approval}");
+        assert_eq!((p.from, p.grund), (first, Grund::Genehmigung), "{approval}");
     }
     // An approval before the Bekanntgabe: the Bekanntgabe binds.
     let early = g(Optionsart::Pauschal, true, Some(date(2026, 9, 5)));
-    assert_eq!((early.ab, early.grund), (WIRKSAM_AB, Grund::Bekanntgabe));
+    assert_eq!(
+        (early.from, early.grund),
+        (EFFECTIVE_FROM, Grund::Bekanntgabe)
+    );
 }
 
 /// On a tie the particular rule is named: an approval in September 2027
@@ -1201,7 +1232,7 @@ fn geltung_pauschal_from_the_month_after_the_approval() {
 #[test]
 fn geltung_a_tie_names_the_approval() {
     let p = g(Optionsart::Pauschal, false, Some(date(2027, 9, 10)));
-    assert_eq!((p.ab, p.grund), (date(2027, 10, 1), Grund::Genehmigung));
+    assert_eq!((p.from, p.grund), (date(2027, 10, 1), Grund::Genehmigung));
 }
 
 /// Tenorziffer 9 b: no approval date, no Pauschaloption — refused, not dated.
@@ -1235,26 +1266,29 @@ fn geltung_grund_names_the_tenorziffer() {
 #[test]
 fn zeitraum_ab_the_first_governed_day() {
     let from = date(2027, 2, 1);
-    assert_eq!(Zeitraum::ab(2028, from), Some(Zeitraum::Kalenderjahr(2028)));
     assert_eq!(
-        Zeitraum::ab(2027, from),
+        Zeitraum::governed_from(2028, from),
+        Some(Zeitraum::Kalenderjahr(2028))
+    );
+    assert_eq!(
+        Zeitraum::governed_from(2027, from),
         Some(Zeitraum::Rumpfjahr {
-            erster_tag: from,
-            letzter_tag: date(2027, 12, 31)
+            first_day: from,
+            last_day: date(2027, 12, 31)
         })
     );
     assert_eq!(
-        Zeitraum::ab(2027, date(2027, 1, 1)),
+        Zeitraum::governed_from(2027, date(2027, 1, 1)),
         Some(Zeitraum::Kalenderjahr(2027))
     );
     assert_eq!(
-        Zeitraum::ab(2027, date(2027, 12, 31)),
+        Zeitraum::governed_from(2027, date(2027, 12, 31)),
         Some(Zeitraum::Rumpfjahr {
-            erster_tag: date(2027, 12, 31),
-            letzter_tag: date(2027, 12, 31)
+            first_day: date(2027, 12, 31),
+            last_day: date(2027, 12, 31)
         })
     );
-    assert_eq!(Zeitraum::ab(2026, from), None);
+    assert_eq!(Zeitraum::governed_from(2026, from), None);
 }
 
 /// A Rumpfjahr evaluated end to end (crate-derived, Anl. 2 pp. 55–56's
@@ -1262,7 +1296,11 @@ fn zeitraum_ab_the_first_governed_day() {
 /// carry — the calendar-year (P1) of 4 000 would leave (P15) at 3 500.
 #[test]
 fn pauschaljahr_in_a_rumpfjahr_applies_the_rumpfjahr_limits() {
-    let (nb, ne) = year_rows(T0, &[3500], &[0]);
+    let zeitraum = Zeitraum::Rumpfjahr {
+        first_day: date(2026, 5, 17),
+        last_day: date(2026, 12, 31),
+    };
+    let (nb, ne) = year_rows(zeitraum, &[3500], &[0]);
     let y = Pauschaloption {
         z1nb: &nb,
         einspeisung: Einspeisung::Z1(&ne),
@@ -1274,10 +1312,7 @@ fn pauschaljahr_in_a_rumpfjahr_applies_the_rumpfjahr_limits() {
             kwp: dec!(8),
             aw: Gate::Always,
         }],
-        zeitraum: Zeitraum::Rumpfjahr {
-            erster_tag: date(2026, 5, 17),
-            letzter_tag: date(2026, 12, 31),
-        },
+        zeitraum,
     }
     .jahr()
     .unwrap();
@@ -1287,4 +1322,99 @@ fn pauschaljahr_in_a_rumpfjahr_applies_the_rumpfjahr_limits() {
     assert_eq!(half_up(y.p1), dec!(2995));
     assert_eq!(y.anlagen[0].p15, y.p1);
     assert_eq!(y.p8, dec!(3500) - y.p4);
+}
+
+/// The limits are the whole period's, so a missing quarter-hour is refused at
+/// its instant: at the start, in between, and at the end.
+#[test]
+fn the_pauschaloption_refuses_a_period_with_a_missing_quarter_hour() {
+    let zeitraum = Zeitraum::Rumpfjahr {
+        first_day: date(2026, 6, 1),
+        last_day: date(2026, 6, 1),
+    };
+    let start = DayBoundary::Strom.day(date(2026, 6, 1)).unwrap().start();
+    let quarter = |i: i64| start + SignedDuration::from_mins(15 * i);
+    let run = |missing: Option<i64>| {
+        let ivs = (0..96)
+            .filter(|i| Some(*i) != missing)
+            .map(|i| MeterInterval::quarter_hour(quarter(i), dec!(1), QualityFlag::Measured))
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let one = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, ivs).unwrap();
+        Pauschaloption {
+            z1nb: &one,
+            einspeisung: Einspeisung::Z1(&one),
+            sp: Gate::Always,
+            basis: Pauschalbasis::Ladepunkt,
+            anlagen: vec![SolarAnlage {
+                kwp: dec!(8),
+                aw: Gate::Always,
+            }],
+            zeitraum,
+        }
+        .jahr()
+        .map(|y| y.p9)
+    };
+    assert_eq!(run(None), Ok(dec!(96)));
+    for i in [0, 40, 95] {
+        assert_eq!(run(Some(i)), Err(EegError::Missing { at: quarter(i) }));
+    }
+}
+
+/// A Rumpfmonat may start and end anywhere; a hole inside it is refused.
+#[test]
+fn a_month_with_a_hole_is_refused() {
+    let holed = |i: usize| {
+        let ivs = [0, i]
+            .map(|i| MeterInterval::quarter_hour(at(i), dec!(1), QualityFlag::Measured).unwrap());
+        Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, ivs.to_vec()).unwrap()
+    };
+    let run = |s: &Series| {
+        Einzelzaehler {
+            z1nb: s,
+            z1ne: s,
+            fall: Einzelzaehlerfall::Netzspeicher,
+        }
+        .monat()
+        .map(|m| (m.from, m.to))
+    };
+    assert_eq!(run(&holed(1)), Ok((at(0), at(2))));
+    assert_eq!(run(&holed(2)), Err(EegError::Missing { at: at(1) }));
+}
+
+/// A labelled series must be the register the formula reads.
+#[test]
+fn swapped_or_reactive_registers_are_refused() {
+    let labelled = |code: &str| {
+        let iv = MeterInterval::quarter_hour(T0, dec!(1), QualityFlag::Measured)
+            .unwrap()
+            .with_obis(code.parse().unwrap());
+        Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, vec![iv]).unwrap()
+    };
+    let run = |z1nb: &Series, z1ne: &Series| {
+        Einzelzaehler {
+            z1nb,
+            z1ne,
+            fall: Einzelzaehlerfall::Netzspeicher,
+        }
+        .monat()
+        .map(|m| m.f3)
+    };
+    let (bezug, lieferung) = (labelled("1-0:1.29.0"), labelled("1-0:2.29.0"));
+    assert_eq!(run(&bezug, &lieferung), Ok(dec!(1)));
+    assert_eq!(
+        run(&s(&[1]), &lieferung),
+        Ok(dec!(1)),
+        "unlabelled is accepted"
+    );
+    for wrong in [&lieferung, &labelled("1-0:3.29.0")] {
+        assert_eq!(
+            run(wrong, &lieferung),
+            Err(EegError::Channel {
+                series: "Z1NB",
+                expected: Direction::Import,
+                found: wrong.channel().unwrap(),
+            })
+        );
+    }
 }

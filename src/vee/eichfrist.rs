@@ -556,6 +556,8 @@ pub struct Gueltigkeit {
     start: Option<Beginn>,
     /// How the last day was fixed.
     end_rule: Option<Endregel>,
+    /// The first instant this Eichung or placing on the market can cover.
+    covered_from: Option<Timestamp>,
     /// The Eichfrist's last day; `None` when not limited.
     last_day: Option<Date>,
     /// The first instant after the Eichfrist (Berlin midnight after `last_day`).
@@ -580,6 +582,7 @@ impl Gueltigkeit {
         let unlimited = Self {
             start: None,
             end_rule: None,
+            covered_from: None,
             last_day: None,
             statutory_end: None,
             until_check: None,
@@ -617,7 +620,22 @@ impl Gueltigkeit {
             .day(last_day)
             .ok_or(EichfristError::Calendar)?
             .end();
+        // A Nacheichung covers from its own day, wherever its period is counted
+        // from; a marking year fixes no day, so its first day is the bound.
+        let first_day = match beginn {
+            Fristbeginn::Eichung(day)
+            | Fristbeginn::Inverkehrbringen(day)
+            | Fristbeginn::Nacheichung { eichung: day, .. } => day,
+            Fristbeginn::Kennzeichnungsjahr(year) => {
+                Date::new(year, 1, 1).map_err(|_| EichfristError::Calendar)?
+            }
+        };
+        let covered_from = DayBoundary::Strom
+            .day(first_day)
+            .ok_or(EichfristError::Calendar)?
+            .start();
         Ok(Self {
+            covered_from: Some(covered_from),
             start: Some(Beginn {
                 event_day: event,
                 rule: start_rule,
@@ -684,9 +702,13 @@ impl Gueltigkeit {
     /// The Eichung was applied for on `applied`; the authority checked the
     /// device at `checked` (`None`: not yet) — MessEG § 38 Satz 1.
     ///
+    /// The caller records only an application whose user has also *"das zur
+    /// Eichung seinerseits Erforderliche getan oder angeboten"*, the sentence's
+    /// second condition. Of several checks the first counts.
+    ///
     /// Applied for on [`latest_application_day`](Self::latest_application_day)
     /// or earlier, the device stays covered past its Eichfrist until the
-    /// check; applied for later, nothing changes but
+    /// check (a check before the Eichfrist ends does not shorten it); applied for later, nothing changes but
     /// [`application_timely`](Self::application_timely). No effect on a
     /// device without an Eichfrist.
     #[must_use]
@@ -696,7 +718,12 @@ impl Gueltigkeit {
         };
         let timely = applied <= latest;
         if timely {
-            self.until_check = Some(checked);
+            // A recorded check stands; of two, the first ended the cover.
+            let known = self.until_check.flatten();
+            self.until_check = Some(match (known, checked) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            });
         }
         self.timely = Some(self.timely == Some(true) || timely);
         self
@@ -749,7 +776,10 @@ impl Gueltigkeit {
     #[must_use]
     pub fn end(&self) -> Option<Timestamp> {
         let regular = match self.until_check {
-            Some(check) => check,
+            // § 38 lengthens the cover: a check before the Eichfrist ends does
+            // not cut it short.
+            Some(Some(check)) => self.statutory_end.map(|end| end.max(check)),
+            Some(None) => None,
             None => self.statutory_end,
         };
         match (regular, self.early_end) {
@@ -758,10 +788,21 @@ impl Gueltigkeit {
         }
     }
 
-    /// A value measured at `instant` is covered.
+    /// The first instant covered: the start of the day of the Eichung, the
+    /// Nacheichung or the placing on the market, or of the marking year.
+    /// Values before it need the [`Gueltigkeit`] of the previous Eichung.
+    /// `None` when the device kind is not limited.
+    #[must_use]
+    pub const fn covered_from(&self) -> Option<Timestamp> {
+        self.covered_from
+    }
+
+    /// A value measured at `instant` is covered: not before
+    /// [`covered_from`](Self::covered_from), and before [`end`](Self::end).
     #[must_use]
     pub fn covers(&self, instant: Timestamp) -> bool {
-        self.end().is_none_or(|end| instant < end)
+        self.covered_from.is_none_or(|from| from <= instant)
+            && self.end().is_none_or(|end| instant < end)
     }
 
     /// The whole Berlin calendar day `day` is covered. `false` outside the
@@ -774,11 +815,13 @@ impl Gueltigkeit {
     }
 
     /// The half-open interval `[start, end)` lies wholly inside the span:
-    /// a quarter-hour straddling the end is not covered. `false` for an
+    /// a quarter-hour straddling either edge is not covered. `false` for an
     /// empty or reversed interval.
     #[must_use]
     pub fn covers_interval(&self, start: Timestamp, end: Timestamp) -> bool {
-        start < end && self.end().is_none_or(|limit| end <= limit)
+        start < end
+            && self.covered_from.is_none_or(|from| from <= start)
+            && self.end().is_none_or(|limit| end <= limit)
     }
 }
 
@@ -833,6 +876,7 @@ mod tests {
     use super::*;
     use crate::test_support::ts;
     use Eichfrist::{Jahre, Monate, Unbefristet};
+    use jiff::SignedDuration;
 
     fn last(frist: impl Into<Eichfrist>, beginn: Fristbeginn) -> Option<Date> {
         Gueltigkeit::new(frist, beginn).unwrap().last_day()
@@ -1102,6 +1146,28 @@ mod tests {
         // An early end still wins.
         let both = checked.ended_early(ts("2033-01-01T00:00:00Z"));
         assert_eq!(both.end(), Some(ts("2033-01-01T00:00:00Z")));
+    }
+
+    /// A recorded check ends the cover whatever is recorded after it.
+    #[test]
+    fn a_second_application_does_not_erase_a_check() {
+        let g = Gueltigkeit::new(
+            Messgeraet::ElektronischerZaehler,
+            Fristbeginn::Kennzeichnungsjahr(2026),
+        )
+        .unwrap();
+        let (a, b) = (date(2034, 6, 1), date(2034, 7, 1));
+        let (first, second) = (ts("2035-02-15T09:00:00Z"), ts("2035-03-15T09:00:00Z"));
+        for g in [
+            g.with_application(a, Some(first)).with_application(b, None),
+            g.with_application(b, None).with_application(a, Some(first)),
+            g.with_application(a, Some(first))
+                .with_application(b, Some(second)),
+            g.with_application(b, Some(second))
+                .with_application(a, Some(first)),
+        ] {
+            assert_eq!(g.end(), Some(first));
+        }
     }
 
     #[test]
@@ -1490,5 +1556,66 @@ mod tests {
             Gueltigkeit::new(Jahre(8), Fristbeginn::Eichung(date(1800, 1, 1))),
             Err(EichfristError::Calendar)
         );
+    }
+
+    /// § 38 lengthens the cover; a check inside the Eichfrist cannot shorten it.
+    #[test]
+    fn a_check_before_the_end_does_not_shorten_the_eichfrist() {
+        let g = Gueltigkeit::new(Jahre(8), Fristbeginn::Eichung(date(2026, 3, 15))).unwrap();
+        let at = |d: Date| DayBoundary::Strom.day(d).unwrap().start();
+        let early = g.with_application(date(2034, 3, 1), Some(at(date(2034, 6, 1))));
+        assert_eq!(early.end(), g.end());
+        let late = g.with_application(date(2034, 3, 1), Some(at(date(2035, 2, 1))));
+        assert_eq!(late.end(), Some(at(date(2035, 2, 1))));
+        assert_eq!(
+            g.with_application(date(2034, 3, 1), None).end(),
+            None,
+            "covered until checked"
+        );
+    }
+
+    /// Nothing is covered before the Eichung, nor in the lapse before a Nacheichung.
+    #[test]
+    fn cover_starts_with_the_eichung() {
+        let first = |b: Fristbeginn| {
+            let g = Gueltigkeit::new(Jahre(8), b).unwrap();
+            let from = g.covered_from().unwrap();
+            assert!(g.covers(from));
+            assert!(!g.covers(from - SignedDuration::from_nanos(1)));
+            let quarter = SignedDuration::from_mins(15);
+            assert!(g.covers_interval(from, from + quarter));
+            assert!(!g.covers_interval(from - quarter, from));
+            assert!(!g.covers_interval(from - SignedDuration::from_mins(5), from + quarter));
+            DayBoundary::Strom.day_of(from).unwrap()
+        };
+        assert_eq!(
+            first(Fristbeginn::Eichung(date(2026, 3, 15))),
+            date(2026, 3, 15)
+        );
+        assert_eq!(
+            first(Fristbeginn::Inverkehrbringen(date(2026, 3, 15))),
+            date(2026, 3, 15)
+        );
+        assert_eq!(
+            first(Fristbeginn::Kennzeichnungsjahr(2026)),
+            date(2026, 1, 1)
+        );
+        for ungenutzt in [false, true] {
+            assert_eq!(
+                first(Fristbeginn::Nacheichung {
+                    eichung: date(2037, 5, 1),
+                    bisheriges_ende: date(2034, 12, 31),
+                    ungenutzt,
+                }),
+                date(2037, 5, 1)
+            );
+        }
+        let unlimited = Gueltigkeit::new(
+            Eichfrist::Unbefristet,
+            Fristbeginn::Eichung(date(2026, 1, 1)),
+        )
+        .unwrap();
+        assert_eq!(unlimited.covered_from(), None);
+        assert!(unlimited.covers_day(date(2020, 1, 1)));
     }
 }

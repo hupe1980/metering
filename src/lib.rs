@@ -35,7 +35,7 @@
 //! ```
 //!
 //! **Validate, then substitute** — a missing quarter-hour is an error finding,
-//! and a gap up to 2 h is interpolated between validated measured values:
+//! and a gap of at most 7 is interpolated between validated measured values:
 //!
 //! ```rust
 //! use metering::prelude::*;
@@ -93,7 +93,7 @@
 //! |---|---|
 //! | Series, time, IDs | [`series`] (intervals, [`Series`], readings, resampling), [`time`] (calendar, holidays, resolution), [`ids`] (MaLo, MeLo, NeLo, LoBü, EIC, BDEW codes, OBIS) |
 //! | VEE | [`vee`] — validation and grading, substitute values, Messtyp, Eichfrist |
-//! | Billing | [`billing`] — aggregation, Zählzeiten, reactive energy, imbalance, losses, forecast |
+//! | Billing | [`billing`] — aggregation, the capacity split from 2029, Zählzeiten, reactive energy, imbalance, losses, forecast |
 //! | SLP | [`slp`] — `strom` (BDEW SLP), `gas` (SigLinDe) |
 //! | Gas, heat | [`gas`] (DVGW G 685 conversion), [`heat`] (HeizkostenV quantities and exact cost fractions) |
 //! | Grid | [`grid`] — § 14a EnWG, EN 50160, rollout |
@@ -194,6 +194,7 @@ mod published_prose {
     #[doc = include_str!("../site/content/docs/identifiers.md")]
     struct Identifiers;
     #[doc = include_str!("../site/content/docs/validation-and-substitution.md")]
+    #[doc = include_str!("../site/content/docs/eichfrist.md")]
     struct ValidationAndSubstitution;
     #[doc = include_str!("../site/content/docs/billing-quantities.md")]
     struct BillingQuantities;

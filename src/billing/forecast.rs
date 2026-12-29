@@ -20,12 +20,13 @@ use rust_decimal::Decimal;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
+use crate::ObisCode;
 use crate::precision::{
     FORECAST_ACCURACY_DP, FORECAST_ACCURACY_STRATEGY, FORECAST_DP, FORECAST_STRATEGY,
     SEASONAL_FACTOR_DP, SEASONAL_FACTOR_STRATEGY,
 };
 use crate::series::Series;
-use crate::series::interval::MeterInterval;
+use crate::series::interval::{MeterInterval, Unit};
 use crate::slp::strom::DynamicSlpProfile;
 use crate::time::calendar::DayBoundary;
 use crate::time::holiday::SlpCalendar;
@@ -59,6 +60,9 @@ pub enum ForecastError {
         /// Berlin calendar days the window spans.
         days: u32,
     },
+    /// The channel does not count kWh, or the prior year is of another channel.
+    #[error("{0} does not count this projection's kWh")]
+    Channel(ObisCode),
     /// Fewer than [`MIN_COVERAGE_PERCENT`] of the window's slots are billable.
     #[error("{billable} of {expected} slots are billable, below {MIN_COVERAGE_PERCENT} %")]
     Coverage {
@@ -130,6 +134,19 @@ pub struct AnnualForecast {
     pub projected_annual_kwh: Decimal,
 }
 
+/// Refuse a channel known to count something else than kWh, or something else
+/// than `like` counts; a series that names none is taken at the caller's word.
+fn require_kwh(series: &Series, like: Option<ObisCode>) -> Result<(), ForecastError> {
+    match series.channel() {
+        Some(c)
+            if c.unit() != Some(Unit::KiloWattHour) || like.is_some_and(|l| !l.counts_with(c)) =>
+        {
+            Err(ForecastError::Channel(c))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Project annual consumption from a partial year.
 ///
 /// The window is the run of whole calendar days (on the series'
@@ -139,14 +156,16 @@ pub struct AnnualForecast {
 ///
 /// With `prior_year`, the seasonal factor is the prior year's
 /// coverage-corrected daily rate over the same window one year earlier,
-/// divided by its rate over its whole span.
+/// divided by its rate over twelve months: the first twelve of the series
+/// that hold that window.
 ///
 /// # Errors
 ///
-/// [`ForecastError`] when the series is empty, coarser than a day, shorter
+/// [`ForecastError`] when a series counts another quantity than kWh, when the
+/// series is empty, coarser than a day, shorter
 /// than [`MIN_OBSERVATION_DAYS`], below [`MIN_COVERAGE_PERCENT`] (the
-/// observation or the prior year's shifted window), or when the prior year
-/// cannot support a factor.
+/// observation, or the prior year's shifted window or twelve months), or when
+/// the prior year cannot support a factor.
 ///
 /// ```rust
 /// use metering::billing::forecast::project_annual_consumption;
@@ -168,6 +187,10 @@ pub fn project_annual_consumption(
     series: &Series,
     prior_year: Option<&Series>,
 ) -> Result<AnnualForecast, ForecastError> {
+    require_kwh(series, None)?;
+    if let Some(prior) = prior_year {
+        require_kwh(prior, series.channel())?;
+    }
     let window = Window::of(series)?;
     if window.days < MIN_OBSERVATION_DAYS {
         return Err(ForecastError::TooShort { days: window.days });
@@ -207,7 +230,7 @@ pub fn project_annual_consumption(
     })
 }
 
-/// The prior year's rate over the shifted window ÷ its overall rate, both
+/// The prior year's rate over the shifted window ÷ its yearly rate, both
 /// coverage-corrected, rounded to [`SEASONAL_FACTOR_DP`].
 fn seasonal_factor(window: &Window, prior: &Series) -> Result<Decimal, ForecastError> {
     let boundary = prior.boundary();
@@ -225,7 +248,25 @@ fn seasonal_factor(window: &Window, prior: &Series) -> Result<Decimal, ForecastE
     )?;
     let in_window = shifted.measure(prior)?;
     in_window.require_coverage()?;
-    let reference = Window::of(prior)?.measure(prior)?;
+    // A factor is a share of a year, so the reference is one year, never the
+    // span the caller happened to deliver.
+    let year = jiff::Span::new().years(1);
+    let earliest = shifted
+        .last_day
+        .tomorrow()
+        .and_then(|d| d.checked_sub(year))
+        .map_err(|_| ForecastError::Calendar)?;
+    let first_day = Window::of(prior)?
+        .first_day
+        .min(shifted.first_day)
+        .max(earliest);
+    let last_day = first_day
+        .checked_add(year)
+        .and_then(Date::yesterday)
+        .map_err(|_| ForecastError::Calendar)?;
+    let reference =
+        Window::new(boundary, prior.resolution(), first_day, last_day)?.measure(prior)?;
+    reference.require_coverage()?;
 
     let window_rate = in_window.daily_rate()?;
     let reference_rate = reference.daily_rate()?;
@@ -407,7 +448,7 @@ pub struct SlpProjection {
 ///
 /// # Errors
 ///
-/// [`ForecastError`] when the series is empty, its resolution is not a
+/// [`ForecastError`] when the series counts another quantity than kWh, is empty, its resolution is not a
 /// quarter-hour multiple or a day, the profile lacks a value for a needed
 /// slot, or its observed sum is not positive.
 pub fn project_annual_slp(
@@ -415,6 +456,7 @@ pub fn project_annual_slp(
     profile: &DynamicSlpProfile,
     calendar: &SlpCalendar,
 ) -> Result<SlpProjection, ForecastError> {
+    require_kwh(series, None)?;
     let resolution = series.resolution();
     let weighable = match resolution {
         Resolution::Day => true,
@@ -498,6 +540,10 @@ pub enum AccuracyError {
     /// No billable actual slot has a forecast value.
     #[error("no billable actual slot has a forecast value")]
     NoOverlap,
+    /// The series are not on one resolution and day boundary, so their slots
+    /// are not the same quantities.
+    #[error("the series are not on one grid")]
+    Grid,
     /// The actual values are all zero.
     #[error("the actual values are all zero")]
     ZeroActual,
@@ -512,9 +558,18 @@ pub enum AccuracyError {
     Overflow,
 }
 
+fn same_grid(a: &Series, b: &Series) -> Result<(), AccuracyError> {
+    if a.resolution() == b.resolution() && a.boundary() == b.boundary() {
+        Ok(())
+    } else {
+        Err(AccuracyError::Grid)
+    }
+}
+
 /// Absolute errors of `forecast` against the billable slots of `actual`:
 /// `(Σ|A − F|, Σ|A|, n)`.
 fn errors(actual: &Series, forecast: &Series) -> Result<(Decimal, Decimal, u32), AccuracyError> {
+    same_grid(actual, forecast)?;
     let mut abs_error = Decimal::ZERO;
     let mut abs_actual = Decimal::ZERO;
     let mut n = 0u32;
@@ -547,6 +602,7 @@ fn errors(actual: &Series, forecast: &Series) -> Result<(Decimal, Decimal, u32),
 ///
 /// # Errors
 ///
+/// [`AccuracyError::Grid`] when the two are not on one grid,
 /// [`AccuracyError::NoOverlap`] when no slot pairs up,
 /// [`AccuracyError::ZeroActual`] when every actual is zero.
 pub fn wape(actual: &Series, forecast: &Series) -> Result<Decimal, AccuracyError> {
@@ -573,7 +629,7 @@ pub fn wape(actual: &Series, forecast: &Series) -> Result<Decimal, AccuracyError
 ///
 /// # Errors
 ///
-/// [`AccuracyError`] when no actual slot pairs with the forecast, when no
+/// [`AccuracyError`] when the three are not on one grid, when no actual slot pairs with the forecast, when no
 /// history slot has a value one week earlier, or when the baseline's error is
 /// zero.
 pub fn mase(
@@ -581,6 +637,7 @@ pub fn mase(
     actual: &Series,
     forecast: &Series,
 ) -> Result<Decimal, AccuracyError> {
+    same_grid(history, actual)?;
     let (abs_error, _, n) = errors(actual, forecast)?;
 
     let mut naive = Decimal::ZERO;
@@ -834,12 +891,51 @@ mod tests {
     /// not move a flat reference off 1.
     #[test]
     fn a_gap_in_the_prior_window_does_not_move_the_factor() {
-        let mut prior = days_with(date(2025, 1, 1), 60, |_| dec!(1));
+        let mut prior = days_with(date(2025, 1, 1), 365, |_| dec!(1));
         prior.drain(96..192);
         let f =
             project_annual_consumption(&flat(date(2026, 1, 1), 14, dec!(1)), Some(&series(prior)))
                 .unwrap();
         assert_eq!(f.seasonal_factor, Some(Decimal::ONE));
+    }
+
+    /// The factor is a share of a year. A prior series that is not one is
+    /// refused, and a longer one is cut to the twelve months of the window.
+    #[test]
+    fn the_seasonal_reference_is_one_year() {
+        let observed = flat(date(2026, 1, 5), 14, dec!(2));
+        let january_heavy = |days| {
+            series(days_with(date(2025, 1, 1), days, |d| {
+                if d < 31 { dec!(2) } else { dec!(1) }
+            }))
+        };
+        assert!(matches!(
+            project_annual_consumption(&observed, Some(&january_heavy(31))),
+            Err(ForecastError::Coverage { .. })
+        ));
+        let factor = |prior: &Series| {
+            project_annual_consumption(&observed, Some(prior))
+                .unwrap()
+                .seasonal_factor
+        };
+        // 2 ÷ ((31 × 2 + 334) ÷ 365).
+        assert_eq!(factor(&january_heavy(365)), Some(dec!(1.8434)));
+        assert_eq!(factor(&january_heavy(600)), Some(dec!(1.8434)));
+        // The window at the end of the twelve months.
+        let to_january = series(days_with(date(2024, 1, 19), 366, |d| {
+            if d >= 348 { dec!(2) } else { dec!(1) }
+        }));
+        // 2 ÷ ((18 × 2 + 348) ÷ 366).
+        assert_eq!(factor(&to_january), Some(dec!(1.9063)));
+    }
+
+    #[test]
+    fn accuracy_needs_one_grid() {
+        let quarters = flat(date(2026, 1, 1), 1, dec!(1));
+        let hours = crate::series::resample::resample(&quarters, Resolution::Hour).unwrap();
+        assert_eq!(wape(&quarters, &hours), Err(AccuracyError::Grid));
+        assert_eq!(wape(&hours, &quarters), Err(AccuracyError::Grid));
+        assert_eq!(mase(&hours, &quarters, &quarters), Err(AccuracyError::Grid));
     }
 
     #[test]

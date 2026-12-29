@@ -209,3 +209,30 @@ fn llms_txt_lists_every_guide() {
         "add these guides to site/static/llms.txt: {missing:?}"
     );
 }
+
+/// StromNEV ends with 2028. A file that cites it names the constant that says
+/// so, or a reader in 2029 takes a lapsed basis for a current one.
+#[test]
+fn every_stromnev_citation_names_its_end_date() {
+    let lapsed: Vec<String> = super::src_files()
+        .into_iter()
+        .filter(|(_, text)| cites_stromnev_undated(text))
+        .map(|(name, _)| name)
+        .collect();
+    assert!(
+        lapsed.is_empty(),
+        "these files cite StromNEV without `STROMNEV_AUSSERKRAFT`: {lapsed:?}"
+    );
+}
+
+fn cites_stromnev_undated(text: &str) -> bool {
+    text.contains("StromNEV") && !text.contains("STROMNEV_AUSSERKRAFT")
+}
+
+#[test]
+fn an_undated_stromnev_citation_is_caught() {
+    assert!(cites_stromnev_undated("/// § 17 Abs. 2 StromNEV"));
+    assert!(!cites_stromnev_undated(
+        "/// § 17 Abs. 2 StromNEV, up to [`STROMNEV_AUSSERKRAFT`]"
+    ));
+}

@@ -20,7 +20,7 @@ use rust_decimal::Decimal;
 ///
 /// let l = NetworkLosses::new(dec!(1_000_000), dec!(955_000)).unwrap();
 /// assert_eq!(l.verlust_kwh(), dec!(45_000));
-/// assert_eq!(l.verlust_prozent(), Some(dec!(4.50)));
+/// assert_eq!(l.verlust_pct(), Some(dec!(4.50)));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -69,7 +69,7 @@ impl NetworkLosses {
     /// [`PERCENT_DP`](crate::precision::PERCENT_DP) places. `None` when
     /// nothing was fed in or on overflow.
     #[must_use]
-    pub fn verlust_prozent(&self) -> Option<Decimal> {
+    pub fn verlust_pct(&self) -> Option<Decimal> {
         if self.einspeisung_kwh <= Decimal::ZERO {
             return None;
         }
@@ -94,14 +94,14 @@ mod tests {
     fn a_typical_distribution_grid_shows_single_digit_losses() {
         let l = NetworkLosses::new(dec!(1_000_000), dec!(955_000)).unwrap();
         assert_eq!(l.verlust_kwh(), dec!(45_000));
-        assert_eq!(l.verlust_prozent(), Some(dec!(4.50)));
+        assert_eq!(l.verlust_pct(), Some(dec!(4.50)));
     }
 
     #[test]
     fn negative_balance_signals_a_metering_coverage_gap() {
         let l = NetworkLosses::new(dec!(100), dec!(120)).unwrap();
         assert_eq!(l.verlust_kwh(), dec!(-20));
-        assert_eq!(l.verlust_prozent(), Some(dec!(-20.00)));
+        assert_eq!(l.verlust_pct(), Some(dec!(-20.00)));
     }
 
     #[test]
@@ -109,7 +109,7 @@ mod tests {
         assert_eq!(
             NetworkLosses::new(Decimal::ZERO, dec!(10))
                 .unwrap()
-                .verlust_prozent(),
+                .verlust_pct(),
             None
         );
         assert_eq!(NetworkLosses::new(Decimal::MIN, Decimal::MAX), None);

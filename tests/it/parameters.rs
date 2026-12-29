@@ -71,7 +71,7 @@ fn parameter_types_have_no_default() {
 fn the_default_floor_edition_is_bk6_22_300() {
     assert_eq!(Para14aConfig::default(), Para14aConfig::bk6_22_300());
     assert_eq!(
-        Para14aConfig::default().parameters().gueltig_ab,
+        Para14aConfig::default().parameters().valid_from,
         metering::jiff::civil::date(2024, 1, 1)
     );
 }

@@ -110,7 +110,7 @@ proptest! {
         let series = qh(measured);
         let rules = Rules::strom(base_day(), ts("2027-01-01T00:00Z"), None);
         let report = validate(&series, &rules);
-        let policy = Policy::metering_code(metering::Sparte::Strom, Bundesland::Be, SubstitutionReason::CommunicationFailure)
+        let policy = Policy::metering_code(Bundesland::Be, SubstitutionReason::CommunicationFailure)
             .short(SignedDuration::from_hours(short_hours));
         let filled = substitute(&series, &report, &policy).unwrap();
 
@@ -150,7 +150,7 @@ proptest! {
     ) {
         let series = qh(measured);
         let report = validate(&series, &Rules::strom(base_day(), ts("2027-01-01T00:00Z"), None));
-        let policy = Policy::metering_code(metering::Sparte::Strom, Bundesland::Be, SubstitutionReason::CommunicationFailure)
+        let policy = Policy::metering_code(Bundesland::Be, SubstitutionReason::CommunicationFailure)
             .short(SignedDuration::from_hours(24));
         let filled = substitute(&series, &report, &policy).unwrap();
         for s in filled.substitutes.iter().filter(|s| s.method == Method::Interpolation) {
@@ -207,7 +207,7 @@ proptest! {
             &metering::billing::zaehlzeit::Quarter::ALL,
         )
         .unwrap();
-        let split = zzd.split_energy(&series).unwrap();
+        let split = zzd.split_energy(&qh(series.clone())).unwrap();
         let period = aggregate(&qh(series.clone()), base_day()).unwrap();
 
         let rest: Decimal = split
@@ -582,8 +582,8 @@ proptest! {
     ) {
         let l = NetworkLosses::new(einspeisung, entnahme).unwrap();
         prop_assert_eq!(l.verlust_kwh(), einspeisung - entnahme);
-        prop_assert_eq!(l.verlust_prozent().is_some(), einspeisung > Decimal::ZERO);
-        if let Some(pct) = l.verlust_prozent() {
+        prop_assert_eq!(l.verlust_pct().is_some(), einspeisung > Decimal::ZERO);
+        if let Some(pct) = l.verlust_pct() {
             prop_assert_eq!(pct.is_sign_negative(), l.verlust_kwh().is_sign_negative());
         }
     }
@@ -766,7 +766,7 @@ proptest! {
                 }
             })
             .collect();
-        let report = assess_en50160(&series, &En50160Limits::LOW_VOLTAGE);
+        let report = assess_en50160(&series, &En50160Limits::LOW_VOLTAGE).unwrap();
 
         let samples: u32 = report.weeks.iter().map(|w| w.phases[0].voltage_band.samples).sum();
         prop_assert_eq!(samples as usize, series.len());
@@ -803,10 +803,10 @@ proptest! {
             .and_then(|p| p.plus(Phase::L3, z))
             .unwrap();
 
-        let base = build(a, b, c).unbalance_kva();
+        let base = build(a, b, c).unbalance_kva().unwrap();
         prop_assert!(base >= Decimal::ZERO);
         for (x, y, z) in [(a, c, b), (b, a, c), (b, c, a), (c, a, b), (c, b, a)] {
-            prop_assert_eq!(build(x, y, z).unbalance_kva(), base, "phase order");
+            prop_assert_eq!(build(x, y, z).unbalance_kva(), Some(base), "phase order");
         }
         prop_assert_eq!(base.is_zero(), a == b && b == c);
         prop_assert_eq!(
@@ -815,7 +815,7 @@ proptest! {
         );
         prop_assert_eq!(
             build(a, b, c).excess_kva(None),
-            (base - metering::grid::power_quality::UNSYMMETRIE_LIMIT_KVA).max(Decimal::ZERO),
+            Some((base - metering::grid::power_quality::UNSYMMETRIE_LIMIT_KVA).max(Decimal::ZERO)),
         );
     }
 }
@@ -833,6 +833,7 @@ proptest! {
             (
                 (0usize..metering::grid::para14a::SteuVeFallgruppe::ALL.len()),
                 (4_300i64..60_000).prop_map(|n| Decimal::new(n, 3)),
+                prop::option::of(0u32..3),
             ),
             1..12,
         ),
@@ -842,7 +843,7 @@ proptest! {
         let cfg = Para14aConfig::bk6_22_300();
         let set: Vec<Anlage> = devices
             .iter()
-            .map(|(g, kw)| Anlage::new(F::ALL[*g], *kw))
+            .map(|(g, kw, betreiber)| Anlage { betreiber: *betreiber, ..Anlage::new(F::ALL[*g], *kw) })
             .collect();
         let floor = mindestleistung_ems(&set, &cfg).expect("every Anlage exceeds 4,2 kW");
         prop_assert!(floor.kw() >= metering::grid::para14a::MINDESTLEISTUNG_KW, "{floor}");
@@ -1069,19 +1070,22 @@ proptest! {
     /// nothing falls out.
     #[test]
     fn a_directional_split_partitions_the_series(series in arb_series(0..96)) {
-        let codes = ["1-0:1.8.0", "1-0:2.8.0", "1-0:3.8.0"];
+        let codes = [Some("1-0:1.8.0"), Some("1-0:2.8.0"), None];
         let tagged: Vec<MeterInterval> = series
             .iter()
             .enumerate()
-            .map(|(i, iv)| iv.clone().with_obis(codes[i % 3].parse().unwrap()))
+            .map(|(i, iv)| match codes[i % 3] {
+                Some(code) => iv.clone().with_obis(code.parse().unwrap()),
+                None => iv.clone(),
+            })
             .collect();
 
-        let split = sum_by_direction(&tagged);
-        prop_assert_eq!(split.total(), tagged.iter().map(|iv| iv.value()).sum::<Decimal>());
-        prop_assert_eq!(split.net(), split.import - split.export);
+        let split = sum_by_direction(&tagged).unwrap();
+        prop_assert_eq!(split.total(), Some(tagged.iter().map(|iv| iv.value()).sum::<Decimal>()));
+        prop_assert_eq!(split.net(), Some(split.import - split.export));
 
         // Untagged intervals are undirected, never silently dropped.
-        let untagged = sum_by_direction(&series);
+        let untagged = sum_by_direction(&series).unwrap();
         prop_assert_eq!(untagged.import, Decimal::ZERO);
         prop_assert_eq!(untagged.export, Decimal::ZERO);
         prop_assert_eq!(untagged.undirected, series.iter().map(|iv| iv.value()).sum::<Decimal>());

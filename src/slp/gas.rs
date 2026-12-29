@@ -286,9 +286,27 @@ pub fn allocation_temperature(
 /// Feiertag takes the Sunday factor ([`for_date`](Self::for_date)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "RawWeekdayFactors"))]
 pub struct WeekdayFactors {
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal_array"))]
     factors: [Decimal; 7],
+}
+
+/// The wire form of [`WeekdayFactors`], checked on the way in.
+#[cfg(feature = "serde")]
+#[derive(Deserialize)]
+struct RawWeekdayFactors {
+    #[serde(with = "crate::wire::decimal_array")]
+    factors: [Decimal; 7],
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<RawWeekdayFactors> for WeekdayFactors {
+    type Error = &'static str;
+
+    fn try_from(raw: RawWeekdayFactors) -> Result<Self, Self::Error> {
+        Self::new(raw.factors).ok_or("weekday factors are not negative and sum to 7")
+    }
 }
 
 impl WeekdayFactors {
@@ -299,10 +317,17 @@ impl WeekdayFactors {
 
     /// Factors for Monday through Sunday.
     ///
-    /// `None` unless they sum to exactly 7.
+    /// `None` unless none is negative and they sum to exactly 7.
     #[must_use]
     pub fn new(factors: [Decimal; 7]) -> Option<Self> {
-        let sum: Decimal = factors.iter().copied().sum();
+        let mut sum = Decimal::ZERO;
+        for f in factors {
+            // Above 7 the rest cannot bring the sum back, so it stays small.
+            if f < Decimal::ZERO || sum > Decimal::from(7u32) {
+                return None;
+            }
+            sum = sum.checked_add(f)?;
+        }
         (sum == Decimal::from(7u32)).then_some(Self { factors })
     }
 
@@ -568,6 +593,25 @@ mod tests {
             WeekdayFactors::new([dec!(1.1); 7]).is_none(),
             "7.7 is not a standard week"
         );
+        assert!(WeekdayFactors::new([Decimal::MAX; 7]).is_none());
+        let [one, two] = [Decimal::ONE, Decimal::TWO];
+        assert!(
+            WeekdayFactors::new([-one, two, two, one, one, one, one]).is_none(),
+            "a day consumes, it does not give back"
+        );
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn weekday_factors_are_checked_on_the_wire() {
+        let json = serde_json::to_string(&WeekdayFactors::NONE).unwrap();
+        assert_eq!(
+            serde_json::from_str::<WeekdayFactors>(&json).unwrap(),
+            WeekdayFactors::NONE
+        );
+        let off = json.replacen("\"1\"", "\"2\"", 1);
+        assert_ne!(off, json);
+        assert!(serde_json::from_str::<WeekdayFactors>(&off).is_err());
     }
 
     /// Feiertage take the Sunday factor — nationwide by default, or the

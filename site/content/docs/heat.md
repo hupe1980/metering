@@ -1,9 +1,10 @@
 +++
 title = "Heating and hot-water cost shares (HeizkostenV)"
-description = "HeizkostenV in Rust: exact heating and hot-water cost shares for a Heizkostenabrechnung, split into Verbrauchskosten and Grundkosten, monthly consumption information, warm-water heat, the 25 % estimation limit and the § 12 3 % reduction rights."
-weight = 9
+description = "Exact heating and hot-water cost shares under HeizkostenV: Verbrauchs- and Grundkosten, monthly information, estimates and the § 12 reduction of 3 %."
+weight = 10
 [extra]
 group = "Tasks"
+seo_title = "HeizkostenV cost shares for a Heizkostenabrechnung in Rust"
 +++
 
 Use `heat::heizkosten::cost_shares` to calculate each user’s fraction of one
@@ -45,7 +46,7 @@ let series = Series::new(Resolution::Day, DayBoundary::Strom, days).unwrap();
 let info = verbrauchsinformation(&series, Erfassung::Waermemenge, 2026, 3).unwrap();
 let march = info.monat.unwrap();
 assert_eq!(march.kwh, dec!(310));
-assert!(march.vollstaendig);
+assert!(march.complete);
 assert_eq!(info.vormonat.unwrap().kwh, dec!(280));
 assert!(info.vorjahresmonat.is_none()); // not recorded
 ```
@@ -226,13 +227,16 @@ assert_eq!(cited, ["HeizkostenV § 12 Abs. 1 Satz 2", "HeizkostenV § 12 Abs. 1 
 # Ok::<(), metering::heat::heizkosten::ReductionError>(())
 ```
 
-The statute leaves these to you: whether the two rights add up, whether a
-breach on some days of the period reduces the whole bill, the other § 6a duties,
-and owners in a Wohnungseigentümergemeinschaft (§ 12 Abs. 1 Satz 4). Among the
-§ 6a duties, Abs. 1 Nr. 1 (quarterly on request, otherwise at least twice a
-year, for periods from 1 December 2021) is not judged: from January 2022 the
-monthly duty of Nr. 2 covers it, so it can matter only in December 2021 or in a
-`partly_served` month, where "twice a year" has no answer. A device
-that is remotely readable but cannot be connected to a Smart-Meter-Gateway
-(§ 5 Abs. 2 Satz 3, Abs. 4) is no ground for the Satz 2 right.
+Not judged:
+
+- whether the two rights add up, and whether a breach on some days of the period
+  reduces the whole bill;
+- the other § 6a duties. The quarterly or half-yearly information of Abs. 1
+  Nr. 1 can matter only in December 2021 or a `partly_served` month: from
+  January 2022 the monthly duty covers it;
+- owners in a Wohnungseigentümergemeinschaft (§ 12 Abs. 1 Satz 4).
+
+A device that is remotely readable but cannot be connected to a
+Smart-Meter-Gateway (§ 5 Abs. 2 Satz 3, Abs. 4) is no ground for the Satz 2 right.
+
 [§ 5 HeizkostenV](https://www.buzer.de/5_HeizkostenV.htm) · [§ 6a HeizkostenV](https://www.buzer.de/6a_HeizkostenV.htm) · [§ 12 HeizkostenV](https://www.buzer.de/12_HeizkostenV.htm)

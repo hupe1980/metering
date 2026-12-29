@@ -48,6 +48,17 @@ pub enum BacktestError {
         /// Span end.
         to: Timestamp,
     },
+    /// The span leaves the period of the rules, so its gap would not be seen.
+    #[error("the span {from}..{to} lies outside the period of the rules")]
+    OutsidePeriod {
+        /// Span start.
+        from: Timestamp,
+        /// Span end.
+        to: Timestamp,
+    },
+    /// The arithmetic left the `Decimal` range.
+    #[error("the backtest left the decimal range")]
+    Overflow,
     /// Two spans overlap; each is evaluated on its own and must hide its own slots.
     #[error("the span starting {0} overlaps the previous one")]
     Overlap(Timestamp),
@@ -61,8 +72,8 @@ pub enum BacktestError {
 
 /// Hide each span of measured values in turn, fill it with `policy`, and compare.
 ///
-/// `series` holds the measured truth; `rules` validate the masked series (its
-/// period must cover the spans). Each span is evaluated on its own, against
+/// `series` holds the measured truth; `rules` validate the masked series, and their
+/// period covers the spans. Each span is evaluated on its own, against
 /// the full series, so spans never take each other's references. Run two
 /// policies over the same spans to compare them: the FNN chain of
 /// [`Policy::strom`] against the MeteringCode chain, or one chain with another
@@ -95,7 +106,8 @@ pub enum BacktestError {
 /// # Errors
 ///
 /// [`BacktestError`] for a span that is empty, off the grid, overlapping
-/// another, or covering a slot without a measured value.
+/// another, outside the period of `rules`, or covering a slot without a
+/// measured value.
 pub fn backtest(
     series: &Series,
     rules: &Rules,
@@ -103,7 +115,11 @@ pub fn backtest(
     spans: &[(Timestamp, Timestamp)],
 ) -> Result<Vec<Masked>, BacktestError> {
     let (boundary, resolution) = (series.boundary(), series.resolution());
-    let mut previous_end: Option<Timestamp> = None;
+    let mut ordered = spans.to_vec();
+    ordered.sort_unstable();
+    if let Some(w) = ordered.windows(2).find(|w| w[1].0 < w[0].1) {
+        return Err(BacktestError::Overlap(w[1].0));
+    }
     let mut checked = Vec::with_capacity(spans.len());
     for &(from, to) in spans {
         let grid: Vec<_> = slots(boundary, resolution, from, to).collect();
@@ -113,17 +129,18 @@ pub fn backtest(
         if from >= to || first.start() != from || last.end() != to {
             return Err(BacktestError::OffGrid { from, to });
         }
-        if previous_end.is_some_and(|end| from < end) {
-            return Err(BacktestError::Overlap(from));
+        if from < rules.period().start() || to > rules.period().end() {
+            return Err(BacktestError::OutsidePeriod { from, to });
         }
-        previous_end = Some(previous_end.map_or(to, |end| end.max(to)));
         let mut hidden = Decimal::ZERO;
         for slot in &grid {
             let known = series
                 .get(slot.start())
                 .filter(|iv| iv.to() == slot.end() && is_actual(iv.quality()))
                 .ok_or(BacktestError::Unknown(slot.start()))?;
-            hidden += known.value();
+            hidden = hidden
+                .checked_add(known.value())
+                .ok_or(BacktestError::Overflow)?;
         }
         checked.push((from, to, hidden));
     }
@@ -142,6 +159,7 @@ pub fn backtest(
             let refusal = out
                 .refusals
                 .iter()
+                .filter(|r| !r.reason.is_anchor())
                 .find(|r| r.from < to && r.to > from)
                 .map(|r| r.reason);
             let mut methods = Vec::new();
@@ -154,9 +172,13 @@ pub fn backtest(
                 if !methods.contains(&s.method) {
                     methods.push(s.method);
                 }
-                filled += s.value;
+                filled = filled.checked_add(s.value).ok_or(BacktestError::Overflow)?;
                 if let Some(truth) = series.get(s.from) {
-                    worst = worst.max((s.value - truth.value()).abs());
+                    let error = s
+                        .value
+                        .checked_sub(truth.value())
+                        .ok_or(BacktestError::Overflow)?;
+                    worst = worst.max(error.abs());
                 }
             }
             let complete = refusal.is_none();

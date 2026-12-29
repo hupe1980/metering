@@ -182,6 +182,8 @@ references:
     fetch law enfg.pdf 'https://www.gesetze-im-internet.de/enfg/EnFG.pdf'
     fetch law bgbl-2025-i-347-enwg-novelle-20251222.pdf \
         'https://www.recht.bund.de/bgbl/1/2025/347/regelungstext.pdf?__blob=publicationFile&v=2'
+    fetch law bgbl-2026-i-426-eeg-novelle-20261223.pdf \
+        'https://www.recht.bund.de/bgbl/1/2026/426/regelungstext.pdf?__blob=publicationFile&v=2'
     # bnetza/ — the Festlegungen the repealed ordinances left behind
     fetch bnetza bk7-24-01-008-gabi-gas-2-1-beschluss.pdf \
         'https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK7-GZ/2024/BK7-24-0008/Anlagen/BK7-24-01-0008_Beschluss_DL_BF.pdf?__blob=publicationFile&v=5'
@@ -201,6 +203,9 @@ references:
         'https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-210/BK6-24-210-1/Aenderungsfassung/BK6-24-210-1_Beschluss_vom_20261216.pdf'
     fetch bnetza bk6-24-210-1-gpke-teil1-lesefassung.pdf \
         'https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-210/BK6-24-210-1/Lesefassung/BK6-24-210-1_GPKE_1_Lesefassung.pdf'
+    # AgNes (GBK-25-01-1#3): the Netzentgeltsystematik from 01.01.2029
+    fetch bnetza gbk-25-01-1-3-agnes-20261222.pdf \
+        'https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/GBK-GZ/2025/GBK-25-01-1x3_AgNes/Downloads/FL-AgNes_DE_DL_BF.pdf?__blob=publicationFile&v=6'
     # edi-energy/ — the BDEW catalogue, one file per fileId
     fetch edi-energy codeliste-obis-kennzahlen-und-medien-2.5c.pdf \
         'https://www.bdew-mako.de/api/downloadFile/11918'
@@ -248,6 +253,8 @@ references:
         'https://www.bundesnetzagentur.de/DE/Beschlusskammern/_SharedDocs/Mitteilungen_zu_BK6_16_200_BK7_16_142_/Mitteilung_Nr_2/Anlage_1_Anwendungshilfe_MaLo_ID.pdf?__blob=publicationFile&v=1'
     fetch bdew bdew-awh-eic-vergabe-v1.0-20171218.pdf \
         'https://bdew-codes.de/Content/Files/EIC/Awh_20171218_EIC-Vergabe_V1-0.pdf'
+    fetch bdew bdew-awh-anschluss-steuve-20250808.pdf \
+        'https://www.bdew.de/media/documents/20250808_BDEW_AWH_Empfehlungen_Anschluss_steuerbare_Verbrauchseinrichtungen.pdf'
     # The EDI@Energy Anwendungshilfe carries the worked § 42b formulas.
     fetch edi-energy awh-berechnungsformeln-solarpaket-1-v1.1.pdf \
         'https://www.bdew-mako.de/api/downloadFile/11113'

@@ -54,11 +54,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Fristenkalender::default(),
         SubstitutionReason::CommunicationFailure,
     );
-    let metering_code = Policy::metering_code(
-        Sparte::Strom,
-        Bundesland::By,
-        SubstitutionReason::CommunicationFailure,
-    );
+    let metering_code =
+        Policy::metering_code(Bundesland::By, SubstitutionReason::CommunicationFailure);
 
     println!(
         "{:>8} {:>16} {:>14} {:>14} {:>9}",

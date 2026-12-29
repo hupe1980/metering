@@ -21,10 +21,9 @@ A report is welcome for:
 
 ## Threat model
 
-`metering` is a pure library: no `unsafe` (`#![forbid(unsafe_code)]` in every
-crate of the workspace), no I/O, no network, no clock, no global state. Its
-results decide what is billed, so the asset it protects is **integrity**: a
-number a caller hands on as settled.
+`metering` is a pure library: no `unsafe` (`#![forbid(unsafe_code)]`), no I/O,
+no network, no clock, no global state. Its results decide what is billed, so
+the asset it protects is **integrity**: a number a caller hands on as settled.
 
 | Threat | Control |
 |---|---|

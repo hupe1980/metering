@@ -348,9 +348,7 @@ impl Series {
         }
 
         if let (Some(expected), Some(channel)) = (direction, self.channel())
-            && (channel.unit() != Some(Unit::KiloWattHour)
-                || channel.direction() != Some(expected)
-                || channel.is_fehlerregister())
+            && !channel.is_active_energy(expected)
         {
             return Err(QuarterError::WrongChannel {
                 at: from,

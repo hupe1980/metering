@@ -133,8 +133,22 @@ pub(crate) mod iso_date {
     ) -> Result<Date, D::Error> {
         deserializer.deserialize_str(super::TextVisitor {
             expecting: "an ISO 8601 date as a string, such as \"2026-06-01\"",
-            parse: |text| text.parse().map_err(|e: jiff::Error| e.to_string()),
+            parse,
         })
+    }
+
+    /// `YYYY-MM-DD` only: `jiff` also reads a date out of a date-time and drops
+    /// the time, which may lie on another day.
+    pub(crate) fn parse(text: &str) -> Result<Date, String> {
+        let shape = text.len() == 10
+            && text.bytes().enumerate().all(|(i, b)| match i {
+                4 | 7 => b == b'-',
+                _ => b.is_ascii_digit(),
+            });
+        if !shape {
+            return Err(format!("{text:?} is not a date in the form 2026-06-01"));
+        }
+        text.parse().map_err(|e: jiff::Error| e.to_string())
     }
 
     #[derive(serde::Serialize, serde::Deserialize)]
@@ -232,8 +246,11 @@ pub(crate) mod decimal {
         }
 
         fn visit_str<E: de::Error>(self, value: &str) -> Result<Decimal, E> {
-            Decimal::from_str_exact(value)
-                .map_err(|_| E::invalid_value(de::Unexpected::Str(value), &self))
+            // `rust_decimal` skips digit separators; a quantity has none.
+            Some(value)
+                .filter(|v| !v.contains('_'))
+                .and_then(|v| Decimal::from_str_exact(v).ok())
+                .ok_or_else(|| E::invalid_value(de::Unexpected::Str(value), &self))
         }
     }
 
@@ -377,7 +394,7 @@ where
     de.deserialize_map(Entries(PhantomData))
 }
 
-/// [`decimal`] for a map of quantities.
+/// [`decimal`] for a map of quantities, refusing a repeated key.
 pub(crate) mod decimal_map {
     use super::decimal::Dec;
     use rust_decimal::Decimal;
@@ -391,7 +408,7 @@ pub(crate) mod decimal_map {
         serializer.collect_map(values.iter().map(|(key, &q)| (key, Dec(q))))
     }
 
-    pub(crate) fn deserialize_unique<'de, K: Deserialize<'de> + Ord, D: Deserializer<'de>>(
+    pub(crate) fn deserialize<'de, K: Deserialize<'de> + Ord, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<BTreeMap<K, Decimal>, D::Error> {
         Ok(super::unique_map(deserializer)?
@@ -399,20 +416,13 @@ pub(crate) mod decimal_map {
             .map(|(key, Dec(d))| (key, d))
             .collect())
     }
-
-    pub(crate) fn deserialize<'de, K: Deserialize<'de> + Ord, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<BTreeMap<K, Decimal>, D::Error> {
-        Ok(BTreeMap::<K, Dec>::deserialize(deserializer)?
-            .into_iter()
-            .map(|(key, d)| (key, d.0))
-            .collect())
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_leap_second;
+    use super::{decimal, is_leap_second, iso_date};
+    use serde::de::IntoDeserializer;
+    use serde::de::value::{Error, StrDeserializer};
 
     #[test]
     fn a_leap_second_is_found_in_both_forms_and_only_in_the_seconds() {
@@ -423,5 +433,29 @@ mod tests {
         assert!(!is_leap_second("2016-12-31T23:59Z"));
         assert!(!is_leap_second("2016-12-31T23:59:06Z"));
         assert!(!is_leap_second("2016-12-31"));
+    }
+
+    /// A time of day is not dropped and a digit separator not skipped.
+    #[test]
+    fn dates_and_quantities_have_one_spelling() {
+        assert_eq!(
+            iso_date::parse("2026-06-01"),
+            Ok(jiff::civil::date(2026, 6, 1))
+        );
+        for text in [
+            "2026-06-01T23:30:00",
+            "2026-06-01 23:30",
+            "20260601",
+            "2026-13-01",
+            " 2026-06-1",
+        ] {
+            assert!(iso_date::parse(text).is_err(), "{text}");
+        }
+        let quantity = |text: &'static str| {
+            let de: StrDeserializer<'_, Error> = text.into_deserializer();
+            decimal::deserialize(de)
+        };
+        assert_eq!(quantity("1000.5"), Ok(crate::dec!(1000.5)));
+        assert!(quantity("1_000.5").is_err());
     }
 }

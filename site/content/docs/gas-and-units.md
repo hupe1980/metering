@@ -1,9 +1,10 @@
 +++
 title = "Gas, units and load profiles"
-description = "m³ to kWh_Hs per DVGW G 685, the Zustandszahl, unit normalisation that refuses to guess, and the standard load profiles: BDEW SLP Strom and SigLinDe SLP Gas."
-weight = 8
+description = "Convert gas from m³ to kWh_Hs per DVGW G 685 with Brennwert and Zustandszahl, and use the standard load profiles SLP Strom and SigLinDe SLP Gas."
+weight = 9
 [extra]
 group = "Tasks"
+seo_title = "Gas m³ to kWh, Zustandszahl, SLP Strom and SigLinDe"
 +++
 
 ## m³ → kWh_Hs
@@ -74,14 +75,16 @@ assert!(normalize_to_kwh(dec!(1), "furlong", None, None).is_err());
 ## SLP Strom
 
 The BDEW profiles are **value tables** the operator loads — the 2025 revision
-(H25, G25, L25, P25, S25) or the 1999 VDEW profiles; the crate ships none. BDEW
+(H25, G25, L25, P25, S25; `insert`, twelve months) or the 1999 VDEW profiles
+(H0, G0–G6, L0–L2; `insert_season`, by `VdewSeason`, which changes on 21 March,
+15 May, 15 September and 1 November). The crate ships none. BDEW
 *Hinweise zu den aktualisierten Standardlastprofilen Strom* (17.03.2025):
 *"Jedem Netzbetreiber steht es weiterhin frei, bei der Bilanzierung auf die
 aktualisierten Profile aus dem Jahr 2025, die alten Profile aus dem Jahr 1999,
 eigene Profile oder eine Mischung der verschiedenen Optionen zurückzugreifen."*
 
 `DynamicSlpProfile::value_at(instant, &calendar)` resolves the Berlin
-quarter-hour, month, day type in the Land and Dynamisierung, and answers `None`
+quarter-hour, month or season, day type in the Land and Dynamisierung, and answers `None`
 when a table is missing.
 
 - **Day type** from `SlpCalendar`: 24 and 31 December take the Saturday

@@ -124,6 +124,10 @@ fn both_orders(samples: &[Sample]) -> (Vec<MeterInterval>, Vec<MeterInterval>) {
     (ordered, shuffled)
 }
 
+fn series(intervals: Vec<metering::MeterInterval>) -> Series {
+    Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, intervals).unwrap()
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
@@ -143,7 +147,7 @@ proptest! {
         let rules = Rules::strom(days, BASE + SignedDuration::from_hours(48), None);
         let (ra, rb) = (validate(&a, &rules), validate(&b, &rules));
         prop_assert_eq!(&ra, &rb);
-        let policy = Policy::metering_code(metering::Sparte::Strom, Bundesland::Be, SubstitutionReason::CommunicationFailure);
+        let policy = Policy::metering_code(Bundesland::Be, SubstitutionReason::CommunicationFailure);
         prop_assert_eq!(substitute(&a, &ra, &policy), substitute(&b, &rb, &policy));
         prop_assert_eq!(aggregate(&a, days), aggregate(&b, days));
         for target in [Resolution::Hour, Resolution::Day] {
@@ -164,7 +168,7 @@ proptest! {
             &metering::billing::zaehlzeit::Quarter::ALL,
         )
         .unwrap();
-        let (a, b) = (zzd.split_energy(&ordered).unwrap(), zzd.split_energy(&shuffled).unwrap());
+        let (a, b) = (zzd.split_energy(&series(ordered)).unwrap(), zzd.split_energy(&series(shuffled)).unwrap());
         prop_assert_eq!(&a.per_register, &b.per_register);
         let sorted = |v: &[metering::MeterInterval]| {
             let mut v = v.to_vec();

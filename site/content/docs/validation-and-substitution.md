@@ -1,10 +1,11 @@
 +++
 title = "Validation and substitution"
-description = "Plausibilisierung, Ersatzwertbildung and the Eichfrist: validation rules and grade, substitution after the VDE FNN chains for the Lastgang (MVE001–MVE015) and the register reading (MVE016–MVE029) with MSCONS codes, a backtest that measures substitutes against hidden values, and until when a meter's values may be billed (MessEV §§ 34, 35, Anlage 7)."
+description = "Validate a Lastgang and form Ersatzwerte after the VDE FNN chains (MVE and MVP ids) or MeteringCode 2006, with MSCONS codes and a backtest."
 weight = 6
 aliases = ["/docs/validation/", "/docs/substitute-values/"]
 [extra]
 group = "Tasks"
+seo_title = "Ersatzwertbildung and Plausibilisierung in Rust (VDE FNN)"
 +++
 
 1. `validate(&series, &rules)` → `Report`: findings, the rules that ran,
@@ -95,7 +96,7 @@ VDE-AR-N 4400. The first procedure that applies fills the gap:
 
 | Prio | `Procedure` | When | Fills with |
 |---|---|---|---|
-| 1 | `MVE001`, `MVE002` | `Policy::state(from, to, Stillgelegt \| Gesperrt)` | zero |
+| 1 | `MVE001`, `MVE002` | `Policy::state(from, to, Decommissioned \| Blocked)` | zero |
 | 3 | `MVE004`–`MVE007` | two register readings around the gap (`Policy::anchor`) | the rest energy over the weekday shape, or evenly |
 | 4 | `MVE008` | at most 7 missing quarter-hours, MSB values on both sides | linear interpolation |
 | 5.1 | `MVE009`–`MVE012` | one whole missing day | Einspeisegang: the day before or after; Lastgang: the same weekday a week before or after, unless either day is a holiday |
@@ -142,7 +143,7 @@ kept, an implausible one too: the Hinweis reclaims it and forms no substitute.
 | 3 | `MVE019` | `tariff_sum(registers)` | the sum of an iMS's multi-tariff registers at the instant, Fehlerregister included |
 | 3 | `MVE020`, `MVE021` | `tariff_advance(registers)` | an mME reading: the last one plus the advance of the tariff sum, else the next less it |
 | 4 | `MVE022`, `MVE023` | `load(lastgang)` | the last reading plus the Lastgang energy since, else the next less the energy until it |
-| 5 | `MVE024` | — | at most 7 missing readings between two (`short`), linearly by position |
+| 5 | `MVE024` | — | at most 7 missing readings between two (`short`), linearly |
 | 6.1 | `MVE025`, `MVE026` | — | the daily average of readings more than 90 and at most 366 days apart, per day |
 | 6.2 | `MVE027`, `MVE028` | `forecast(from, annual)` | the Jahresenergieprognose's daily share, per day |
 | 7 | `MVE029` | `new_plant()` | zero, for a new plant's first reading |
@@ -186,8 +187,10 @@ assert_eq!(filled.substitutes[0].value.round_dp(3), dec!(642.158));
   days is Prio 6.2.
 - **The Ermittlungszeitraum** runs from the anchor reading at most 366 days
   away from the gap, to the farthest reading inside it.
-- **Interpolation is by position**: the Hinweis's example divides October to
-  February into equal quarters though the months differ in length.
+- **Interpolation is by position where the instants are evenly spaced**: the
+  Hinweis's example divides October to February into equal quarters though the
+  months differ in length. Where the longest step is more than a quarter longer
+  than the shortest, the crate divides by time instead.
 - **Days are calendar days** of German time; 1 March to 1 April 2026 is 31
   days across the clock change, as the example counts.
 - **The forecast's share** of a day is that calendar year's forecast over its
@@ -213,8 +216,8 @@ the crate does not hold. `Procedure::method` says how each is reported;
 
 ### Gas: the MeteringCode chain
 
-`Policy::gas(land, reason)` — and `Policy::metering_code(sparte, land, reason)`
-for any Sparte — follows VDN MeteringCode 2006:
+`Policy::gas(land, reason)` follows VDN MeteringCode 2006;
+`Policy::metering_code(land, reason)` is the same chain for Strom:
 
 | Situation | Method | Strom | Gas |
 |---|---|---|---|
@@ -229,7 +232,8 @@ for any Sparte — follows VDN MeteringCode 2006:
   same line. Inclusive; `Policy::short` sets it.
 - **Comparable days**: the previous days of the same day class in the Land (a
   holiday counts as a Sunday), three by default (`Policy::days`), from the
-  series or `Policy::history`.
+  series or `Policy::history`, which must be of the same channel, resolution
+  and day boundary.
 - **References** are only validated measured values, the window anchored at the
   gap start.
 - **Zeros** only for an established outage (A7.1.2.2). `Policy::hold` refuses
@@ -264,7 +268,7 @@ let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots)?;
 let rules = Rules::strom(june, "2026-07-01T00:00Z".parse()?, None);
 let reason = SubstitutionReason::CommunicationFailure;
 let fnn = Policy::strom(Fristenkalender::default(), reason);
-let metering_code = Policy::metering_code(Sparte::Strom, Bundesland::Be, reason);
+let metering_code = Policy::metering_code(Bundesland::Be, reason);
 
 // Two hours hidden: more than 7 quarter-hours, so the FNN chain takes the daily
 // average shaped like last week, where the MeteringCode chain interpolates.
@@ -286,8 +290,13 @@ a purpose.
 
 Two register readings bracketing the gap (`Policy::anchor`) scale the
 substitutes so the series sums to the register advance **exactly** —
-MeteringCode A8.2.2.2 *Skalierung*, FNN Prio 3 (`MVE004`–`MVE007`). One cut to `SUBSTITUTE_DP`; the remainder
-goes on the last substitute. A zero (an outage, a device state) stays zero.
+MeteringCode A8.2.2.2 *Skalierung*, FNN Prio 3 (`MVE004`–`MVE007`). Each share is
+cut down to `SUBSTITUTE_DP`, and the units left over go to the shares that lost
+most, so no share turns negative. A zero (an outage, a device state) stays zero.
+Both readings must be billable and on the register of the series, or the anchor
+is refused; one the gap cannot use leaves the fill as it is without an anchor
+and is reported. If no slot can take the missing energy, the report says how much
+(`RefusalReason::AnchorUnmet`).
 
 ```rust
 use metering::prelude::*;
@@ -319,63 +328,5 @@ assert_eq!(filled.substitutes[0].procedure, Some(Procedure::RegisterEvenBefore))
 
 A filled series is an ordinary `Series`: re-validate it, then resample.
 
-## Eichfrist
-
-A value from a device past its Eichfrist may not be billed (MessEG § 37 Abs. 1).
-`vee::eichfrist` computes the span from the device kind and the start.
-
-| Input | Rule |
-|---|---|
-| `Messgeraet` — the MessEV Anlage 7 kind, coded by Ordnungsnummer (`"6.3"`); `name()` lists every kind and flow bound of the row | its period: 8 years for an electronic meter, 5 for a gas meter, none for an SMGW |
-| `Eichfrist` — `Jahre`, `Monate`, `Unbefristet` | for a kind Anlage 7 does not list: `Eichfrist::STANDARD`, two years (§ 34 Abs. 1) |
-| `Fristbeginn` | the Eichung day, the placing on the market, the marking year, or a re-verification |
-| `with_extension(last_day)` | MessEV § 35: the authority extended the lot's Eichfrist to this day; call again for a follow-up extension |
-| `ended_early(at)` | MessEG § 37 Abs. 2: the instant the device lost its Eichfrist |
-| `with_application(applied, checked)` | MessEG § 38: applied for ten weeks before the end, covered until the check |
-
-A period of a year or more ends on 31 December, a shorter one at the month's
-end (MessEV § 34 Abs. 2 and 3). A late re-verification counts from the old
-end; it restarts on the day of Eichung only after more than a year of disuse.
-The marking year fixes a year, not a day: with a period in months that is not
-whole years it is refused (`MarkingYearAmbiguous`), and you pass the day.
-
-The span says why. `start()` gives a `Beginn`: the `event_day` the period runs
-from (not itself counted, § 187 Abs. 1 BGB) and its `rule`; `end_rule()` the
-`Endregel`. Each rule has a German `name()` and a `citation()`
-("MessEV § 34 Abs. 1 Satz 3", always spelled „Satz"). `latest_application_day()`
-is the last day an application for Eichung is timely, `application_timely()` the
-outcome of the one you recorded. Whether a lot is extended is the authority's
-decision on a sample; record the extension before an application, because it
-moves the § 38 deadline.
-
-```rust
-use metering::prelude::*;
-use metering::vee::eichfrist::{Endregel, Fristbeginn, Gueltigkeit, Messgeraet};
-
-// An electronic meter marked 2026, re-verified late on 15 March 2035.
-let g = Gueltigkeit::new(
-    Messgeraet::ElektronischerZaehler,
-    Fristbeginn::Nacheichung {
-        eichung: date(2035, 3, 15),
-        bisheriges_ende: date(2034, 12, 31),
-        ungenutzt: false,
-    },
-)?;
-assert_eq!(g.last_day(), Some(date(2042, 12, 31))); // not 2043
-let start = g.start().unwrap();
-assert_eq!(start.event_day, date(2034, 12, 31)); // the old last day
-assert_eq!(start.rule.citation(), "MessEV § 34 Abs. 1 Satz 3");
-
-// Coverage is judged at Berlin midnight: the last quarter-hour of 2042 is in.
-let slot = DayBoundary::Strom.day(date(2042, 12, 31)).unwrap().end();
-assert!(g.covers_interval(slot - SignedDuration::from_mins(15), slot));
-assert!(!g.covers(slot));
-
-// The authority extends the lot to 2047 (MessEV § 35); a follow-up is another call.
-let g = g.with_extension(date(2047, 12, 31))?;
-assert!(g.covers(slot));
-assert_eq!(g.end_rule(), Some(Endregel::Verlaengerung));
-# Ok::<(), Box<dyn std::error::Error>>(())
-```
-
-A Heizkostenverteiler has no Eichfrist (`ObisCode::is_heat_cost_allocator`).
+Whether a meter's values may be billed at all depends on its
+[Eichfrist](@/docs/eichfrist.md).

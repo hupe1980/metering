@@ -136,7 +136,7 @@ fn every_coded_enum_holds_the_contract() {
     use metering::ids::{EicType, Issuer, Regelzone};
     use metering::series::reading::AnomalyKind;
     use metering::slp::gas::GasProfile;
-    use metering::slp::strom::SlpDayType;
+    use metering::slp::strom::{SlpDayType, VdewSeason};
     use metering::time::calendar::{DayBoundary, DayKind};
     use metering::time::holiday::Holiday;
 
@@ -163,6 +163,7 @@ fn every_coded_enum_holds_the_contract() {
     assert_contract!(LoadProfile);
     assert_contract!(GasProfile);
     assert_contract!(SlpDayType);
+    assert_contract!(VdewSeason);
 
     // pipeline
     assert_contract!(AnomalyKind);

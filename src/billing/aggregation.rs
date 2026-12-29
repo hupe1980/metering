@@ -5,6 +5,9 @@
 //! | Jahreshöchstleistung ([`BillingPeriod::spitzenleistung_kw`]) | § 17 Abs. 2 StromNEV — *"Das Jahresleistungsentgelt ist das Produkt aus dem jeweiligen Jahresleistungspreis und der **Jahreshöchstleistung** in Kilowatt der jeweiligen Entnahme im Abrechnungsjahr."* |
 //! | Viertelstundenleistung | § 2 MsbG — registrierende Lastgangmessung |
 //!
+//! StromNEV applies up to [`STROMNEV_AUSSERKRAFT`]; what follows is
+//! [`agnes`](crate::billing::agnes).
+//!
 //! Start at [`aggregate`]: one [`Series`] (one grid, one channel) and the
 //! [`Period`] billed. Only **billable** intervals inside the period count; the
 //! Spitzenleistung is `max(kWh × 3600 ÷ s)` over them, on a grid of an hour or
@@ -19,10 +22,12 @@ use rust_decimal::Decimal;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
+use crate::ids::obis::ObisCode;
 use crate::precision::{BENUTZUNGSDAUER_DP, BENUTZUNGSDAUER_STRATEGY};
 use crate::series::Series;
-use crate::series::interval::MeterInterval;
+use crate::series::interval::{MeterInterval, Unit};
 use crate::time::calendar::Period;
+
 use crate::vee::validation::{Coverage, coverage};
 
 /// A billing period's quantities.
@@ -62,6 +67,18 @@ pub struct BillingPeriod {
 #[non_exhaustive]
 pub struct Overflow;
 
+/// Why [`sum_by_direction`] has no balance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum BalanceError {
+    /// The channel does not count kWh, so it has no place in an energy sum.
+    #[error("{0} does not count kWh")]
+    Channel(ObisCode),
+    /// The sum leaves the `Decimal` range.
+    #[error("the energy sum overflows")]
+    Overflow,
+}
+
 /// The day StromNEV ceases to be in force: **31.12.2028**.
 ///
 /// *"Die V tritt gem. Art. 15 Abs. 3 G v. 22.12.2023 I Nr. 405 mit Ablauf des
@@ -69,8 +86,8 @@ pub struct Overflow;
 ///
 /// The quantities stay correct; what lapses is the **statutory basis for
 /// billing on them** (§ 17 Abs. 1, § 17 Abs. 2, Anlage 4). From 01.01.2029 the
-/// BNetzA's *Allgemeine Netzentgeltsystematik Strom* applies. No function
-/// gates on this date.
+/// quantities of [`agnes`](crate::billing::agnes) apply. No function gates on
+/// this date.
 pub const STROMNEV_AUSSERKRAFT: Date = jiff::civil::date(2028, 12, 31);
 
 /// Aggregate the billable intervals of `series` inside `period`.
@@ -204,16 +221,19 @@ impl BillingPeriod {
 
 impl DirectionalEnergy {
     /// `import − export`: positive when the point drew more than it fed back.
-    /// Excludes [`undirected`](Self::undirected).
+    /// Excludes [`undirected`](Self::undirected). `None` only for a hand-built
+    /// value out of the `Decimal` range, as in [`total`](Self::total).
     #[must_use]
-    pub fn net(&self) -> Decimal {
-        self.import - self.export
+    pub fn net(&self) -> Option<Decimal> {
+        self.import.checked_sub(self.export)
     }
 
     /// `import + export + undirected` — the plain sum of everything counted.
     #[must_use]
-    pub fn total(&self) -> Decimal {
-        self.import + self.export + self.undirected
+    pub fn total(&self) -> Option<Decimal> {
+        self.import
+            .checked_add(self.export)?
+            .checked_add(self.undirected)
     }
 }
 
@@ -236,28 +256,43 @@ impl DirectionalEnergy {
 ///     iv("1-0:2.8.0", dec!(4)),                             // one discharge
 /// ];
 ///
-/// let measured = sum_by_direction(&grid);
-/// let split = sum_by_direction(&allocated);
+/// let measured = sum_by_direction(&grid)?;
+/// let split = sum_by_direction(&allocated)?;
 ///
 /// assert_eq!(measured.import - split.import, dec!(0));
 /// assert_eq!(measured.export - split.export, dec!(0));
-/// assert_eq!(measured.net(), dec!(5));
+/// assert_eq!(measured.net(), Some(dec!(5)));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
 /// A **physical** balance: unlike [`aggregate`], every interval counts,
-/// billable or not.
-#[must_use]
-pub fn sum_by_direction(intervals: &[MeterInterval]) -> DirectionalEnergy {
+/// billable or not. Pass one register per flow: a total (`1.8.0`) beside its
+/// own tariff registers (`1.8.1`, `1.8.2`) counts that energy twice.
+///
+/// # Errors
+///
+/// [`BalanceError`] for a channel that does not count kWh, or on overflow.
+pub fn sum_by_direction(intervals: &[MeterInterval]) -> Result<DirectionalEnergy, BalanceError> {
+    use crate::series::interval::Direction;
     let mut out = DirectionalEnergy::default();
+    // The sum of magnitudes bounds every figure and difference of `out`.
+    let mut gross = Decimal::ZERO;
     for iv in intervals {
+        if let Some(channel) = iv.obis()
+            && channel.unit() != Some(Unit::KiloWattHour)
+        {
+            return Err(BalanceError::Channel(channel));
+        }
+        gross = gross
+            .checked_add(iv.value().abs())
+            .ok_or(BalanceError::Overflow)?;
         match iv.direction() {
-            Some(crate::series::interval::Direction::Import) => out.import += iv.value(),
-            Some(crate::series::interval::Direction::Export) => out.export += iv.value(),
+            Some(Direction::Import) => out.import += iv.value(),
+            Some(Direction::Export) => out.export += iv.value(),
             None => out.undirected += iv.value(),
         }
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -269,6 +304,24 @@ mod tests {
     use crate::time::resolution::Resolution;
     use jiff::SignedDuration;
     use jiff::civil::date;
+
+    #[test]
+    fn a_balance_adds_kwh_only_and_never_panics() {
+        let iv = |code: &str, v| {
+            MeterInterval::quarter_hour(day().start(), v, QualityFlag::Measured)
+                .unwrap()
+                .with_obis(code.parse().unwrap())
+        };
+        let kw = iv("1-0:1.6.0", dec!(40));
+        assert_eq!(
+            sum_by_direction(&[iv("1-0:1.8.0", dec!(10)), kw]),
+            Err(BalanceError::Channel("1-0:1.6.0".parse().unwrap()))
+        );
+        for second in ["1-0:1.8.0", "1-0:2.8.0"] {
+            let two = [iv("1-0:1.8.0", Decimal::MAX), iv(second, Decimal::MAX)];
+            assert_eq!(sum_by_direction(&two), Err(BalanceError::Overflow));
+        }
+    }
 
     fn day() -> Period {
         DayBoundary::Strom.day(date(2026, 6, 1)).unwrap()

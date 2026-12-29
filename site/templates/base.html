@@ -10,21 +10,22 @@
   {%- set current = section -%}
 {%- endif -%}
 {%- set page_title = current.title | default(value=config.title) -%}
+{%- set seo_title = current.extra.seo_title | default(value=page_title) -%}
 {%- set page_desc = current.description | default(value=config.description) -%}
 {%- set page_url = current.permalink -%}
 
-<title>{{ page_title }} · {{ config.title }}</title>
+<title>{{ seo_title }} · {{ config.title }}</title>
 <meta name="description" content="{{ page_desc }}">
 <link rel="canonical" href="{{ page_url }}">
 
 <meta property="og:type" content="{% if page %}article{% else %}website{% endif %}">
 <meta property="og:site_name" content="{{ config.title }}">
-<meta property="og:title" content="{{ page_title }}">
+<meta property="og:title" content="{{ seo_title }}">
 <meta property="og:description" content="{{ page_desc }}">
 <meta property="og:url" content="{{ page_url }}">
 <meta property="og:locale" content="en">
 <meta name="twitter:card" content="summary">
-<meta name="twitter:title" content="{{ page_title }}">
+<meta name="twitter:title" content="{{ seo_title }}">
 <meta name="twitter:description" content="{{ page_desc }}">
 
 <link rel="alternate" type="application/atom+xml" title="{{ config.title }}" href="{{ get_url(path='atom.xml', trailing_slash=false) }}">
@@ -44,18 +45,27 @@
       "sameAs": ["{{ config.extra.crate }}", "{{ config.extra.api_docs }}"],
       "programmingLanguage": "Rust",
       "license": ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apache-2.0.html"],
-      "keywords": "Rust, energy metering, Germany, smart meter, MSCONS, Lastgang, Ersatzwertbildung, VDE FNN Messwertverarbeiter, MVE Ersatzwertverfahren, Zählerstand Ersatzwert, MVP Plausibilisierung, Längsvergleich, Ersatzwert backtest, Eichfrist, MessEV, Zählzeitdefinition, NeLo-ID, Netzlokation, Lokationsbündel, § 14a EnWG, § 42c EnWG, energy sharing, HeizkostenV, Heizkostenabrechnung, Kürzungsrecht § 12 HeizkostenV, fernablesbar, Europe/Berlin",
+      "keywords": "Rust, energy metering, Germany, smart meter, MSCONS, Lastgang, Ersatzwertbildung, VDE FNN Messwertverarbeiter, MVE Ersatzwertverfahren, Zählerstand Ersatzwert, MVP Plausibilisierung, Längsvergleich, Ersatzwert backtest, Eichfrist, MessEV, Zählzeitdefinition, NeLo-ID, Netzlokation, Lokationsbündel, § 14a EnWG, AgNes, Bestellkapazität, § 29 MsbG, § 42b EnWG, § 42c EnWG, energy sharing, HeizkostenV, Heizkostenabrechnung, Kürzungsrecht § 12 HeizkostenV, fernablesbar, Europe/Berlin",
       "isAccessibleForFree": true,
       "author": { "@type": "Person", "name": "{{ config.extra.author }}" },
       "url": "{{ config.base_url }}"
     }{% if page %},
     {
       "@type": "TechArticle",
-      "headline": {{ page_title | json_encode() | safe }},
+      "headline": {{ seo_title | json_encode() | safe }},
       "description": {{ page_desc | json_encode() | safe }},
       "url": "{{ page_url }}",
       "inLanguage": "en",
+      "author": { "@type": "Person", "name": "{{ config.extra.author }}" },
       "about": { "@id": "{{ config.base_url }}/#software" }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        { "@type": "ListItem", "position": 1, "name": "{{ config.title }}", "item": "{{ config.base_url }}/" },
+        { "@type": "ListItem", "position": 2, "name": "Documentation", "item": "{{ config.base_url }}/docs/" },
+        { "@type": "ListItem", "position": 3, "name": {{ page_title | json_encode() | safe }}, "item": "{{ page_url }}" }
+      ]
     }{% endif %}
   ]
 }

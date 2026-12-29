@@ -1,9 +1,10 @@
 +++
 title = "Status"
 description = "What metering proves about its quantities, how each claim is checked, and what it does not prove."
-weight = 16
+weight = 17
 [extra]
 group = "Reference"
+seo_title = "What metering's tests prove"
 +++
 
 metering is released before 1.0: every minor version may break the API and the
@@ -18,7 +19,7 @@ names each break.
 | Conservation: a split reconstructs its total, an allocation credits plus residual equals the pool | Property tests for every allocator, in every quarter and over the window |
 | A day is 23, 24 or 25 hours, and the gas day starts at 06:00 | Calendar tests on the 23- and 25-hour days; a property test over generated days for the 06:00 cut |
 | The crate reproduces the numbers its sources print | Worked-example tests from the BDEW, BNetzA, DVGW, EDI@Energy and VDE FNN documents |
-| Every German passage presented as the source's wording is the source's wording | A quote harness matches each passage against the published PDF, character for character |
+| Every German passage presented as the source's wording is the source's wording | A quote harness matches each passage against the published PDF, character for character; a label inside a figure, which text extraction cannot read, is the one exception |
 | Every rule cites its clause, and the codes are the market's code lists | Source scans and the coded-enum contract test |
 | A test fails when the code it guards is wrong | Mutation testing on every pull request |
 | Energy sharing agrees with a second program | The shared § 42c test months: metering matches totals computed independently, with exact fractions, to the last decimal place |

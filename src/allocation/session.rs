@@ -177,6 +177,13 @@ pub enum SessionError {
         at: Timestamp,
     },
 
+    /// A sum or product left the `Decimal` range.
+    #[error("the energy overflows at {at}")]
+    Overflow {
+        /// The instant.
+        at: Timestamp,
+    },
+
     /// [`merge_sessions`] was given a series on another grid or channel.
     #[error("series {index} is not on the configured grid and channel")]
     GridMismatch {
@@ -217,8 +224,9 @@ struct Segment {
 ///
 /// [`TooFewSamples`](SessionError::TooFewSamples),
 /// [`SamplesNotMonotonic`](SessionError::SamplesNotMonotonic),
-/// [`ConflictingSamples`](SessionError::ConflictingSamples) and
-/// [`OutOfRange`](SessionError::OutOfRange).
+/// [`ConflictingSamples`](SessionError::ConflictingSamples),
+/// [`OutOfRange`](SessionError::OutOfRange) and
+/// [`Overflow`](SessionError::Overflow).
 ///
 /// ```rust
 /// use metering::allocation::session::{MeterSample, SessionSplitConfig, split_session};
@@ -250,7 +258,10 @@ pub fn split_session(
         return Err(SessionError::TooFewSamples);
     };
     let (from, to) = (first.start, last.end);
-    let energy = last.cum_before + last.energy;
+    let energy = last
+        .cum_before
+        .checked_add(last.energy)
+        .ok_or(SessionError::Overflow { at: to })?;
 
     let bucket = |at| {
         config
@@ -273,7 +284,8 @@ pub fn split_session(
         let covered_from = bucket_from.max(from);
         let covered_to = bucket_to.min(to);
 
-        let closing = cumulative(&segments, cursor, from, to, energy, covered_to);
+        let closing = cumulative(&segments, cursor, from, to, energy, covered_to)
+            .ok_or(SessionError::Overflow { at: covered_to })?;
         let exact = segments
             .get(cursor..)
             .unwrap_or_default()
@@ -326,18 +338,21 @@ fn build_segments(samples: &[MeterSample]) -> Result<Vec<Segment>, SessionError>
         }
     }
     let base = distinct.first().map_or(Decimal::ZERO, |s| s.reading);
-    Ok(distinct
-        .windows(2)
-        .filter_map(|pair| match pair {
-            [a, b] => Some(Segment {
+    distinct
+        .iter()
+        .zip(distinct.iter().skip(1))
+        .map(|(a, b)| {
+            let difference = |x: Decimal, y: Decimal| {
+                x.checked_sub(y).ok_or(SessionError::Overflow { at: b.at })
+            };
+            Ok(Segment {
                 start: a.at,
                 end: b.at,
-                energy: b.reading - a.reading,
-                cum_before: a.reading - base,
-            }),
-            _ => None,
+                energy: difference(b.reading, a.reading)?,
+                cum_before: difference(a.reading, base)?,
+            })
         })
-        .collect())
+        .collect()
 }
 
 /// `x` cut to [`ALLOCATION_DP`] toward zero.
@@ -349,7 +364,7 @@ fn cut(x: Decimal) -> Decimal {
 ///
 /// Pinned to `0` at `from` and the total at `to`; in between, whole segments
 /// plus the wall-clock share of the one `t` falls in, cut to
-/// [`ALLOCATION_DP`] (truncation keeps it monotone).
+/// [`ALLOCATION_DP`] (truncation keeps it monotone). `None` on overflow.
 fn cumulative(
     segments: &[Segment],
     hint: usize,
@@ -357,12 +372,12 @@ fn cumulative(
     to: Timestamp,
     energy: Decimal,
     t: Timestamp,
-) -> Decimal {
+) -> Option<Decimal> {
     if t <= from {
-        return Decimal::ZERO;
+        return Some(Decimal::ZERO);
     }
     if t >= to {
-        return energy;
+        return Some(energy);
     }
     // `hint` is the caller's cursor: the segments tile the span in order, so
     // the one containing `t` is at or after it.
@@ -375,16 +390,21 @@ fn cumulative(
     let Some(seg) = found else {
         // Unreachable (the segments tile `[from, to]`); never return zero, or
         // the next slot would go negative.
-        return segments
-            .last()
-            .map_or(Decimal::ZERO, |s| cut(s.cum_before + s.energy));
+        return Some(energy);
     };
-    let span = (seg.end - seg.start).as_secs();
-    if span <= 0 {
-        return cut(seg.cum_before + seg.energy);
-    }
-    let elapsed = (t - seg.start).as_secs();
-    cut(seg.cum_before + seg.energy * Decimal::from(elapsed) / Decimal::from(span))
+    // Whole seconds where both are, else nanoseconds: `t` falls inside the
+    // segment, so its span is positive.
+    let (span, elapsed) = (seg.end - seg.start, t - seg.start);
+    let (span, elapsed) = if span.subsec_nanos() == 0 && elapsed.subsec_nanos() == 0 {
+        (span.as_secs().into(), elapsed.as_secs().into())
+    } else {
+        (span.as_nanos(), elapsed.as_nanos())
+    };
+    let share = seg
+        .energy
+        .checked_mul(Decimal::from(elapsed))?
+        .checked_div(Decimal::from(span))?;
+    seg.cum_before.checked_add(share).map(cut)
 }
 
 // ── merge_sessions ────────────────────────────────────────────────────────────
@@ -397,7 +417,8 @@ fn cumulative(
 /// # Errors
 ///
 /// [`GridMismatch`](SessionError::GridMismatch) for a series on another
-/// resolution, day boundary or OBIS channel than `config` names.
+/// resolution, day boundary or OBIS channel than `config` names;
+/// [`Overflow`](SessionError::Overflow).
 ///
 /// ```rust
 /// use metering::allocation::session::{MeterSample, SessionSplitConfig, merge_sessions, split_session};
@@ -434,7 +455,10 @@ pub fn merge_sessions(
                 slots
                     .entry(iv.from())
                     .or_insert((iv.to(), Decimal::ZERO, QualityFlag::Measured));
-            entry.1 += iv.value();
+            entry.1 = entry
+                .1
+                .checked_add(iv.value())
+                .ok_or(SessionError::Overflow { at: iv.from() })?;
             entry.2 = entry.2.worse_of(iv.quality());
         }
     }
@@ -647,5 +671,56 @@ mod tests {
             out.iter()
                 .all(|iv| iv.value() == dec!(15) && iv.quality() == QualityFlag::Measured)
         );
+    }
+
+    /// The split is by exact time, to the nanosecond.
+    #[test]
+    fn a_boundary_between_two_seconds_splits_exactly() {
+        let out = split_session(
+            &[
+                s(ts("2026-06-01T12:14:50.9Z"), dec!(0)),
+                s(ts("2026-06-01T12:15:10.9Z"), dec!(20)),
+            ],
+            &cfg(),
+        )
+        .unwrap();
+        assert_eq!(values(&out), [dec!(9.1), dec!(10.9)]);
+        let out = split_session(
+            &[
+                s(ts("2026-06-01T12:14:59.2Z"), dec!(0)),
+                s(ts("2026-06-01T12:15:00.1Z"), dec!(9)),
+            ],
+            &cfg(),
+        )
+        .unwrap();
+        assert_eq!(values(&out), [dec!(8), dec!(1)]);
+    }
+
+    #[test]
+    fn an_energy_beyond_decimal_is_an_error_not_a_panic() {
+        let max = [
+            s(ts("2026-06-01T12:00Z"), dec!(0)),
+            s(ts("2026-06-01T12:31Z"), Decimal::MAX),
+        ];
+        assert!(matches!(
+            split_session(&max, &cfg()),
+            Err(SessionError::Overflow { .. })
+        ));
+        let whole = [max[0], s(ts("2026-06-01T12:15Z"), Decimal::MAX)];
+        let one = split_session(&whole, &cfg()).unwrap();
+        assert_eq!(
+            merge_sessions(&cfg(), &[one.clone(), one]),
+            Err(SessionError::Overflow {
+                at: ts("2026-06-01T12:00Z")
+            })
+        );
+        let below = [
+            s(ts("2026-06-01T12:00Z"), Decimal::MIN),
+            s(ts("2026-06-01T12:15Z"), Decimal::MAX),
+        ];
+        assert!(matches!(
+            split_session(&below, &cfg()),
+            Err(SessionError::Overflow { .. })
+        ));
     }
 }

@@ -426,3 +426,105 @@ mod zaehlerstand_chain {
         );
     }
 }
+
+/// BDEW Anwendungshilfe *Empfehlungen zum Anschluss und Betrieb von steuerbaren
+/// Verbrauchseinrichtungen* (08.08.2025), Kap. 2 and 4.5.
+mod bdew_steuerbare_verbrauchseinrichtungen {
+    use metering::dec;
+    use metering::grid::para14a::{
+        Anlage, Para14aConfig, SteuVeFallgruppe as F, mindestleistung_direktansteuerung,
+        mindestleistung_ems, steuerbare_verbrauchseinrichtungen,
+    };
+    use rust_decimal::Decimal;
+
+    fn plants(list: &[(F, Decimal)]) -> Vec<Anlage> {
+        list.iter().map(|(f, kw)| Anlage::new(*f, *kw)).collect()
+    }
+
+    /// Pages 7 and 8: which devices fall under the rules at all.
+    #[test]
+    fn the_group_sum_decides_who_is_steuerbar() {
+        let sums = |list: &[(F, Decimal)]| -> Vec<Decimal> {
+            steuerbare_verbrauchseinrichtungen(&plants(list))
+                .unwrap()
+                .iter()
+                .map(|s| s.netzanschlussleistung_kw())
+                .collect()
+        };
+        let (wp, klima) = (F::Waermepumpe, F::Raumkuehlung);
+        assert_eq!(sums(&[(wp, dec!(2.0)), (wp, dec!(3.6))]), [dec!(5.6)]);
+        assert!(sums(&[(wp, dec!(2.0)), (wp, dec!(1.6)), (klima, dec!(3.7))]).is_empty());
+        assert_eq!(
+            sums(&[
+                (wp, dec!(2.0)),
+                (wp, dec!(3.6)),
+                (klima, dec!(3.7)),
+                (klima, dec!(2.5)),
+            ]),
+            [dec!(5.6), dec!(6.2)]
+        );
+    }
+
+    /// Page 35: Beispiele 1 and 2, Direktansteuerung.
+    #[test]
+    fn direct_control() {
+        let floors = |list: &[(F, Decimal)]| -> Vec<Decimal> {
+            steuerbare_verbrauchseinrichtungen(&plants(list))
+                .unwrap()
+                .iter()
+                .map(|s| {
+                    mindestleistung_direktansteuerung(s, &Para14aConfig::bk6_22_300())
+                        .unwrap()
+                        .kw()
+                })
+                .collect()
+        };
+        let (wp, klima) = (F::Waermepumpe, F::Raumkuehlung);
+        assert_eq!(
+            floors(&[
+                (wp, dec!(8)),
+                (wp, dec!(6)),
+                (klima, dec!(5)),
+                (klima, dec!(5)),
+            ]),
+            [dec!(5.6), dec!(4.2)]
+        );
+        // The Zusatzheizung counts: (2 + 6) kW + 3,6 kW.
+        assert_eq!(floors(&[(wp, dec!(8)), (wp, dec!(3.6))]), [dec!(4.64)]);
+    }
+
+    /// Page 36: Beispiel 3, one EMS.
+    #[test]
+    fn control_through_an_ems() {
+        let floor = mindestleistung_ems(
+            &plants(&[
+                (F::Waermepumpe, dec!(8)),
+                (F::Waermepumpe, dec!(6)),
+                (F::Raumkuehlung, dec!(6)),
+                (F::Raumkuehlung, dec!(7)),
+                (F::Ladepunkt, dec!(11)),
+                (F::Ladepunkt, dec!(11)),
+            ]),
+            &Para14aConfig::bk6_22_300(),
+        );
+        assert_eq!(floor.unwrap().kw(), dec!(14.42));
+    }
+
+    /// An operator key is a label: which numbers are used changes nothing.
+    #[test]
+    fn relabelling_the_operators_changes_nothing() {
+        let floor = |a: u32, b: u32| {
+            mindestleistung_ems(
+                &[
+                    Anlage::new(F::Waermepumpe, dec!(20)).with_betreiber(a),
+                    Anlage::new(F::Waermepumpe, dec!(15)).with_betreiber(b),
+                    Anlage::new(F::Ladepunkt, dec!(11)).with_betreiber(a),
+                ],
+                &Para14aConfig::bk6_22_300(),
+            )
+        };
+        assert_eq!(floor(1, 2), floor(2, 1));
+        assert_eq!(floor(1, 2), floor(0, u32::MAX));
+        assert_ne!(floor(1, 2), floor(1, 1));
+    }
+}

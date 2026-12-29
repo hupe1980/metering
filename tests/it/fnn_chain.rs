@@ -155,7 +155,7 @@ fn a_reference_day_must_hold_only_msb_values() {
         (d != gap).then(|| (tagged(d, i), QualityFlag::Measured))
     });
     let policy = strom()
-        .state(p.start(), p.end(), DeviceState::Gesperrt)
+        .state(p.start(), p.end(), DeviceState::Blocked)
         .unwrap();
     assert_eq!(procedures(&fill(&s, &policy)), [Procedure::NextWeek]);
 }
@@ -301,14 +301,14 @@ fn a_stated_device_state_is_zero() {
     let at =
         |i: i64| DayBoundary::Strom.day(gap).unwrap().start() + SignedDuration::from_mins(15 * i);
     for (state, procedure) in [
-        (DeviceState::Gesperrt, Procedure::Blocked),
-        (DeviceState::Stillgelegt, Procedure::Decommissioned),
+        (DeviceState::Blocked, Procedure::Blocked),
+        (DeviceState::Decommissioned, Procedure::Decommissioned),
     ] {
         let f = fill(&s, &strom().state(at(40), at(44), state).unwrap());
         assert_eq!(procedures(&f), [procedure]);
         assert!(f.substitutes.iter().all(|s| s.value.is_zero()));
     }
-    assert!(strom().state(at(2), at(2), DeviceState::Gesperrt).is_err());
+    assert!(strom().state(at(2), at(2), DeviceState::Blocked).is_err());
 }
 
 #[test]
@@ -341,8 +341,9 @@ fn two_register_readings_distribute_the_rest_energy() {
     });
     let f = fill(&s, &policy);
     assert_eq!(procedures(&f), [Procedure::RegisterEvenBefore]);
-    let share = f.substitutes[0].value;
-    assert!(f.substitutes[..3].iter().all(|s| s.value == share));
+    // 1.000001 over four slots: the odd millionth goes to the earliest.
+    let values: Vec<_> = f.substitutes.iter().map(|s| s.value).collect();
+    assert_eq!(values, [dec!(0.250001), dec!(0.25), dec!(0.25), dec!(0.25)]);
     assert_eq!(on_day(&f, gap), advance);
 }
 

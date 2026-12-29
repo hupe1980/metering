@@ -1,14 +1,15 @@
 +++
 title = "Regulatory basis"
 description = "Legal provisions and market specifications used for German energy metering, with edition dates and caller-supplied parameters."
-weight = 15
+weight = 16
 [extra]
 group = "Reference"
+seo_title = "Legal and market sources of German metering rules"
 +++
 
 ## Source editions {#in-force}
 
-| Source | Version | Binding | Until |
+| Source | Version | Binding from | Until |
 |---|---|---|---|
 | EDI@Energy *Allgemeine Festlegungen* | **6.1d** | 01.10.2026 | — |
 | EDI@Energy MSCONS | **MIG 2.5** / AHB 3.2 | 01.10.2026 | — |
@@ -16,8 +17,10 @@ group = "Reference"
 | EDI@Energy *Codeliste der OBIS-Kennzahlen und Medien* | **2.5c** | 01.04.2026 | — |
 | EDI@Energy *Codeliste TUM-/BDEW-SLP Gas* | 1.1 | — | — |
 | SLP-Gas Leitfaden (BDEW/VKU/GEODE) | KoV **XV**, Stand 27.03.2026 | 01.10.2026 | — |
-| BNetzA **MiSpeL** (618-25-02) | adopted 01.10.2026 | 21.10.2026 (`geltung::WIRKSAM_AB`); with the operators' consent until 30.09.2027; Pauschaloption: from the month after the EU state-aid approval of § 19 Abs. 3c EEG | — |
+| BNetzA **MiSpeL** (618-25-02) | adopted 01.10.2026 | 21.10.2026 (`geltung::EFFECTIVE_FROM`); with the operators' consent until 30.09.2027; Pauschaloption: from the month after the EU state-aid approval of § 19 Abs. 3c EEG | — |
 | StromNEV § 17, Anlage 4 | consolidated | — | **31.12.2028** |
+| BNetzA **AgNes** (GBK-25-01-1#3) | Festlegung 22.12.2026 | 01.01.2029 (`agnes::AGNES_FROM`) | — |
+| MsbG § 29 | BGBl. 2026 I Nr. 426 Art. 4 | 01.01.2027 (`rollout::MSBG_2027`) | — |
 | StromNZV, GasNZV | — | — | **repealed** with the end of 31.12.2025 |
 
 ## Derived values: § 25 MessEV {#almost-nothing-here-is-a-measured-value}
@@ -51,10 +54,11 @@ dieser Verordnung entsprechendem Messgerät ermittelt worden sind"* — DVGW G 6
 | Löschung / Anonymisierung | § 60 Abs. 6 MsbG — a **deletion** duty with a ceiling of three years, not a retention duty, owed *"unter Beachtung mess- und eichrechtlicher Vorgaben"* |
 | Zählerstandsgangmessung | § 2 Satz 1 Nr. 27 MsbG; BNetzA BK6-24-174, in force 6 June 2025 |
 | Spitzenleistung / Jahreshöchstleistung | § 17 Abs. 2 StromNEV |
-| iMSys Pflichteinbaufälle | § 29 Abs. 1 MsbG — > 6 000 kWh/a (Nr. 1); § 14a agreement (Nr. 2a); a plant > 7 kW (Nr. 2b). The grounds are **cumulative**, the Steuerungseinrichtung belongs to **Nr. 2 as a whole**, and Nr. 2b applies only *"soweit dies erforderlich ist"* to meet the § 45 quotas |
-| Steuerungseinrichtung, waiver | § 29 Abs. 5 MsbG — lifted where feed-in is permanently limited to 0 % **and** declared in Textform; both, or neither |
+| Bestellkapazität, AP1 and AP2 from 01.01.2029 | BNetzA **GBK-25-01-1#3** (AgNes, 22.12.2026) Tz. 8.2, 8.5, 8.6, 17.10 |
+| iMSys Pflichteinbaufälle | § 29 Abs. 1 MsbG — > 6 000 kWh/a (Nr. 1); § 14a agreement (Nr. 2a); a plant > 2 kW (Nr. 2b, BGBl. 2026 I Nr. 426 Art. 4; up to 31.12.2026 > 7 kW, and only as far as the § 45 quotas needed it). The grounds are **cumulative** and the Steuerungseinrichtung belongs to **Nr. 2 as a whole** |
+| Steuerungseinrichtung, waiver | § 29 Abs. 5 MsbG — lifted for a Nulleinspeiseanlage (§ 2 Satz 1 Nr. 16a): no more than unavoidable, minor feed-in **and** a declaration to the Netzbetreiber; both, or neither |
 | Moderne Messeinrichtung | § 29 Abs. 3 MsbG — everything the iMSys duty does not reach, by 31 December 2032 (new and majorly renovated buildings: at completion) |
-| Rollout-Fahrplan | § 45 Abs. 1 **Nr. 4** MsbG — the ordinary Letztverbraucher track. Nr. 1–3 are three further schedules, two of them measured in installed **kilowatts** rather than in Messstellen |
+| Rollout-Fahrplan | § 45 Abs. 1 **Nr. 4** MsbG — the ordinary Letztverbraucher track. Nr. 1–3 are three further schedules with their own populations, not modelled |
 | Zeitvariable Netzentgelte | § 14a EnWG Modul 3 (BNetzA BK8-22/010-A) — three levels, mandatory for every NB from 1 April 2025 |
 | Modul-3-Rahmenbedingungen | BDEW *Anwendungshilfe für die Umsetzung von Modul 3* v1.1, 07.02.2025, §2 — HT ≥ 2 h/Tag, ganzjährig identische Zeitfenster, ≥ 2 Quartale, nur mit Modul 1, iMSys, kein RLM |
 | Netzorientierte Steuerung, netzwirksamer Leistungsbezug | BNetzA **BK6-22-300** Anlage 1 (27.11.2023, in Kraft 01.01.2024) Ziff. 2.3 — a definition, not a formula |
@@ -84,7 +88,7 @@ dieser Verordnung entsprechendem Messgerät ermittelt worden sind"* — DVGW G 6
 | Berechnungsformel | EDI@Energy UTILTS AHB 1.1 / MIG 1.1e (PID 25001); BDEW AWH *Beispiele von Berechnungsformeln für das Solarpaket 1* v1.1 |
 | MiSpeL | BNetzA Festlegung 618-25-02 (01.10.2026), Anlage 1 (Abgrenzungsoption) and Anlage 2 (Pauschaloption); § 21 EnFG, § 19 EEG |
 | Zeitgleichheit | EnFG § 46 Abs. 3 and 5 |
-| Heizkosten | HeizkostenV § 6a Abs. 2, §§ 7–8 (heating and hot-water fractions), § 9 Abs. 2 and 3, § 9a and § 10 (higher contractual shares) |
+| Heizkosten | HeizkostenV § 6a Abs. 2, §§ 7–8 (heating and hot-water fractions), § 9 Abs. 2 and 3, § 9a, § 10 (higher contractual shares), and § 12 Abs. 1 with § 5 and § 6a Abs. 1 (reduction rights) |
 | Eichfrist | MessEV § 34 Abs. 1–3, § 35 and Anlage 7 (Nr. 5.5, 5.6, 6, 7, 10); MessEG § 37 Abs. 1 and 2, § 38 Satz 1; §§ 187 Abs. 1, 188 BGB for the arithmetic end. The marking year fixes a year, not a day; a § 35 extension is the authority's decision and its last day an input |
 
 **StromNZV and GasNZV** were repealed with effect from the end of 31 December
@@ -98,10 +102,10 @@ Festlegungen, which this library cites. Mehr- und Mindermengen are
 |---|---|---|
 | A Dynamisierungsfunktion beyond the published one | The BDEW AWH SLP Strom 2025 prints its formula as an image; transcribed, it is the 1999 VDEW quartic. A profile without a function answers nothing | `Dynamization::BDEW` |
 | G 685 final rounding | Merkblätter diverge between whole kWh and two decimals; the normative text is not freely citable | `G685Rounding` |
-| Whether a particular plant > 7 kW is due | § 29 Abs. 1 Nr. 2b depends on the Messstellenbetreiber's portfolio | `RolloutObligation::is_quota_conditional` |
+| Whether a particular plant > 7 kW was due before 2027 | § 29 Abs. 1 Nr. 2b then depended on the Messstellenbetreiber's portfolio | `RolloutAssessment::quota_conditional` |
 | The Blindarbeit Freigrenze | No national rule; both published ratios are constants, a third is passed in. `tan(arccos(cos φ))` is stated, not computed — a square root has no exact decimal | `ReactiveLimit` |
 | VDE-AR-N 4400 thresholds | Paywalled; every threshold is a setter with a documented default | `Rules` |
 | EN 50160 voltage unbalance | Needs phase angles three RMS magnitudes do not carry | [Power quality](@/docs/power-quality.md) |
 | How the netzwirksamer Leistungsbezug is apportioned | Ziff. 2.3 defines the share, not the split; VDE FNN *Bewertung der Mindestleistung* (V1.0, April 2025) defers to *Netzbetrieb mit Flexibilitäten* Kap. 4.1.2, not freely citable | `Verursachungsregel` |
-| The BDEW-Codenummer check digit as a gate | GS1-issued GLNs are exempt, so a valid ID may fail it | `BdewCode::issuer` |
+| The BDEW procedure as the only check digit of a Marktpartner-ID | GS1-issued GLNs follow GS1's; a code must pass one of the two | `BdewCode::issuer` |
 | Whether MiSpeL's Pauschaloption applies | Depends on the EU state-aid approval of § 19 Abs. 3c EEG; its date is passed in | `geltung::Umstaende::genehmigung` |

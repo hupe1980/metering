@@ -1,10 +1,11 @@
 +++
 title = "Billing quantities"
-description = "Arbeitsmenge, Spitzenleistung and Benutzungsstundenzahl; Zählzeitdefinition (HT/NT tariff registers) and § 14a Modul 3; Blindmehrarbeit, Mehr-/Mindermengen, network losses and the annual forecast."
-weight = 7
+description = "Arbeitsmenge, Spitzenleistung, HT/NT tariff registers, § 14a Modul 3, the AgNes capacity split from 2029, Blindmehrarbeit and Mehr-/Mindermengen."
+weight = 8
 aliases = ["/docs/tariff-registers/"]
 [extra]
 group = "Tasks"
+seo_title = "Arbeitsmenge, Spitzenleistung and HT/NT tariff registers"
 +++
 
 Quantities only — kWh, kW, kvarh, hours; prices are the Preisblatt's.
@@ -43,6 +44,48 @@ their OBIS code names.
 ÷ Spitzenleistung, cut to `BENUTZUNGSDAUER_DP` (§ 17 Abs. 1 StromNEV, Anlage
 4). StromNEV expires on 31.12.2028 (`STROMNEV_AUSSERKRAFT`); nothing gates on
 the date.
+
+## Netzentgelte from 2029 — AgNes {#agnes}
+
+The BNetzA's *Allgemeine Netzentgeltsystematik Strom* (GBK-25-01-1#3) replaces
+the Leistungspreis on the yearly peak by a booked capacity. `billing::agnes`
+gives the quantities, never the prices:
+
+| Function | Answers | Tenorziffer |
+|---|---|---|
+| `exceeds_threshold` | is a point in Niederspannung billed on capacity (> 100 000 kWh a year)? | 8.5 S. 1, 9 |
+| `may_return_below_threshold` | three years in a row below: may it go back? | 8.5 S. 11 |
+| `mindestbestellkapazitaet` | 15 % of the previous year's Jahreshöchstlast | 8.5 S. 3 |
+| `split_at_capacity` | kWh within (AP1) and above (AP2) the Bestellkapazität | 8.6 |
+
+A storage coupled with a generation plant (Tz. 8.7) and, on the Netznutzer's
+waiver, interruptible shore power for seagoing ships (Tz. 8.8) book no capacity:
+every kWh is AP2, `split_at_capacity` at zero, and the 15 % do not apply.
+
+```rust
+use metering::prelude::*;
+use metering::billing::agnes::split_at_capacity;
+
+let day = DayBoundary::Strom.day(date(2029, 1, 15)).unwrap();
+let slots = day
+    .intervals(Resolution::QUARTER_HOUR)
+    .enumerate()
+    .map(|(i, slot)| {
+        let kwh = if i == 48 { dec!(25) } else { dec!(10) }; // 100 kW once, else 40 kW
+        MeterInterval::quarter_hour(slot.start(), kwh, QualityFlag::Measured)
+    })
+    .collect::<Result<Vec<_>, _>>()
+    .unwrap();
+let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots).unwrap();
+let split = split_at_capacity(&series, day, dec!(60)).unwrap();
+assert_eq!(split.above, dec!(10));
+assert_eq!(split.within, dec!(965));
+```
+
+Each quarter-hour is split on its own. A new point that booked nothing gets the
+highest load of its first Abrechnungsmonat, which is `aggregate`'s
+Spitzenleistung over that month; the capacity a Netzbetreiber derives for an
+existing point is its own judgement and not computed here.
 
 ## Tariff registers
 
@@ -99,22 +142,21 @@ Price corridors and the publication deadline are not checked.
 
 ### Splitting energy
 
-`split_energy` books each billable interval into its register;
+`split_energy` books each billable interval of a series into its register;
 `Σ per_register + Σ straddling + Σ unassigned` is the billable energy exactly.
 An interval across a band boundary is `straddling`.
 
 ```rust
 use metering::billing::zaehlzeit::{HT, Zaehlzeitdefinition};
-use metering::{MeterInterval, QualityFlag};
-use jiff::civil::date;
-use metering::dec;
+use metering::prelude::*;
 
-let zzd = Zaehlzeitdefinition::ht_nt("NB-1", date(2026, 1, 1), 6 * 60, 22 * 60).unwrap();
-let midday = MeterInterval::quarter_hour("2026-01-05T09:00Z".parse()?, dec!(3), QualityFlag::Measured).unwrap();
-// An hour across 06:00 local holds both registers.
-let across = MeterInterval::hour("2026-01-05T04:30Z".parse()?, dec!(1), QualityFlag::Measured).unwrap();
+// HT from 06:30: the hour from 06:00 local holds both registers.
+let zzd = Zaehlzeitdefinition::ht_nt("NB-1", date(2026, 1, 1), 6 * 60 + 30, 22 * 60)?;
+let across = MeterInterval::hour("2026-01-05T05:00Z".parse()?, dec!(1), QualityFlag::Measured)?;
+let midday = MeterInterval::hour("2026-01-05T09:00Z".parse()?, dec!(3), QualityFlag::Measured)?;
+let series = Series::new(Resolution::Hour, DayBoundary::Strom, vec![across, midday])?;
 
-let split = zzd.split_energy(&[midday, across]).unwrap();
+let split = zzd.split_energy(&series).unwrap();
 assert_eq!(split.per_register[HT], dec!(3));
 assert_eq!(split.straddling.len(), 1);
 assert!(!split.is_complete());

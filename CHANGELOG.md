@@ -4,6 +4,155 @@ All notable changes to `metering` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the crate follows
 semver, with the `serde` representation explicitly in scope (see the crate docs).
 
+## [0.41.0] — 2026-12-29
+
+An audit release: rules that answered where their source has no answer now
+refuse, and two texts published in December 2026 are in. Most changes are
+breaking.
+
+### Added
+
+- `billing::agnes`: the Netzentgelt quantities from 01.01.2029 (BNetzA
+  GBK-25-01-1#3, *AgNes*, 22.12.2026). `split_at_capacity` divides each
+  quarter-hour at the Bestellkapazität (AP1, AP2), `mindestbestellkapazitaet`
+  is the 15 % floor, `exceeds_threshold` and `may_return_below_threshold` test
+  100 000 kWh.
+- **Breaking, wire too:** `Anlage::with_betreiber`: heat pumps and cooling are
+  grouped per Betreiber (BK6-22-300 Anlage 1 Ziff. 2.4.2). Without a key every
+  device is one Betreiber's, as before. The key is a new public field, so a
+  struct literal names it; `SteuVe::betreiber` names the group's.
+- `Gueltigkeit::covered_from`: the first day the Eichfrist covers.
+
+### Changed — names
+
+German stays only where a source defines the term. **Breaking:**
+
+| was | is | wire |
+|---|---|---|
+| `Para14aParameters::gueltig_ab` | `valid_from` | yes |
+| `GzfStufe::ab`, `faktor`; `EditionError::Gzf { ab }` | `from_count`, `factor`; `{ from_count }` | yes |
+| `DeviceState::Stillgelegt`, `Gesperrt` | `Decommissioned`, `Blocked` | no |
+| `Messstelle::einspeiseverzicht` | `feed_in_waiver` | no |
+| `Monatsverbrauch::vollstaendig` | `complete` | no |
+| `erster_tag`, `letzter_tag` of `Rumpfjahr` and `Zeitraum::Rumpfjahr` | `first_day`, `last_day` | no |
+| `Zeitraum::ab` | `Zeitraum::governed_from` | no |
+| `Geltung::ab` | `from` | no |
+| `geltung::WIRKSAM_AB`, `EINVERSTAENDNIS_BIS` | `EFFECTIVE_FROM`, `CONSENT_UNTIL` | no |
+| `NetworkLosses::verlust_prozent` | `verlust_pct` | no |
+
+### Changed — MsbG from 01.01.2027 (BGBl. 2026 I Nr. 426 Art. 4)
+
+- **Breaking:** `classify_rollout_obligation(&messstelle, on)` takes the day.
+  From 2027 a plant above 2 kW is due (before: 7 kW) and no longer depends on
+  the § 45 quotas. `PFLICHT_GENERATION_KW` is now `pflicht_generation_kw(on)`;
+  `RolloutObligation::is_quota_conditional` is gone, read
+  `RolloutAssessment::quota_conditional`.
+- **Breaking, wire too:** `FeedInWaiver`'s conditions are `no_feed_in` and
+  `declared` (were `feed_in_limited_to_zero`, `declared_in_textform`): from 2027
+  the exemption is the Nulleinspeiseanlage's.
+
+### Changed — validation, substitution and readings
+
+- **Breaking, wire too:** `Report::fingerprint` covers every slot (grid,
+  channel, value, quality). It replaces the length, first and last value, which
+  missed a change in between.
+- `Rule::Gap` reports slots that ended by `now`; the running slot is not
+  missing. The Längsvergleich is skipped for readings of another register or not
+  billable, and the seasonal rule for a history of another channel or grid.
+- A stale run is found where it starts inside a shorter one.
+- **Breaking:** `Policy::anchor` refuses readings of two registers
+  (`PolicyError::AnchorRegisters`) or not billable (`AnchorNotBillable`); an
+  anchor the gap cannot use leaves the fill as it would be without one.
+- **Breaking:** `Policy::metering_code(land, reason)` is Strom only and takes no
+  `Sparte`; gas is `Policy::gas`. `Policy::outage` returns a `Result`.
+  `Policy::strom` refuses a grid other than quarter-hours
+  (`SubstituteError::Resolution`). `SubstitutionReason::applies_to` is `false`
+  for Wärme and Wasser.
+- **Breaking:** a `Policy::history` of another channel, resolution or day
+  boundary is refused (`SubstituteError::History`), and conflicting readings of a
+  tariff register are too (`PolicyError::ConflictingReadings`). An anchor of a
+  register the series does not count with, or one no slot can take, is reported
+  as `RefusalReason::AnchorRegister` or `AnchorUnmet`.
+- A gap at the head of the series is interpolated, held and split from the
+  history before it, and `MVE007` is used where no usable value lies before the
+  gap. A negative history value is no reference where the rules reject one.
+- **Breaking:** `substitute_readings` refuses a Lastgang, tariff register or
+  stated reading of another register (`ReadingsError::OtherRegister`).
+- `MVE024` divides by position only where the needed instants are evenly spaced
+  (months, quarters), else by time.
+- **Breaking:** `backtest` takes spans in any order, refuses one outside the
+  validated period (`BacktestError::OutsidePeriod`) and reports an `Overflow`.
+- Filling a long outage takes linear time.
+- Shares of a register advance or a daily average follow the largest remainder
+  (`SUBSTITUTE_SHARE_STRATEGY`). The remainder went to the last substitute,
+  which could turn negative.
+- A formed register reading is never below the one formed before it.
+- **Breaking, wire too:** `AnomalyKind::ConflictingReadings` replaces
+  `ZeroLengthSpan`. Two equal readings at one instant are one; a billable one
+  outranks a non-billable one; two that disagree are reported and neither is
+  used. The answer no longer depends on input order.
+- `Gueltigkeit` covers no day before its own start, and an application under
+  § 38 MessEG made before the end no longer shortens the period. A second
+  `with_application` never erases a recorded check; the earliest counts.
+
+### Changed — quantities
+
+- **Breaking:** `ObisCode::unit`, `kind` and `tariff` read gas codes by the
+  Codeliste: gas energy is kWh, a mass or temperature has no unit, E is not a
+  tariff, and a load-profile code is a Zählerstand (E 0, 2) or a Lastgang
+  (E 15, 17). `is_lastgang` and its siblings follow `kind`.
+- **Breaking:** `sum_by_direction` returns a `Result`: a register that does not
+  count kWh is refused (`BalanceError`). `DirectionalEnergy::net` and `total`
+  return an `Option`, `None` on overflow.
+- **Breaking:** `Zaehlzeitdefinition::split_energy` takes a `&Series`.
+- **Breaking:** `Unit::parse_scaled` refuses `mWh` and `mJ`; they were read as
+  mega.
+- **Breaking, wire too:** `assess_en50160` returns a `Result`: intervals that
+  are not ten minutes long or that overlap are refused (`PowerQualityError`).
+  `WeekOutcome::slots` replaces `covered_secs` and `week_secs`, a week is
+  complete per measured parameter, `En50160Limits::frequency_absolute` replaces
+  `frequency_band`, and frequency can fail a verdict but not carry one. A week
+  missing between two others is `Unknown`. `unbalance_kva` and `excess_kva`
+  return an `Option`.
+- **Breaking:** forecasts compared on different grids are refused
+  (`AccuracyError::Grid`), and a seasonal factor divides by twelve months, not
+  by whatever the prior series held. A prior year that does not count kWh, or of
+  another channel, is `ForecastError::Channel`.
+- **Breaking, wire too:** `SlpTable` keys a season explicitly (`VdewSeason`,
+  `insert_season`, `SlpTableError::Key`).
+- **Breaking, wire:** deserializing refuses what the constructors do: a `Period`
+  that ends before it starts, negative or incomplete gas `WeekdayFactors`, a
+  repeated participant in an allocation key, a repeated key in a decimal map, a
+  date not written `YYYY-MM-DD`, and a decimal with `_`.
+- § 14a Modul 3: equally long tariff bands at other hours are not identical
+  windows, and the two hours of Hochtarif are checked in every month billed.
+
+### Changed — allocation and EEG
+
+- **Breaking:** MiSpeL and EnFG § 46 inputs are refused for a hole
+  (`EegError::Missing`) or a register of the wrong direction
+  (`EegError::Channel`); the Pauschaloption needs its whole period. An empty
+  input is `EegError::Empty`.
+- **Breaking:** a formula refuses a MeLo series of the wrong channel
+  (`FormulaError::WrongChannel`), and one that states a step twice is refused
+  (`FormulaError::DuplicateStep`), on the wire too. A quotient is cut from its
+  exact value, and deeply nested formulas no longer exhaust the stack.
+- Charging sessions are prorated to the nanosecond; an overflow is
+  `SessionError::Overflow`, not a panic.
+- `AllocationKey::Cascading` goes on after a round that only filled members to
+  their cap: the rest of the pool is offered to the others instead of staying
+  residual.
+- § 42c readiness: only a Pauschale rules a point out by its method; an SLP or
+  TLP point is judged by its meter.
+- The discriminants of `AccuracyError` and `EegError` moved, and
+  `WeekOutcome::is_complete` is no longer `const`.
+- Yearly § 42c totals and long register chains are summed once per quarter, not
+  once per window.
+
+### Changed — package
+
+- The published crate carries `clippy.toml`, which one of its tests reads.
+
 ## [0.40.0] — 2026-12-22
 
 ### Added

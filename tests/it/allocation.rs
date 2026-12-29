@@ -550,3 +550,17 @@ fn credited_quantities_carry_the_places_of_their_key_and_rounding() {
         (Decimal::new(12_345_678, 8), 8)
     );
 }
+
+/// A participant named twice in a key is refused, not settled by the last entry.
+#[cfg(feature = "serde")]
+#[test]
+fn a_repeated_participant_in_a_key_is_refused() {
+    let id = "DE0001234567890000000000000000001";
+    for (kind, field) in [("CONSTANT", "fractions"), ("CASCADING", "weights")] {
+        let json = |entries: &str| format!(r#"{{"kind":"{kind}","{field}":{{{entries}}}}}"#);
+        let once = json(&format!(r#""{id}":"0.6""#));
+        assert!(serde_json::from_str::<AllocationKey>(&once).is_ok());
+        let twice = json(&format!(r#""{id}":"0.6","{id}":"0.3""#));
+        assert!(serde_json::from_str::<AllocationKey>(&twice).is_err());
+    }
+}

@@ -1,10 +1,11 @@
 +++
 title = "Electricity allocation and energy sharing"
-description = "Allocate electricity under §§ 42b and 42c EnWG in Rust. Settle plant credits and member demand per quarter-hour, restore archived allocations, and check another implementation against shared test months."
-weight = 12
+description = "Allocate electricity under §§ 42b and 42c EnWG in Rust: plant credits and member demand per quarter-hour, the UTILTS Berechnungsformel, archived settlements."
+weight = 13
 aliases = ["/docs/virtual-meters/", "/docs/sessions-and-allocation/"]
 [extra]
 group = "Specialised"
+seo_title = "§ 42b and § 42c EnWG energy sharing in Rust"
 +++
 
 ## The Berechnungsformel

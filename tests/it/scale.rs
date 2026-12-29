@@ -83,11 +83,7 @@ fn a_settlement_year_runs_in_linear_time() {
     assert_eq!(report.grade(), Grade::C);
 
     // 2. Substitution of every rejected and missing slot.
-    let policy = Policy::metering_code(
-        metering::Sparte::Strom,
-        Bundesland::Be,
-        SubstitutionReason::CommunicationFailure,
-    );
+    let policy = Policy::metering_code(Bundesland::Be, SubstitutionReason::CommunicationFailure);
     let filled = substitute(&series, &report, &policy).unwrap();
     assert_eq!(filled.series.len(), 35_040);
     assert_eq!(filled.substitutes.len(), 300);
@@ -110,6 +106,24 @@ fn a_settlement_year_runs_in_linear_time() {
         "a settlement year took {:?} — that is a change of complexity class, not a slow machine",
         started.elapsed()
     );
+}
+
+/// Half a year missing: each slot's references lie before the outage, and the
+/// search for them must not walk back through it.
+#[test]
+fn a_half_year_outage_fills_in_linear_time() {
+    let started = Instant::now();
+    let mut year = year_2026();
+    year.drain(10_000..28_000);
+    let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, year).unwrap();
+    let period = DayBoundary::Strom.year(2026).unwrap();
+    let report = validate(&series, &Rules::strom(period, period.end(), None));
+    let policy = Policy::metering_code(Bundesland::Be, SubstitutionReason::CommunicationFailure);
+    let filled = substitute(&series, &report, &policy).unwrap();
+    assert_eq!(filled.substitutes.len(), 18_000);
+    // Quadratic in the outage it took several seconds in a debug build.
+    let budget = StdDuration::from_secs(20);
+    assert!(started.elapsed() < budget, "{:?}", started.elapsed());
 }
 
 /// A day-long device log sampled every minute, placed on the quarter-hour grid.

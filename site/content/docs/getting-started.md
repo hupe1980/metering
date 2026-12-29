@@ -4,6 +4,7 @@ description = "Install the crate and do the five everyday things: build a series
 weight = 1
 [extra]
 group = "Start"
+seo_title = "Getting started: validate and aggregate meter data in Rust"
 +++
 
 ## Install
@@ -108,7 +109,7 @@ assert_eq!(period.spitzenleistung_kw, Some(dec!(4)));
 
 // HT 06:00–22:00 on weekdays, NT for the rest.
 let zzd = Zaehlzeitdefinition::ht_nt("NB-1", date(2026, 1, 1), 6 * 60, 22 * 60).unwrap();
-let split = zzd.split_energy(series.as_slice()).unwrap();
+let split = zzd.split_energy(&series).unwrap();
 assert_eq!(split.per_register[HT], dec!(64));
 assert_eq!(split.per_register[NT], dec!(32));
 assert!(split.is_complete());

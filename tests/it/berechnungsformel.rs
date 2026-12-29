@@ -903,3 +903,30 @@ fn the_result_carries_the_worst_quality() {
     assert_eq!(out.series.as_slice()[0].quality(), QualityFlag::Estimated);
     assert_eq!(out.series.channel(), None);
 }
+
+/// A step given twice decides nothing by its order, in code or on the wire.
+#[test]
+fn a_repeated_step_is_refused() {
+    let id = StepId::new(1).unwrap();
+    let sum = |n| {
+        Step::Sum(vec![(
+            Sign::Plus,
+            Operand::Melo(MeloOperand::new(melo(n), FlowDirection::Verbrauch)),
+        )])
+    };
+    assert_eq!(
+        Formula::new(id, [(id, sum(1)), (id, sum(2))]),
+        Err(FormulaError::DuplicateStep { step: id })
+    );
+    #[cfg(feature = "serde")]
+    {
+        let json = |n| serde_json::to_string(&Formula::new(id, [(id, sum(n))]).unwrap()).unwrap();
+        let one = json(1);
+        let (head, tail) = one.split_once(r#""steps":{"#).unwrap();
+        let entry = tail.strip_suffix("}}").unwrap();
+        let twice = format!(r#"{head}"steps":{{{entry},{entry}}}}}"#);
+        assert!(serde_json::from_str::<Formula>(&one).is_ok());
+        let error = serde_json::from_str::<Formula>(&twice).unwrap_err();
+        assert!(error.to_string().contains("repeated"), "{error}");
+    }
+}

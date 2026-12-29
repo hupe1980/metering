@@ -38,9 +38,9 @@
 use jiff::Timestamp;
 use rust_decimal::Decimal;
 
-use super::{EegError, align, coincident, sum};
+use super::{EegError, align, coincident, gapless, sum};
 use crate::series::Series;
-use crate::series::interval::QualityFlag;
+use crate::series::interval::{Direction, QualityFlag};
 use crate::time::calendar::DayBoundary;
 
 /// One quarter-hour of [`Zeitgleichheit`]: both inputs and the counted share.
@@ -87,12 +87,20 @@ impl Zeitgleichheit {
 /// # Errors
 ///
 /// [`EegError`] when a series is not quarter-hourly, the two grids differ
-/// (named by instant), a value is negative or non-billable, or on overflow.
+/// (named by instant) or leave out a quarter-hour, there is none at all, a labelled series is not active energy drawn, a value is
+/// negative or non-billable, or on overflow.
 pub fn zeitgleichheit(
     consumption: &Series,
     withdrawal: &Series,
 ) -> Result<Zeitgleichheit, EegError> {
-    let rows = align(&[("consumption", consumption), ("withdrawal", withdrawal)])?;
+    let rows = align(&[
+        ("consumption", Direction::Import, consumption),
+        ("withdrawal", Direction::Import, withdrawal),
+    ])?;
+    if rows.is_empty() {
+        return Err(EegError::Empty);
+    }
+    gapless(&rows)?;
     let intervals: Vec<CoincidentInterval> = rows
         .into_iter()
         .map(|r| CoincidentInterval {
@@ -169,6 +177,24 @@ mod tests {
             })
             .collect();
         Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, ivs).unwrap()
+    }
+
+    /// An hour both meters miss is no hour without consumption.
+    #[test]
+    fn a_hole_in_both_series_is_refused() {
+        let holed = {
+            let mut slots = series(&[dec!(1), dec!(1), dec!(1)]).into_intervals();
+            slots.remove(1);
+            Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots).unwrap()
+        };
+        assert_eq!(
+            zeitgleichheit(&holed, &holed),
+            Err(EegError::Missing {
+                at: ts("2026-03-29T00:15Z")
+            })
+        );
+        let empty = series(&[]);
+        assert_eq!(zeitgleichheit(&empty, &empty), Err(EegError::Empty));
     }
 
     #[test]

@@ -17,10 +17,10 @@
 //!
 //! | Family | Usage |
 //! |---|---|
-//! | H0 | Residential households |
-//! | G0–G6 | Commercial, various sub-types |
-//! | L0–L2 | Agricultural (Landwirtschaft) |
-//! | H25/G25/L25/P25/S25 | The 2025 revision |
+//! | H0 | Residential households, by [`VdewSeason`] |
+//! | G0–G6 | Commercial, various sub-types, by [`VdewSeason`] |
+//! | L0–L2 | Agricultural (Landwirtschaft), by [`VdewSeason`] |
+//! | H25/G25/L25/P25/S25 | The 2025 revision, by calendar month |
 //!
 //! Start here: [`DynamicSlpProfile::value_at`].
 
@@ -28,6 +28,7 @@ use std::collections::BTreeMap;
 
 use crate::dec;
 use jiff::Timestamp;
+use jiff::civil::Date;
 use rust_decimal::Decimal;
 
 use crate::precision::{
@@ -159,6 +160,18 @@ impl LoadProfile {
     }
 }
 
+impl LoadProfile {
+    /// `true` for the 1999 profiles, whose tables are keyed by [`VdewSeason`];
+    /// the 2025 ones are keyed by calendar month.
+    #[must_use]
+    pub const fn is_seasonal(self) -> bool {
+        !matches!(
+            self,
+            Self::H25 | Self::G25 | Self::L25 | Self::P25 | Self::S25
+        )
+    }
+}
+
 // ── Dynamisierung ─────────────────────────────────────────────────────────────
 
 /// A Dynamisierungsfunktion — a quartic in the day of the year.
@@ -272,8 +285,59 @@ impl SlpDayType {
     }
 }
 
+/// The three seasons of the 1999 VDEW profiles. They change inside a month,
+/// so no calendar month stands for one.
+///
+/// VDEW *Anwendung der Repräsentativen VDEW-Lastprofile step-by-step*
+/// (M-05/2000): Winter 1.11.–20.03., Sommer 15.05.–14.09., Übergang
+/// 21.03.–14.05. and 15.09.–31.10.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum VdewSeason {
+    /// 1 November to 20 March.
+    Winter,
+    /// 15 May to 14 September.
+    Sommer,
+    /// 21 March to 14 May, and 15 September to 31 October.
+    Uebergang,
+}
+
+impl VdewSeason {
+    /// Every season, in declaration order.
+    pub const ALL: [Self; 3] = [Self::Winter, Self::Sommer, Self::Uebergang];
+
+    /// Stable DB/wire label. Matches the `serde` tag and
+    /// [`FromStr`](std::str::FromStr) input.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Winter => "WINTER",
+            Self::Sommer => "SOMMER",
+            Self::Uebergang => "UEBERGANG",
+        }
+    }
+
+    /// The season `date` lies in.
+    ///
+    /// ```rust
+    /// use metering::slp::strom::VdewSeason;
+    /// use jiff::civil::date;
+    ///
+    /// assert_eq!(VdewSeason::of(date(2026, 3, 20)), VdewSeason::Winter);
+    /// assert_eq!(VdewSeason::of(date(2026, 3, 21)), VdewSeason::Uebergang);
+    /// ```
+    #[must_use]
+    pub fn of(date: Date) -> Self {
+        match (date.month(), date.day()) {
+            (11 | 12 | 1 | 2, _) | (3, ..=20) => Self::Winter,
+            (5, 15..) | (6..=8, _) | (9, ..=14) => Self::Sommer,
+            _ => Self::Uebergang,
+        }
+    }
+}
+
 crate::ids::codes::string_codes! {
     SlpDayType;
+    VdewSeason;
     LoadProfile;
 }
 
@@ -290,12 +354,23 @@ pub enum SlpTableError {
     /// The month is not 1..=12.
     #[error("month {0} is not 1..=12")]
     Month(i8),
+    /// The table is keyed the other way: by [`VdewSeason`] for a 1999 profile,
+    /// by calendar month for a 2025 one.
+    #[error("the {0} table is keyed by {key}", key = if .0.is_seasonal() { "season" } else { "month" })]
+    Key(LoadProfile),
     /// The day table does not hold exactly 96 quarter-hour values.
     #[error("a day table holds 96 quarter-hour values, got {0}")]
     Length(usize),
 }
 
-/// A profile value table, keyed by `(month, day type)`.
+/// What one set of day tables is keyed by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    Month(i8),
+    Season(VdewSeason),
+}
+
+/// A profile value table, keyed by month or season, and day type.
 ///
 /// BDEW *Hinweise zu den aktualisierten Standardlastprofilen Strom*
 /// (17.03.2025), §1, states the shape verbatim:
@@ -306,13 +381,15 @@ pub enum SlpTableError {
 /// > Feiertagskalender** nach Definition des BDEW. […] Alle Profile sind auf
 /// > **1 Mio. kWh** Jahresverbrauchsmenge normiert.
 ///
-/// So the table is 12 × 3 × 96 values, with the day type resolved against the
-/// delivery point's Bundesland ([`SlpCalendar`]). No value tables are
+/// So a 2025 table is 12 × 3 × 96 values, loaded with [`insert`](Self::insert).
+/// A 1999 one is 3 × 3 × 96, by [`VdewSeason`], loaded with
+/// [`insert_season`](Self::insert_season). The day type is resolved against
+/// the delivery point's Bundesland ([`SlpCalendar`]). No value tables are
 /// embedded: the operator loads the set it bills on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DynamicSlpProfile {
     profile: LoadProfile,
-    values: BTreeMap<(i8, SlpDayType), Vec<Decimal>>,
+    values: BTreeMap<(Key, SlpDayType), Vec<Decimal>>,
     dynamization: Option<Dynamization>,
 }
 
@@ -339,13 +416,14 @@ impl DynamicSlpProfile {
         self
     }
 
-    /// Load the day table of `month` (1..=12) and `day_type`: the 96
-    /// quarter-hour values in wall-clock order, `00:00-00:15` first.
+    /// Load the day table of `month` (1..=12) and `day_type` of a 2025
+    /// profile: the 96 quarter-hour values in wall-clock order, `00:00-00:15`
+    /// first.
     ///
     /// # Errors
     ///
-    /// [`SlpTableError`] for a month outside 1..=12 or a table that is not 96
-    /// values long.
+    /// [`SlpTableError`] for a 1999 profile, a month outside 1..=12 or a table
+    /// that is not 96 values long.
     pub fn insert(
         &mut self,
         month: i8,
@@ -355,10 +433,38 @@ impl DynamicSlpProfile {
         if !(1..=12).contains(&month) {
             return Err(SlpTableError::Month(month));
         }
+        self.load(Key::Month(month), day_type, values)
+    }
+
+    /// Load the day table of `season` and `day_type` of a 1999 profile; the
+    /// values as for [`insert`](Self::insert).
+    ///
+    /// # Errors
+    ///
+    /// [`SlpTableError`] for a 2025 profile or a table that is not 96 values
+    /// long.
+    pub fn insert_season(
+        &mut self,
+        season: VdewSeason,
+        day_type: SlpDayType,
+        values: Vec<Decimal>,
+    ) -> Result<(), SlpTableError> {
+        self.load(Key::Season(season), day_type, values)
+    }
+
+    fn load(
+        &mut self,
+        key: Key,
+        day_type: SlpDayType,
+        values: Vec<Decimal>,
+    ) -> Result<(), SlpTableError> {
+        if matches!(key, Key::Season(_)) != self.profile.is_seasonal() {
+            return Err(SlpTableError::Key(self.profile));
+        }
         if values.len() != QUARTERS_PER_DAY_TABLE {
             return Err(SlpTableError::Length(values.len()));
         }
-        self.values.insert((month, day_type), values);
+        self.values.insert((key, day_type), values);
         Ok(())
     }
 
@@ -368,21 +474,20 @@ impl DynamicSlpProfile {
         self.profile
     }
 
-    /// `true` when all 12 × 3 day tables are present.
+    /// `true` when every day table is present: 12 × 3 by month, 3 × 3 by
+    /// season.
     #[must_use]
     pub fn is_complete(&self) -> bool {
-        (1i8..=12).all(|m| {
-            SlpDayType::ALL
-                .iter()
-                .all(|dt| self.values.contains_key(&(m, *dt)))
-        })
+        // `load` admits only valid keys of the profile's own kind, each once.
+        let keys = if self.profile.is_seasonal() { 3 } else { 12 };
+        self.values.len() == keys * SlpDayType::ALL.len()
     }
 
     /// The profile value of the quarter-hour containing `instant`, with the
     /// Dynamisierungsfunktion applied where the profile requires it.
     ///
     /// The instant is read on the **Berlin wall clock** (the workbook rows are
-    /// local time), which fixes the month, the day type under `calendar`, the
+    /// local time), which fixes the month or season, the day type under `calendar`, the
     /// day of the year and the quarter-hour row. The Anwendungshilfe states no
     /// DST rule, so on the 23-hour day rows `02:00`–`02:45` are never read and
     /// on the 25-hour day both passes through `02:xx` read the same rows.
@@ -411,9 +516,14 @@ impl DynamicSlpProfile {
         let local = crate::time::calendar::berlin().to_datetime(instant);
         let quarter =
             usize::try_from(local.hour()).ok()? * 4 + usize::try_from(local.minute()).ok()? / 15;
+        let key = if self.profile.is_seasonal() {
+            Key::Season(VdewSeason::of(date))
+        } else {
+            Key::Month(date.month())
+        };
         let raw = self
             .values
-            .get(&(date.month(), calendar.day_type(date)))?
+            .get(&(key, calendar.day_type(date)))?
             .get(quarter)
             .copied()?;
         if self.profile.requires_dynamization() {
@@ -425,8 +535,8 @@ impl DynamicSlpProfile {
     }
 }
 
-/// The `serde` form: a list of `{ month, day_type, values }` records (a tuple
-/// key is not a JSON object key).
+/// The `serde` form: a list of `{ month, season, day_type, values }` records
+/// (a tuple key is not a JSON object key), one of `month` and `season` null.
 #[cfg(feature = "serde")]
 #[derive(Serialize, Deserialize)]
 struct RawProfile {
@@ -438,7 +548,8 @@ struct RawProfile {
 #[cfg(feature = "serde")]
 #[derive(Serialize, Deserialize)]
 struct RawDay {
-    month: i8,
+    month: Option<i8>,
+    season: Option<VdewSeason>,
     day_type: SlpDayType,
     #[serde(with = "crate::wire::decimal_vec")]
     values: Vec<Decimal>,
@@ -453,10 +564,17 @@ impl Serialize for DynamicSlpProfile {
             days: self
                 .values
                 .iter()
-                .map(|(&(month, day_type), values)| RawDay {
-                    month,
-                    day_type,
-                    values: values.clone(),
+                .map(|(&(key, day_type), values)| {
+                    let (month, season) = match key {
+                        Key::Month(m) => (Some(m), None),
+                        Key::Season(s) => (None, Some(s)),
+                    };
+                    RawDay {
+                        month,
+                        season,
+                        day_type,
+                        values: values.clone(),
+                    }
                 })
                 .collect(),
         }
@@ -473,9 +591,16 @@ impl<'de> Deserialize<'de> for DynamicSlpProfile {
         let mut table = Self::new(raw.profile);
         table.dynamization = raw.dynamization;
         for day in raw.days {
-            table
-                .insert(day.month, day.day_type, day.values)
-                .map_err(serde::de::Error::custom)?;
+            match (day.month, day.season) {
+                (Some(m), None) => table.insert(m, day.day_type, day.values),
+                (None, Some(s)) => table.insert_season(s, day.day_type, day.values),
+                _ => {
+                    return Err(serde::de::Error::custom(
+                        "a day table names either a month or a season",
+                    ));
+                }
+            }
+            .map_err(serde::de::Error::custom)?;
         }
         Ok(table)
     }
@@ -560,6 +685,58 @@ mod tests {
             Err(SlpTableError::Length(95))
         );
         assert!(!t.is_complete());
+    }
+
+    /// VDEW M-05/2000: the first and last day of each season.
+    #[test]
+    fn a_1999_profile_changes_season_inside_a_month() {
+        let mut g0 = DynamicSlpProfile::new(LoadProfile::G0);
+        assert_eq!(
+            g0.insert(3, SlpDayType::Werktag, vec![dec!(1); 96]),
+            Err(SlpTableError::Key(LoadProfile::G0))
+        );
+        for (season, v) in [
+            (VdewSeason::Winter, dec!(1)),
+            (VdewSeason::Sommer, dec!(2)),
+            (VdewSeason::Uebergang, dec!(3)),
+        ] {
+            assert!(!g0.is_complete());
+            for day_type in SlpDayType::ALL {
+                g0.insert_season(season, day_type, vec![v; 96]).unwrap();
+            }
+        }
+        assert!(g0.is_complete());
+        let cal = SlpCalendar::new(Bundesland::Be);
+        for (instant, v) in [
+            ("2026-03-20T22:45Z", dec!(1)),
+            ("2026-03-20T23:00Z", dec!(3)),
+            ("2026-05-14T21:45Z", dec!(3)),
+            ("2026-05-14T22:00Z", dec!(2)),
+            ("2026-09-14T21:45Z", dec!(2)),
+            ("2026-09-14T22:00Z", dec!(3)),
+            ("2026-10-31T22:45Z", dec!(3)),
+            ("2026-10-31T23:00Z", dec!(1)),
+            ("2026-01-15T12:00Z", dec!(1)),
+        ] {
+            assert_eq!(g0.value_at(ts(instant), &cal), Some(v), "{instant}");
+        }
+
+        let mut g25 = DynamicSlpProfile::new(LoadProfile::G25);
+        let err = g25
+            .insert_season(VdewSeason::Winter, SlpDayType::Werktag, vec![dec!(1); 96])
+            .unwrap_err();
+        assert_eq!(err.to_string(), "the G25 table is keyed by month");
+
+        #[cfg(feature = "serde")]
+        {
+            let json = serde_json::to_string(&g0).unwrap();
+            assert_eq!(
+                serde_json::from_str::<DynamicSlpProfile>(&json).unwrap(),
+                g0
+            );
+            let both = json.replacen("\"month\":null", "\"month\":1", 1);
+            assert!(serde_json::from_str::<DynamicSlpProfile>(&both).is_err());
+        }
     }
 
     /// The instant is read on the Berlin wall clock: 23:00 UTC on a winter

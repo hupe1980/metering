@@ -79,7 +79,7 @@ pub struct PlantBalance {
         feature = "serde",
         serde(
             serialize_with = "crate::wire::decimal_map::serialize",
-            deserialize_with = "crate::wire::decimal_map::deserialize_unique"
+            deserialize_with = "crate::wire::decimal_map::deserialize"
         )
     )]
     pub credits: BTreeMap<MeloId, Decimal>,
@@ -417,47 +417,83 @@ fn plant_sums(plants: &BTreeMap<MeloId, PlantBalance>) -> Option<(Decimal, Decim
     ))
 }
 
+/// The sum of every column over the rows. All rows hold the same plants, the
+/// same credits per plant and the same members, so the columns run in key order.
 fn window_totals(rows: &[SharingQuarter]) -> Result<SharingBalance, AllocationError> {
     let first = &rows[0].balance;
-    let column = |f: &dyn Fn(&SharingBalance) -> Decimal, meter| {
-        exact::sum(&rows.iter().map(|r| f(&r.balance)).collect::<Vec<_>>())
-            .ok_or(AllocationError::TotalOverflow { meter })
+    let mut plants: Vec<([exact::Sum; 4], Vec<exact::Sum>)> = first
+        .plants
+        .values()
+        .map(|p| {
+            (
+                Default::default(),
+                vec![exact::Sum::default(); p.credits.len()],
+            )
+        })
+        .collect();
+    let mut members: Vec<[exact::Sum; 4]> = vec![Default::default(); first.members.len()];
+    let add = |sums: &mut [exact::Sum; 4], values: [Decimal; 4]| {
+        for (sum, value) in sums.iter_mut().zip(values) {
+            sum.add(value);
+        }
     };
-    let mut plants = BTreeMap::new();
-    for (&id, plant) in &first.plants {
-        let meter = AllocationSource::NamedPlant(id);
-        let sum = |f: fn(&PlantBalance) -> Decimal| column(&|b| f(&b.plants[&id]), meter);
-        let credits = plant
-            .credits
-            .keys()
-            .map(|&member| Ok((member, column(&|b| b.plants[&id].credits[&member], meter)?)))
-            .collect::<Result<_, AllocationError>>()?;
-        plants.insert(
-            id,
-            PlantBalance {
-                generation: sum(|p| p.generation)?,
-                pool: sum(|p| p.pool)?,
-                allocated: sum(|p| p.allocated)?,
-                residual: sum(|p| p.residual)?,
-                credits,
-            },
-        );
+    for row in rows {
+        for ((columns, credits), p) in plants.iter_mut().zip(row.balance.plants.values()) {
+            add(columns, [p.generation, p.pool, p.allocated, p.residual]);
+            for (sum, credit) in credits.iter_mut().zip(p.credits.values()) {
+                sum.add(*credit);
+            }
+        }
+        for (columns, m) in members.iter_mut().zip(row.balance.members.values()) {
+            add(
+                columns,
+                [m.consumption, m.demand, m.allocated, m.supplementary_supply],
+            );
+        }
     }
-    let mut members = BTreeMap::new();
-    for &id in first.members.keys() {
-        let sum = |f: fn(&MemberBalance) -> Decimal| {
-            column(&|b| f(&b.members[&id]), AllocationSource::Participant(id))
-        };
-        members.insert(
-            id,
-            MemberBalance {
-                consumption: sum(|m| m.consumption)?,
-                demand: sum(|m| m.demand)?,
-                allocated: sum(|m| m.allocated)?,
-                supplementary_supply: sum(|m| m.supplementary_supply)?,
+    let total = |sum: exact::Sum, meter| sum.get().ok_or(AllocationError::TotalOverflow { meter });
+    let plants = first
+        .plants
+        .iter()
+        .zip(plants)
+        .map(
+            |((&id, plant), ([generation, pool, allocated, residual], credits))| {
+                let total = |sum| total(sum, AllocationSource::NamedPlant(id));
+                Ok((
+                    id,
+                    PlantBalance {
+                        generation: total(generation)?,
+                        pool: total(pool)?,
+                        allocated: total(allocated)?,
+                        residual: total(residual)?,
+                        credits: plant
+                            .credits
+                            .keys()
+                            .zip(credits)
+                            .map(|(&member, sum)| Ok((member, total(sum)?)))
+                            .collect::<Result<_, AllocationError>>()?,
+                    },
+                ))
             },
-        );
-    }
+        )
+        .collect::<Result<_, AllocationError>>()?;
+    let members = first
+        .members
+        .keys()
+        .zip(members)
+        .map(|(&id, [consumption, demand, allocated, supply])| {
+            let total = |sum| total(sum, AllocationSource::Participant(id));
+            Ok((
+                id,
+                MemberBalance {
+                    consumption: total(consumption)?,
+                    demand: total(demand)?,
+                    allocated: total(allocated)?,
+                    supplementary_supply: total(supply)?,
+                },
+            ))
+        })
+        .collect::<Result<_, AllocationError>>()?;
     community_balance(plants, members).ok_or(AllocationError::TotalOverflow {
         meter: AllocationSource::Community,
     })

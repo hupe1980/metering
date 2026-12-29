@@ -164,12 +164,16 @@ impl Unit {
 
     /// Parse an energy or volume symbol (Wh…GWh, MJ, GJ, m³, litres, and their
     /// UN/ECE Rec. 20 codes), case-insensitively, into the canonical kWh or m³
-    /// plus the exact factor converting into it. `None` for anything else.
+    /// plus the exact factor converting into it. `None` for anything else —
+    /// `"mWh"` and `"mJ"` too, which SI reads as *milli*, not *mega*.
     ///
     /// EN 1434-1 cl. 6.3.1 lets heat meters register in J or Wh and any
     /// decimal multiple.
     #[must_use]
     pub fn parse_scaled(s: &str) -> Option<UnitScale> {
+        if matches!(s.trim(), "mWh" | "mJ") {
+            return None;
+        }
         let (unit, num, den) = match s.trim().to_lowercase().as_str() {
             "kwh" | "kwh_th" | "kwh_hs" => (Self::KiloWattHour, 1, 1),
             "wh" => (Self::KiloWattHour, 1, 1_000),
@@ -891,6 +895,16 @@ mod unit_tests {
                 sparte.measured_unit() != sparte.billing_unit(),
                 sparte.requires_conversion()
             );
+        }
+    }
+
+    /// SI: `m` is milli, `M` mega; an all-lowercase spelling is a known slip for mega.
+    #[test]
+    fn a_milli_unit_is_not_read_as_mega() {
+        assert_eq!(Unit::parse_scaled("mWh"), None);
+        assert_eq!(Unit::parse_scaled("mJ"), None);
+        for mega in ["MWh", "mwh", "MWH"] {
+            assert_eq!(Unit::parse_scaled(mega).unwrap().factor(), (1_000, 1));
         }
     }
 

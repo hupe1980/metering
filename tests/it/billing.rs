@@ -18,6 +18,15 @@ use metering::vee::classification::Messtyp;
 use metering::{DayBoundary, MeterInterval, QualityFlag, Resolution, Series};
 use rust_decimal::Decimal;
 
+fn qh(intervals: &[MeterInterval]) -> Series {
+    Series::new(
+        Resolution::QUARTER_HOUR,
+        DayBoundary::Strom,
+        intervals.to_vec(),
+    )
+    .unwrap()
+}
+
 /// Aggregate `intervals` as one Strom series over the year they fall in.
 fn bill(intervals: &[MeterInterval]) -> BillingPeriod {
     let resolution = Resolution::from_observed_seconds(intervals[0].duration_secs()).unwrap();
@@ -237,7 +246,7 @@ fn ht_nt_splits_a_weekday() {
     let mut intervals = quarter_hours(ts("2026-01-05T09:00Z"), &[dec!(4.0)], &[m]);
     intervals.extend(quarter_hours(ts("2026-01-05T23:00Z"), &[dec!(1.0)], &[m]));
     let zzd = Zaehlzeitdefinition::ht_nt("NB-1", date(2026, 1, 1), 6 * 60, 22 * 60).unwrap();
-    let split = zzd.split_energy(&intervals).unwrap();
+    let split = zzd.split_energy(&qh(&intervals)).unwrap();
     assert_eq!(split.per_register[HT], dec!(4.0));
     assert_eq!(split.per_register[NT], dec!(1.0));
     assert_eq!(
@@ -255,7 +264,7 @@ fn ht_nt_puts_the_weekend_in_nt() {
         &[QualityFlag::Measured],
     );
     let zzd = Zaehlzeitdefinition::ht_nt("NB-1", date(2026, 1, 1), 6 * 60, 22 * 60).unwrap();
-    let split = zzd.split_energy(&intervals).unwrap();
+    let split = zzd.split_energy(&qh(&intervals)).unwrap();
     assert!(!split.per_register.contains_key(HT));
     assert_eq!(split.per_register[NT], dec!(3.0));
 }
@@ -278,7 +287,7 @@ fn modul_3_splits_a_day_into_three_registers() {
     let start = DayBoundary::Strom.day(date(2026, 1, 5)).unwrap().start();
     let intervals = quarter_hours(start, &[dec!(1); 96], &[QualityFlag::Measured; 96]);
 
-    let split = zzd.split_energy(&intervals).unwrap();
+    let split = zzd.split_energy(&qh(&intervals)).unwrap();
     assert_eq!(split.per_register[HT], dec!(12));
     assert_eq!(split.per_register[NT], dec!(32));
     assert_eq!(split.per_register[ST], dec!(52));

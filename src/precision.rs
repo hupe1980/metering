@@ -12,7 +12,7 @@
 //! | [`FORECAST_DP`] | 3 | half away from zero | none stated — kaufmännisch |
 //! | [`SEASONAL_FACTOR_DP`] | 4 | half away from zero | none stated — kaufmännisch |
 //! | [`FORECAST_ACCURACY_DP`] | 4 | half away from zero | none stated — kaufmännisch |
-//! | [`SUBSTITUTE_DP`] | 6 | half away from zero | none stated — kaufmännisch |
+//! | [`SUBSTITUTE_DP`] | 6 | half away from zero | none stated — kaufmännisch; a share of a target by the largest remainder ([`SUBSTITUTE_SHARE_STRATEGY`]) |
 //! | [`ALLOCATION_DP`] | 6 | **toward zero** | none stated — a session cumulative or a community share truncated as a quantity |
 //! | [`FORMULA_QUOTIENT_DP`] | 6 | **toward zero** | none stated (UTILTS AHB 1.1 / MIG 1.1e); a Z81/Z80 quotient |
 //! | [`DYNAMIZATION_DP`] | 4 | half away from zero | BDEW AWH SLP Strom 2025 § 2.1 states the places ("auf vier Nachkommastellen"), not a mode |
@@ -66,6 +66,10 @@ pub const FORECAST_ACCURACY_STRATEGY: RoundingStrategy = KAUFMAENNISCH;
 pub const SUBSTITUTE_DP: u32 = 6;
 /// Mode for [`SUBSTITUTE_DP`].
 pub const SUBSTITUTE_STRATEGY: RoundingStrategy = KAUFMAENNISCH;
+/// Mode for a substitute's share of a register advance or a daily average:
+/// down, the units left over going to the shares that lost most, so the shares
+/// sum to the target and none turns negative.
+pub const SUBSTITUTE_SHARE_STRATEGY: RoundingStrategy = RoundingStrategy::ToNegativeInfinity;
 
 /// Decimal places for a session's pro-rata cumulative and a community share
 /// truncated as a quantity: **6**.

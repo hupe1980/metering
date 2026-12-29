@@ -8,8 +8,9 @@
 //! ratio           = tan(arccos(cos φ)) = √(1 − cos²φ) ÷ cos φ
 //! ```
 //!
-//! No national rule fixes the ratio — § 17 Abs. 1 StromNEV leaves it to the
-//! Ergänzende Bedingungen and the Preisblatt. Published Preisblätter use
+//! No national rule fixes the ratio: § 17 Abs. 1 StromNEV, in force up to
+//! [`STROMNEV_AUSSERKRAFT`](crate::billing::aggregation::STROMNEV_AUSSERKRAFT),
+//! leaves it to the Ergänzende Bedingungen and the Preisblatt. Published Preisblätter use
 //! **50 % der Wirkarbeit** ([`RATIO_HALF`]) or **cos φ = 0,9**
 //! ([`RATIO_COS_PHI_0_9`]); any other value goes through
 //! [`ReactiveLimit::new`]. Neither is a default.

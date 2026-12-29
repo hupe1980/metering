@@ -21,9 +21,9 @@ use jiff::Timestamp;
 use rust_decimal::Decimal;
 
 use super::{Abgrenzungsfall, Einspeisung, Gate};
-use crate::eeg::{EegError, Row, add, align, coincident, mul, share, sub, sum};
+use crate::eeg::{EegError, Row, add, align, coincident, gapless, mul, share, sub, sum};
 use crate::series::Series;
-use crate::series::interval::QualityFlag;
+use crate::series::interval::{Direction, QualityFlag};
 use crate::time::calendar::DayBoundary;
 use crate::time::resolution::Resolution;
 
@@ -257,7 +257,8 @@ impl Monat {
     }
 }
 
-/// The intervals of one quarter-hour series must lie in one calendar month.
+/// The quarter-hours must follow one another inside one calendar month. Where
+/// they start and end is the caller's: a Rumpfmonat is shorter.
 fn one_month(rows: &[Row]) -> Result<(Timestamp, Timestamp), EegError> {
     let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
         return Err(EegError::Empty);
@@ -268,6 +269,7 @@ fn one_month(rows: &[Row]) -> Result<(Timestamp, Timestamp), EegError> {
     if let Some(out) = rows.iter().find(|r| r.to > month.end()) {
         return Err(EegError::OutsidePeriod { at: out.from });
     }
+    gapless(rows)?;
     Ok((first.from, last.to))
 }
 
@@ -282,24 +284,31 @@ struct Split {
 }
 
 impl Abgrenzungsoption<'_> {
-    /// Evaluate one calendar month or Rumpfmonat.
+    /// Evaluate one calendar month or Rumpfmonat: whatever the series hold, from
+    /// [`Monat::from`] to [`Monat::to`]. A month cut short by missing data looks
+    /// like a Rumpfmonat, so compare the two with the month you meant.
     ///
     /// # Errors
     ///
     /// [`EegError`] when a series is not quarter-hourly, the grids differ, a
-    /// value is negative or non-billable, the quarter-hours reach into a
+    /// quarter-hour in between is missing, a labelled series carries another
+    /// channel, a value is negative or non-billable, the quarter-hours reach into a
     /// second calendar month, an A5 weight is not positive, a plant list is
     /// empty, or on overflow.
     pub fn monat(&self) -> Result<Monat, EegError> {
-        let mut inputs: Vec<(&'static str, &Series)> = vec![
-            ("Z1NB", self.z1nb),
-            (self.einspeisung.name(), self.einspeisung.series()),
-            ("Z2V", self.z2v),
-            ("Z2E", self.z2e),
+        let mut inputs: Vec<(&'static str, Direction, &Series)> = vec![
+            ("Z1NB", Direction::Import, self.z1nb),
+            (
+                self.einspeisung.name(),
+                Direction::Export,
+                self.einspeisung.series(),
+            ),
+            ("Z2V", Direction::Import, self.z2v),
+            ("Z2E", Direction::Export, self.z2e),
         ];
         if let Basisfall::MitSpeicherzaehler { z3v, z3e } = self.basisfall {
-            inputs.push(("Z3V", z3v));
-            inputs.push(("Z3E", z3e));
+            inputs.push(("Z3V", Direction::Import, z3v));
+            inputs.push(("Z3E", Direction::Export, z3e));
         }
         let z4_at = inputs.len();
         if let Anlagen::Vorrang { vorrang, .. } = &self.anlagen {
@@ -308,7 +317,7 @@ impl Abgrenzungsoption<'_> {
                     what: "A6 needs at least one plant with priority",
                 });
             }
-            inputs.extend(vorrang.iter().map(|p| ("Z4E", p.z4e)));
+            inputs.extend(vorrang.iter().map(|p| ("Z4E", Direction::Export, p.z4e)));
         }
         let rows = align(&inputs)?;
         let (from, to) = one_month(&rows)?;
@@ -637,7 +646,10 @@ impl Einzelzaehler<'_> {
     ///
     /// As [`Abgrenzungsoption::monat`].
     pub fn monat(&self) -> Result<EinzelMonat, EegError> {
-        let rows = align(&[("Z1NB", self.z1nb), ("Z1NE", self.z1ne)])?;
+        let rows = align(&[
+            ("Z1NB", Direction::Import, self.z1nb),
+            ("Z1NE", Direction::Export, self.z1ne),
+        ])?;
         let (from, to) = one_month(&rows)?;
         let aw = match self.fall {
             Einzelzaehlerfall::Kolokation { aw } => Some(aw),
@@ -731,6 +743,9 @@ fn one_year(mut spans: Vec<(Timestamp, Timestamp)>) -> Result<(), EegError> {
 
 /// (22) = ∑J (21) and (33) = ∑J (32): the sums of the months' results —
 /// *"Summe über alle Kalendermonate eines Kalenderjahres"* (p. 33).
+///
+/// Which months the year has is the caller's to say — a plant may start or change
+/// its Zuordnung during it — so a month left out is not reported.
 ///
 /// # Errors
 ///

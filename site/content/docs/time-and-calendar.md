@@ -1,9 +1,10 @@
 +++
 title = "Time and the calendar"
-description = "Why a German day is 23, 24 or 25 hours, why the Gastag starts at 06:00, and the one API — DayBoundary to Period — that answers both."
+description = "A German electricity day has 92, 96 or 100 quarter-hours and the Gastag starts at 06:00. One API, DayBoundary to Period, answers both."
 weight = 3
 [extra]
 group = "Concepts"
+seo_title = "23- and 25-hour days, Gastag and Europe/Berlin"
 +++
 
 German metering periods are **local calendar periods**. Instants are

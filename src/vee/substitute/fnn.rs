@@ -5,14 +5,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
 
 use super::{Filler, Method, RefusalReason};
-use crate::precision::{SUBSTITUTE_DP, SUBSTITUTE_STRATEGY};
+use crate::precision::{SUBSTITUTE_DP, SUBSTITUTE_SHARE_STRATEGY, SUBSTITUTE_STRATEGY};
 use crate::series::interval::Direction;
 use crate::time::calendar::Period;
 
 /// The longest Ermittlungszeitraum of the daily average: *"max. 366 Tage"*.
 const WINDOW_DAYS: i64 = 366;
+
+/// Seconds of one slot of the chain.
+const QUARTER_SECS: i64 = 900;
 
 /// Prio 5.2 needs more than this many complete days; Prio 5.3 takes the rest.
 const MIN_DAYS: usize = 7;
@@ -287,6 +291,17 @@ impl Procedure {
         }
     }
 
+    /// Prio 3 of the Lastgang: a shape the register advance scales.
+    pub(super) const fn is_register(self) -> bool {
+        matches!(
+            self,
+            Self::RegisterShapeBefore
+                | Self::RegisterEvenBefore
+                | Self::RegisterShapeAfter
+                | Self::RegisterEvenAfter
+        )
+    }
+
     /// The [`Method`] it is reported under in `STS+Z32`. The MIG's `ZJ2`
     /// *Statistische Methode* is the Vergleichswertverfahren *"mit Teilschritten
     /// Wertebestimmung, Ersatzprofilbestimmung und Skalierung"*, which every
@@ -347,16 +362,16 @@ crate::ids::codes::string_codes! {
 #[non_exhaustive]
 pub enum DeviceState {
     /// *stillgelegt* — `MVE001`.
-    Stillgelegt,
+    Decommissioned,
     /// *gesperrt* — `MVE002`.
-    Gesperrt,
+    Blocked,
 }
 
 impl DeviceState {
     pub(super) const fn procedure(self) -> Procedure {
         match self {
-            Self::Stillgelegt => Procedure::Decommissioned,
-            Self::Gesperrt => Procedure::Blocked,
+            Self::Decommissioned => Procedure::Decommissioned,
+            Self::Blocked => Procedure::Blocked,
         }
     }
 }
@@ -456,28 +471,41 @@ fn add_days(day: Date, n: i64) -> Option<Date> {
     day.checked_add(jiff::Span::new().try_days(n).ok()?).ok()
 }
 
-/// `raw` scaled to sum to `target`, rounded, the remainder on the last value.
+/// `raw` scaled to sum to `target` at [`SUBSTITUTE_DP`] places by the largest
+/// remainder: every share rounded down, then one unit more for the shares that
+/// lost most, the earliest first among equals. Each stays within one unit of
+/// its exact share, and no share of a non-negative `raw` is negative.
 pub(super) fn distribute(raw: &[Decimal], target: Decimal) -> Option<Vec<Decimal>> {
     let target = target.round_dp_with_strategy(SUBSTITUTE_DP, SUBSTITUTE_STRATEGY);
-    let (_, init) = raw.split_last()?;
+    let unit = Decimal::new(1, SUBSTITUTE_DP);
     let sum = raw
         .iter()
         .try_fold(Decimal::ZERO, |s, v| s.checked_add(*v))?;
     let n = Decimal::from(raw.len());
     let mut out = Vec::with_capacity(raw.len());
+    let mut lost = Vec::with_capacity(raw.len());
     let mut assigned = Decimal::ZERO;
-    for v in init {
+    for v in raw {
         // v × target ÷ Σ v, or an even share when every raw value is zero.
-        let share = if sum.is_zero() {
+        let exact = if sum.is_zero() {
             target.checked_div(n)
         } else {
             v.checked_mul(target).and_then(|p| p.checked_div(sum))
-        }?
-        .round_dp_with_strategy(SUBSTITUTE_DP, SUBSTITUTE_STRATEGY);
+        }?;
+        let share = exact.round_dp_with_strategy(SUBSTITUTE_DP, SUBSTITUTE_SHARE_STRATEGY);
         assigned = assigned.checked_add(share)?;
+        lost.push(exact.checked_sub(share)?);
         out.push(share);
     }
-    out.push(target.checked_sub(assigned)?);
+    let units = target
+        .checked_sub(assigned)?
+        .checked_div(unit)?
+        .to_usize()?;
+    let mut order: Vec<usize> = (0..raw.len()).collect();
+    order.sort_by(|a, b| lost[*b].cmp(&lost[*a])); // stable: the earliest first
+    for i in order.into_iter().take(units) {
+        out[i] = out[i].checked_add(unit)?;
+    }
     Some(out)
 }
 
@@ -495,23 +523,39 @@ impl Filler<'_> {
         self.data.series.lastgang_direction() == Some(Direction::Export)
     }
 
-    fn day_slots(&self, day: Date) -> Option<Vec<Period>> {
-        let series = self.data.series;
-        Some(
-            series
-                .boundary()
-                .day(day)?
-                .intervals(series.resolution())
-                .collect(),
-        )
+    /// The day's first instant and its number of quarter-hours, the chain's
+    /// only resolution.
+    fn day_slots(&self, day: Date) -> Option<(Timestamp, usize)> {
+        let period = self.data.series.boundary().day(day)?;
+        Some((
+            period.start(),
+            usize::try_from(period.duration().as_secs() / QUARTER_SECS).ok()?,
+        ))
+    }
+
+    /// The validated MSB values of `day` at `positions`, with their instants.
+    fn values_at(
+        &self,
+        day: Date,
+        positions: impl IntoIterator<Item = usize>,
+    ) -> impl Iterator<Item = Option<(Timestamp, Decimal)>> {
+        let slots = self.day_slots(day);
+        positions.into_iter().map(move |i| {
+            let (start, _) = slots.filter(|(_, n)| i < *n)?;
+            let at = start
+                .checked_add(SignedDuration::from_secs(
+                    i64::try_from(i).ok()? * QUARTER_SECS,
+                ))
+                .ok()?;
+            Some((at, self.msb(at)?))
+        })
     }
 
     fn position(&self, slot: &Period) -> Option<(Date, usize)> {
         let series = self.data.series;
         let day = series.boundary().day_of(slot.start())?;
         let start = series.boundary().day(day)?.start();
-        let step = i64::from(series.resolution().fixed_seconds()?);
-        let index = (slot.start() - start).as_secs() / step;
+        let index = (slot.start() - start).as_secs() / QUARTER_SECS;
         Some((day, usize::try_from(index).ok()?))
     }
 
@@ -526,10 +570,9 @@ impl Filler<'_> {
         if let Some(t) = state.totals.get(&day) {
             return *t;
         }
-        let t = self.day_slots(day).and_then(|slots| {
-            slots.iter().try_fold(Decimal::ZERO, |sum, s| {
-                sum.checked_add(self.msb(s.start())?)
-            })
+        let t = self.day_slots(day).and_then(|(_, n)| {
+            self.values_at(day, 0..n)
+                .try_fold(Decimal::ZERO, |sum, v| sum.checked_add(v?.1))
         });
         state.totals.insert(day, t);
         t
@@ -563,17 +606,10 @@ impl Filler<'_> {
         like: Date,
         positions: &[usize],
     ) -> Option<Vec<(Timestamp, Decimal)>> {
-        let slots = self.day_slots(day)?;
-        if slots.len() != self.day_slots(like)?.len() {
+        if self.day_slots(day)?.1 != self.day_slots(like)?.1 {
             return None;
         }
-        positions
-            .iter()
-            .map(|&i| {
-                let at = slots.get(i)?.start();
-                Some((at, self.msb(at)?))
-            })
-            .collect()
+        self.values_at(day, positions.iter().copied()).collect()
     }
 
     /// The reference day for `day` beyond `edge` on `side` (Prio 5.2 step 3).
@@ -623,10 +659,9 @@ impl Filler<'_> {
         let (start, end) = (first.start(), last.end());
 
         // Prio 3: inside the register window.
-        if let Some((a, b)) = &self.policy.anchor {
-            let (inside, outside): (Vec<Period>, Vec<Period>) = sub
-                .iter()
-                .partition(|s| a.at <= s.start() && s.end() <= b.at);
+        if let Some((a, b)) = self.anchor {
+            let (inside, outside): (Vec<Period>, Vec<Period>) =
+                sub.iter().partition(|s| a <= s.start() && s.end() <= b);
             if !inside.is_empty() {
                 self.register(&inside, gap);
                 for run in super::blocks(outside) {
@@ -697,12 +732,11 @@ impl Filler<'_> {
                 self.spread(&slots, gap);
                 continue;
             };
-            let present = self.day_slots(day).map_or(Some(Decimal::ZERO), |slots| {
-                slots
-                    .iter()
-                    .filter_map(|s| self.msb(s.start()))
-                    .try_fold(Decimal::ZERO, |sum, v| sum.checked_add(v))
-            });
+            let n = self.day_slots(day).map_or(0, |(_, n)| n);
+            let present = self
+                .values_at(day, 0..n)
+                .flatten()
+                .try_fold(Decimal::ZERO, |sum, (_, v)| sum.checked_add(v));
             let raw: Vec<Decimal> = shape.iter().map(|(_, v)| *v).collect();
             let target = present.and_then(|present| p.average.checked_sub(present));
             let procedure = match side {
@@ -733,7 +767,7 @@ impl Filler<'_> {
         let Some((day, 0)) = sub.first().and_then(|s| self.position(s)) else {
             return false;
         };
-        if self.day_slots(day).map(|d| d.len()) != Some(sub.len())
+        if self.day_slots(day).map(|(_, n)| n) != Some(sub.len())
             || sub.last().and_then(|s| self.position(s)).map(|(d, _)| d) != Some(day)
         {
             return false;
@@ -809,9 +843,17 @@ impl Filler<'_> {
                 return;
             }
         }
-        // No value before the gap in the series: a fehlender Anfangswert.
-        let opening =
-            self.data.series.span().map(|(from, _)| from) == inside.first().map(Period::start);
+        // No value before the gap: a fehlender Anfangswert.
+        let opening = inside.first().is_some_and(|first| {
+            ![Some(self.data.series), self.data.prior]
+                .into_iter()
+                .flatten()
+                .any(|s| {
+                    s.iter()
+                        .take_while(|iv| iv.to() <= first.start())
+                        .any(|iv| self.usable(iv))
+                })
+        });
         let procedure = if opening {
             Procedure::RegisterEvenAfter
         } else {

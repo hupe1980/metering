@@ -39,7 +39,8 @@
 //! (MeteringCode A8.2.2.2: *"In der Regel muss das ausgewählte Ersatzprofil
 //! mittels mathematischer Methoden mit den Parametern AE und PE auf den
 //! Ersatzzeitraum skaliert werden."*; FNN Prio 3), rounded to
-//! [`SUBSTITUTE_DP`] with the remainder on the last one.
+//! [`SUBSTITUTE_DP`] by the largest remainder, so each stays within one unit
+//! of its exact share and none turns negative.
 //!
 //! ```rust
 //! use metering::prelude::*;
@@ -86,8 +87,9 @@ use crate::series::reading::MeterReading;
 use crate::series::{Series, SeriesError};
 use crate::time::calendar::Period;
 use crate::time::holiday::Bundesland;
+use crate::time::resolution::Resolution;
 use crate::vee::validation::{Report, Rule, Severity};
-use crate::vee::{Data, is_actual, references, slots};
+use crate::vee::{Data, continues, is_actual, on_register, references, slots};
 
 /// How a substitute value was produced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -374,7 +376,8 @@ impl SubstitutionReason {
     }
 
     /// Whether the MIG states this reason for `sparte`; a code it annotates
-    /// for no Sparte counts as both. Advisory, not what a Netzbetreiber accepts.
+    /// for no Sparte counts as both Strom and Gas, and none is stated for Wärme
+    /// or Wasser. Advisory, not what a Netzbetreiber accepts.
     #[must_use]
     pub const fn applies_to(self, sparte: Sparte) -> bool {
         match self {
@@ -387,7 +390,7 @@ impl SubstitutionReason {
             | Self::DeviceReportsDisturbedValues
             | Self::MaintenanceConformantDevice
             | Self::ConsistencyCheckFailed => matches!(sparte, Sparte::Gas),
-            _ => true,
+            _ => matches!(sparte, Sparte::Strom | Sparte::Gas),
         }
     }
 }
@@ -426,6 +429,12 @@ pub enum PolicyError {
         /// Its instant.
         at: Timestamp,
     },
+    /// Two readings of one tariff register at one instant disagree.
+    #[error("two readings of one register at {at} disagree")]
+    ConflictingReadings {
+        /// Their instant.
+        at: Timestamp,
+    },
     /// The end reading is not after the start reading.
     #[error("the anchor's end reading at {end} is not after its start at {start}")]
     AnchorReversed {
@@ -433,6 +442,15 @@ pub enum PolicyError {
         start: Timestamp,
         /// The end reading's instant.
         end: Timestamp,
+    },
+    /// The two readings carry different OBIS codes.
+    #[error("the anchor's readings are on different registers")]
+    AnchorRegisters,
+    /// A reading's quality is not billable, so it anchors nothing.
+    #[error("the anchor's reading at {at} is not billable")]
+    AnchorNotBillable {
+        /// Its instant.
+        at: Timestamp,
     },
     /// The register decreased; resolve a rollover with [`consumption_between`](crate::series::reading::consumption_between).
     #[error("the register decreased between {start} and {end}")]
@@ -515,13 +533,15 @@ impl Policy {
         }
     }
 
-    /// The MeteringCode 2006 chain for `sparte`.
+    /// The MeteringCode 2006 chain for Strom, which [`strom`](Self::strom)
+    /// succeeds in the market. No rule states a chain for Wärme or Wasser: the
+    /// HeizkostenV § 9a estimate is [`crate::heat::heizkosten`]'s.
     #[must_use]
-    pub const fn metering_code(
-        sparte: Sparte,
-        land: Bundesland,
-        reason: SubstitutionReason,
-    ) -> Self {
+    pub const fn metering_code(land: Bundesland, reason: SubstitutionReason) -> Self {
+        Self::vdn(Sparte::Strom, land, reason)
+    }
+
+    const fn vdn(sparte: Sparte, land: Bundesland, reason: SubstitutionReason) -> Self {
         Self {
             sparte,
             reason,
@@ -540,7 +560,7 @@ impl Policy {
     /// The gas default: the MeteringCode 2006 chain.
     #[must_use]
     pub const fn gas(land: Bundesland, reason: SubstitutionReason) -> Self {
-        Self::metering_code(Sparte::Gas, land, reason)
+        Self::vdn(Sparte::Gas, land, reason)
     }
 
     /// The longest gap that is interpolated, inclusive. MeteringCode default 2 h
@@ -588,10 +608,16 @@ impl Policy {
     }
 
     /// A confirmed supply interruption over `[from, to)`, filled with zeros (MeteringCode 2006 A7.1.2.2).
-    #[must_use]
-    pub fn outage(mut self, from: Timestamp, to: Timestamp) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// [`PolicyError::EmptyPeriod`].
+    pub fn outage(mut self, from: Timestamp, to: Timestamp) -> Result<Self, PolicyError> {
+        if to <= from {
+            return Err(PolicyError::EmptyPeriod { from, to });
+        }
         self.outages.push((from, to));
-        self
+        Ok(self)
     }
 
     /// The device was `state` over `[from, to)`: its slots are zero (`MVE001`,
@@ -638,24 +664,40 @@ impl Policy {
         Ok(self)
     }
 
-    /// Prior data the Vergleichswert may draw on, besides the series itself.
+    /// Prior data to draw on besides the series itself: validated values of the
+    /// same channel on the same grid, else [`SubstituteError::History`]. A
+    /// negative value in it is no reference where the report's rules reject one.
     #[must_use]
     pub fn history(mut self, prior: Series) -> Self {
         self.history = Some(prior);
         self
     }
 
-    /// Scale the substitutes in `[start.at, end.at)` so the series sums to the register advance.
+    /// Scale the substitutes in `[start.at, end.at)` so the series sums to the
+    /// register advance. Where [`substitute`] finds the advance unusable — off
+    /// the grid, another register, below the values already there — it reports
+    /// the [`Refusal`] and fills as if no anchor were given; where nothing in the
+    /// interval can take the rest, it reports [`RefusalReason::AnchorUnmet`].
     ///
     /// # Errors
     ///
-    /// [`PolicyError::AnchorReversed`] or [`PolicyError::AnchorDecreasing`].
+    /// [`PolicyError::AnchorReversed`], [`PolicyError::AnchorDecreasing`],
+    /// [`PolicyError::AnchorRegisters`] or [`PolicyError::AnchorNotBillable`].
     pub fn anchor(mut self, start: MeterReading, end: MeterReading) -> Result<Self, PolicyError> {
         if end.at <= start.at {
             return Err(PolicyError::AnchorReversed {
                 start: start.at,
                 end: end.at,
             });
+        }
+        if start.obis_code != end.obis_code {
+            return Err(PolicyError::AnchorRegisters);
+        }
+        if let Some(r) = [&start, &end]
+            .into_iter()
+            .find(|r| !r.quality.is_billable())
+        {
+            return Err(PolicyError::AnchorNotBillable { at: r.at });
         }
         if end.value < start.value {
             return Err(PolicyError::AnchorDecreasing {
@@ -730,6 +772,28 @@ pub enum RefusalReason {
         /// The register advance.
         advance: Decimal,
     },
+    /// The readings are of a register the series does not count with.
+    AnchorRegister,
+    /// No slot of the reading interval can be scaled, and the series falls
+    /// short of the advance.
+    AnchorUnmet {
+        /// What the series lacks to the advance.
+        missing: Decimal,
+    },
+}
+
+impl RefusalReason {
+    /// Whether it concerns an anchor: the slots are filled, unscaled.
+    const fn is_anchor(self) -> bool {
+        matches!(
+            self,
+            Self::AnchorOffGrid
+                | Self::AnchorIncomplete
+                | Self::AnchorExceeded { .. }
+                | Self::AnchorRegister
+                | Self::AnchorUnmet { .. }
+        )
+    }
 }
 
 /// A span [`substitute`] did not fill (or, for an anchor, did not scale).
@@ -763,6 +827,14 @@ pub enum SubstituteError {
     /// The report was not produced for this series.
     #[error("the report does not belong to this series")]
     ReportMismatch,
+    /// The Strom chain forms quarter-hours; the Hinweis states it for no other
+    /// resolution.
+    #[error("the Strom chain fills quarter-hours, not {0}")]
+    Resolution(Resolution),
+    /// [`Policy::history`] has another resolution, day boundary or channel than
+    /// the series.
+    #[error("the history is not earlier data of this series' channel and grid")]
+    History,
     /// The filled intervals did not form a series.
     #[error(transparent)]
     Series(#[from] SeriesError),
@@ -772,7 +844,9 @@ pub enum SubstituteError {
 ///
 /// # Errors
 ///
-/// [`SubstituteError::ReportMismatch`] when `report` was produced for another series.
+/// [`SubstituteError::ReportMismatch`] when `report` was produced for another
+/// series; [`SubstituteError::Resolution`] for [`Policy::strom`] on anything but
+/// quarter-hours; [`SubstituteError::History`].
 pub fn substitute(
     series: &Series,
     report: &Report,
@@ -782,6 +856,16 @@ pub fn substitute(
         return Err(SubstituteError::ReportMismatch);
     }
     let (boundary, resolution) = (series.boundary(), series.resolution());
+    if matches!(policy.chain, Chain::Fnn(_)) && resolution != Resolution::QUARTER_HOUR {
+        return Err(SubstituteError::Resolution(resolution));
+    }
+    if policy
+        .history
+        .as_ref()
+        .is_some_and(|h| !continues(series, h))
+    {
+        return Err(SubstituteError::History);
+    }
 
     let mut todo: BTreeMap<Timestamp, (Period, SubstitutionReason)> = BTreeMap::new();
     for f in report
@@ -798,15 +882,30 @@ pub fn substitute(
         }
     }
 
+    let mut refused = Vec::new();
+    let anchor =
+        policy
+            .anchor
+            .as_ref()
+            .and_then(|(start, end)| match residual(series, &todo, start, end) {
+                Ok(target) => Some((start.at, end.at, target)),
+                Err(reason) => {
+                    refused.push((start.at, end.at, reason));
+                    None
+                }
+            });
+
     let mut filler = Filler {
         data: Data {
             series,
             prior: policy.history.as_ref(),
         },
         policy,
+        no_negative: report.evaluated.contains(&Rule::Negative),
+        anchor: anchor.map(|(from, to, _)| (from, to)),
         todo: &todo,
         out: BTreeMap::new(),
-        refused: Vec::new(),
+        refused,
     };
     let mut chain = fnn::State::default();
     for block in blocks(todo.values().map(|(slot, _)| *slot)) {
@@ -839,10 +938,13 @@ pub fn substitute(
         ..
     } = filler;
 
-    if let Some((start, end)) = &policy.anchor
-        && let Err(reason) = scale(series, &mut out, start, end)
-    {
-        refused.push((start.at, end.at, reason));
+    if let Some((from, to, target)) = anchor {
+        let inside: Vec<Timestamp> = todo.range(from..to).map(|(at, _)| *at).collect();
+        if let Err(reason) = scale(&mut out, &inside, target) {
+            refused.push((from, to, reason));
+            // A register substitute is a shape until it is scaled, not a value.
+            out.retain(|_, s| s.scaled || !s.procedure.is_some_and(Procedure::is_register));
+        }
     }
 
     let mut intervals: Vec<MeterInterval> = series
@@ -904,6 +1006,10 @@ fn merge(mut spans: Vec<(Timestamp, Timestamp, RefusalReason)>) -> Vec<Refusal> 
 struct Filler<'a> {
     data: Data<'a>,
     policy: &'a Policy,
+    /// Whether the report's rules reject a negative value.
+    no_negative: bool,
+    /// The reading interval of an anchor that can be met.
+    anchor: Option<(Timestamp, Timestamp)>,
     todo: &'a BTreeMap<Timestamp, (Period, SubstitutionReason)>,
     out: BTreeMap<Timestamp, Substitute>,
     refused: Vec<(Timestamp, Timestamp, RefusalReason)>,
@@ -913,6 +1019,7 @@ impl Filler<'_> {
     /// A validated measured value: measured, not rejected, not in an outage or a device state.
     fn usable(&self, iv: &MeterInterval) -> bool {
         is_actual(iv.quality())
+            && !(self.no_negative && iv.value() < Decimal::ZERO)
             && !self.todo.contains_key(&iv.from())
             && !self
                 .policy
@@ -972,9 +1079,9 @@ impl Filler<'_> {
             let previous = series
                 .boundary()
                 .bucket(at - SignedDuration::from_nanos(1), series.resolution())?;
-            series.get(previous.start())?
+            self.data.get(previous.start())?
         } else {
-            series.get(at)?
+            self.data.get(at)?
         };
         self.usable(iv).then_some(iv)
     }
@@ -1033,13 +1140,16 @@ impl Filler<'_> {
             return;
         };
         if hold {
-            let held = self
-                .data
-                .series
-                .iter()
-                .rev()
-                .filter(|iv| iv.to() <= start)
-                .find(|iv| self.usable(iv))
+            let held = [Some(self.data.series), self.data.prior]
+                .into_iter()
+                .flatten()
+                .filter_map(|s| {
+                    s.iter()
+                        .rev()
+                        .filter(|iv| iv.to() <= start)
+                        .find(|iv| self.usable(iv))
+                })
+                .max_by_key(|iv| iv.to())
                 .map(|iv| (iv.from(), iv.value()));
             for slot in sub {
                 match held {
@@ -1069,21 +1179,22 @@ impl Filler<'_> {
     }
 }
 
-/// Rescale the substitutes in `[start.at, end.at)` to the register advance.
-/// A zero substitute (an outage, a device state) stays zero. Where the Strom
-/// chain found no shape for a slot, every one is spread evenly (`MVE005`, `MVE007`).
-fn scale(
+/// What the register advance leaves for the slots of `todo` in `[start.at, end.at)`.
+fn residual(
     series: &Series,
-    out: &mut BTreeMap<Timestamp, Substitute>,
+    todo: &BTreeMap<Timestamp, (Period, SubstitutionReason)>,
     start: &MeterReading,
     end: &MeterReading,
-) -> Result<(), RefusalReason> {
+) -> Result<Decimal, RefusalReason> {
     let (boundary, resolution) = (series.boundary(), series.resolution());
     let on_grid = |at: Timestamp| {
         boundary
             .bucket(at, resolution)
             .is_some_and(|b| b.start() == at)
     };
+    if !on_register(series, [start, end]) {
+        return Err(RefusalReason::AnchorRegister);
+    }
     if !on_grid(start.at) || !on_grid(end.at) {
         return Err(RefusalReason::AnchorOffGrid);
     }
@@ -1092,12 +1203,8 @@ fn scale(
         .checked_sub(start.value)
         .ok_or(RefusalReason::Overflow)?;
     let mut actual = Decimal::ZERO;
-    let mut filled: Vec<Timestamp> = Vec::new();
     for slot in slots(boundary, resolution, start.at, end.at) {
-        if let Some(s) = out.get(&slot.start()) {
-            if s.method != Method::Zero {
-                filled.push(slot.start());
-            }
+        if todo.contains_key(&slot.start()) {
             continue;
         }
         let iv = series
@@ -1108,12 +1215,35 @@ fn scale(
             .checked_add(iv.value())
             .ok_or(RefusalReason::Overflow)?;
     }
-    if filled.is_empty() {
-        return Ok(());
-    }
     let target = advance.checked_sub(actual).ok_or(RefusalReason::Overflow)?;
     if target < Decimal::ZERO {
         return Err(RefusalReason::AnchorExceeded { actual, advance });
+    }
+    Ok(target)
+}
+
+/// Rescale the substitutes at `inside` to sum to `target`.
+/// A zero substitute (an outage, a device state) stays zero. Where the Strom
+/// chain found no shape for a slot, every one is spread evenly (`MVE005`, `MVE007`).
+fn scale(
+    out: &mut BTreeMap<Timestamp, Substitute>,
+    inside: &[Timestamp],
+    target: Decimal,
+) -> Result<(), RefusalReason> {
+    let mut filled: Vec<Timestamp> = Vec::with_capacity(inside.len());
+    for at in inside {
+        let s = out.get(at).ok_or(RefusalReason::AnchorIncomplete)?;
+        if s.method != Method::Zero {
+            filled.push(*at);
+        }
+    }
+    if filled.is_empty() {
+        let missing = target.round_dp_with_strategy(SUBSTITUTE_DP, SUBSTITUTE_STRATEGY);
+        return if missing.is_zero() {
+            Ok(())
+        } else {
+            Err(RefusalReason::AnchorUnmet { missing })
+        };
     }
     let even = filled.iter().filter_map(|at| out.get(at)).any(|s| {
         matches!(
@@ -1149,7 +1279,6 @@ mod tests {
     use super::*;
     use crate::dec;
     use crate::time::calendar::DayBoundary;
-    use crate::time::resolution::Resolution;
     use crate::vee::validation::{Grade, Rules, validate};
     use jiff::civil::{Date, Weekday, date};
 
@@ -1192,7 +1321,7 @@ mod tests {
     }
 
     fn policy() -> Policy {
-        Policy::metering_code(Sparte::Strom, Bundesland::Be, REASON)
+        Policy::metering_code(Bundesland::Be, REASON)
     }
 
     /// The worked example of MeteringCode 2006 A8.2.2.1.
@@ -1301,7 +1430,7 @@ mod tests {
 
     #[test]
     fn a_holiday_is_compared_with_sundays() {
-        let by = Policy::metering_code(Sparte::Strom, Bundesland::By, REASON);
+        let by = Policy::metering_code(Bundesland::By, REASON);
         let be = policy();
         let on_holiday = date(2026, 6, 4);
         let days = |p: &Policy| -> Vec<Date> {
@@ -1405,7 +1534,7 @@ mod tests {
             d.start() + SignedDuration::from_mins(15 * 41),
             d.start() + SignedDuration::from_mins(15 * 53),
         );
-        let zero = run(&s, d, &policy().outage(gap.0, gap.1));
+        let zero = run(&s, d, &policy().outage(gap.0, gap.1).unwrap());
         assert!(
             zero.substitutes
                 .iter()
@@ -1455,5 +1584,142 @@ mod tests {
             MeterReading::measured(d.start(), dec!(2)),
         );
         assert!(matches!(reversed, Err(PolicyError::AnchorReversed { .. })));
+    }
+
+    /// The largest remainder: exact in total, within a unit each, never negative.
+    #[test]
+    fn a_target_is_distributed_without_a_negative_share() {
+        let unit = Decimal::new(1, SUBSTITUTE_DP);
+        let shares = fnn::distribute(&[Decimal::ZERO; 96], dec!(0.00005)).unwrap();
+        assert_eq!(shares.iter().sum::<Decimal>(), dec!(0.00005));
+        assert_eq!(shares.iter().filter(|v| **v == unit).count(), 50);
+        assert!(shares.iter().all(|v| v.is_zero() || *v == unit));
+        // Thirds: the earliest of equal remainders takes the odd unit.
+        assert_eq!(
+            fnn::distribute(&[dec!(1); 3], dec!(1)).unwrap(),
+            [dec!(0.333334), dec!(0.333333), dec!(0.333333)]
+        );
+        assert_eq!(
+            fnn::distribute(&[dec!(1), dec!(5), dec!(0)], dec!(1)).unwrap(),
+            [dec!(0.166667), dec!(0.833333), dec!(0)]
+        );
+    }
+
+    fn fnn() -> Policy {
+        Policy::strom(Fristenkalender::default(), REASON)
+    }
+
+    /// An anchor that cannot be met is reported, and the gap is filled as
+    /// without one.
+    #[test]
+    fn an_unusable_anchor_does_not_change_the_values() {
+        let d = day(date(2026, 6, 3));
+        let mut v = vec![Some(dec!(2)); 96];
+        v[40] = None;
+        v[41] = None;
+        let s = series(d.start(), &v);
+        let without = run(&s, d, &fnn());
+        assert_eq!(without.substitutes[0].value, dec!(2));
+        let r = MeterReading::measured;
+        let late = d.start() + SignedDuration::from_secs(5);
+        for (a, b, reason) in [
+            (
+                r(late, dec!(0)),
+                r(d.end(), dec!(192)),
+                RefusalReason::AnchorOffGrid,
+            ),
+            (
+                r(d.start(), dec!(0)),
+                r(d.end(), dec!(187.9)),
+                RefusalReason::AnchorExceeded {
+                    actual: dec!(188),
+                    advance: dec!(187.9),
+                },
+            ),
+            (
+                r(d.start(), dec!(0)),
+                r(d.end() + SignedDuration::from_mins(15), dec!(200)),
+                RefusalReason::AnchorIncomplete,
+            ),
+        ] {
+            let filled = run(&s, d, &fnn().anchor(a, b).unwrap());
+            assert_eq!(filled.substitutes, without.substitutes, "{reason:?}");
+            assert_eq!(filled.refusals.len(), 1);
+            assert_eq!(filled.refusals[0].reason, reason);
+        }
+    }
+
+    #[test]
+    fn an_anchor_needs_two_billable_readings_of_one_register() {
+        let d = day(date(2026, 6, 3));
+        let a = MeterReading::measured(d.start(), dec!(1)).with_obis("1-0:1.8.1".parse().unwrap());
+        let b = MeterReading::measured(d.end(), dec!(2)).with_obis("1-0:1.8.2".parse().unwrap());
+        assert_eq!(
+            fnn().anchor(a.clone(), b),
+            Err(PolicyError::AnchorRegisters)
+        );
+        let mut c = a.clone();
+        c.at = d.end();
+        c.quality = QualityFlag::Faulty;
+        assert_eq!(
+            fnn().anchor(a, c),
+            Err(PolicyError::AnchorNotBillable { at: d.end() })
+        );
+    }
+
+    /// Same grid and span, another value, quality or scale.
+    #[test]
+    fn a_report_is_bound_to_the_values_it_judged() {
+        let d = day(date(2026, 6, 3));
+        let m = QualityFlag::Measured;
+        let mut v = vec![Some((dec!(1), m)); 96];
+        let report = validate(&series_q(d.start(), &v), &Rules::strom(d, NOW, None));
+        let accepts = |v: &[Option<(Decimal, QualityFlag)>]| {
+            substitute(&series_q(d.start(), v), &report, &policy()).is_ok()
+        };
+        v[7] = Some((dec!(1.00), m));
+        assert!(accepts(&v), "1.00 is 1");
+        v[7] = Some((dec!(2), m));
+        assert!(!accepts(&v));
+        v[7] = Some((dec!(1), QualityFlag::Estimated));
+        assert!(!accepts(&v));
+    }
+
+    #[test]
+    fn the_strom_chain_refuses_another_resolution() {
+        let month = DayBoundary::Strom.month(2026, 6).unwrap();
+        let ivs = month
+            .intervals(Resolution::Day)
+            .skip(1)
+            .map(|p| {
+                MeterInterval::new(p.start(), p.end(), dec!(10), QualityFlag::Measured).unwrap()
+            })
+            .collect();
+        let s = Series::new(Resolution::Day, DayBoundary::Strom, ivs).unwrap();
+        let report = validate(&s, &Rules::strom(month, NOW, None));
+        assert_eq!(
+            substitute(&s, &report, &fnn()),
+            Err(SubstituteError::Resolution(Resolution::Day))
+        );
+        assert!(substitute(&s, &report, &policy()).is_ok());
+    }
+
+    #[test]
+    fn an_empty_outage_is_refused() {
+        let t = day(date(2026, 6, 3)).start();
+        assert_eq!(
+            fnn().outage(t, t),
+            Err(PolicyError::EmptyPeriod { from: t, to: t })
+        );
+    }
+
+    /// The MIG states no reason for Wärme or Wasser.
+    #[test]
+    fn no_reason_applies_to_heat_or_water() {
+        for reason in SubstitutionReason::ALL {
+            assert!(!reason.applies_to(Sparte::Waerme));
+            assert!(!reason.applies_to(Sparte::Wasser));
+            assert!(reason.applies_to(Sparte::Strom) || reason.applies_to(Sparte::Gas));
+        }
     }
 }

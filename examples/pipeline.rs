@@ -156,9 +156,7 @@ fn main() {
     .expect("valid bands")
     .in_land(Bundesland::Nw);
 
-    let registers = zzd
-        .split_energy(filled.series.as_slice())
-        .expect("no overflow");
+    let registers = zzd.split_energy(&filled.series).expect("no overflow");
     println!("\n6. Zählzeitregister");
     for name in [HT, NT, ST] {
         let kwh = registers

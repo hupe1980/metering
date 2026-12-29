@@ -1,9 +1,10 @@
 +++
 title = "Design constraints"
 description = "How metering represents decimals, exact fractions, rounding rules, market codes and serde wire formats."
-weight = 14
+weight = 15
 [extra]
 group = "Reference"
+seo_title = "Exact decimals, rounding and serde wire formats"
 +++
 
 ## Purity
@@ -37,6 +38,7 @@ kaufmännisch wherever no source states one:
 | half away from zero | `G685_ZUSTANDSZAHL_DP` 4, `G685_BRENNWERT_DP` 3 | published Netzbetreiber G 685 Merkblätter |
 | **half to even** (*mathematisch*) | `KUNDENWERT_DP` 4, `ALLOCATION_TEMPERATURE_WEIGHT_DP` 4 | Leitfaden SLP Gas, Anlage 5, defines *mathematisch* as half to even |
 | **toward zero** | `FORMULA_QUOTIENT_DP` 6 | a Berechnungsformel quotient or a community’s fraction-first allocation |
+| down, the rest by **largest remainder** | `SUBSTITUTE_DP` 6, with `SUBSTITUTE_SHARE_STRATEGY` | shares of a register advance or a daily average sum to it, and none turns negative |
 | **toward zero** | `ALLOCATION_DP` 6 | a session’s pro-rata cumulative or a community’s final-quantity allocation |
 | **up** | `MINDESTLEISTUNG_W_DP` 0 (W) | the § 14a floor is *"mindestens zu gewährenden"*; rounding down would grant less |
 

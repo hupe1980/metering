@@ -59,7 +59,10 @@ fn scan_serde_fields(file: &str, text: &str) -> Vec<ScannedField> {
         if depth == 0 {
             let decl = strip_visibility(trimmed);
             let is_item = decl.starts_with("struct ") || decl.starts_with("enum ");
-            if is_item && attrs.contains("Serialize") {
+            // A type converted into and out of a proxy travels as the proxy.
+            let proxied = attrs.contains("try_from =") && attrs.contains("into =");
+            // `Deserialize` alone counts: a proxy checked on the way in.
+            if is_item && attrs.contains("erialize") && !proxied {
                 // `struct Wrapper(#[serde(with = …)] Decimal);`
                 if decl.starts_with("struct ") && decl.ends_with(';') && decl.contains('(') {
                     for (i, (inline, ty)) in tuple_fields(decl).into_iter().enumerate() {
@@ -213,15 +216,9 @@ fn src_serde_fields() -> Vec<ScannedField> {
 }
 
 fn is_timestamp(ty: &str) -> bool {
-    matches!(
-        ty,
-        "Timestamp"
-            | "Option<Timestamp>"
-            | "Date"
-            | "Option<Date>"
-            | "SignedDuration"
-            | "Option<SignedDuration>"
-    )
+    // Whole words, so a container counts and `DateRange` does not.
+    ty.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|word| matches!(word, "Timestamp" | "Date" | "SignedDuration"))
 }
 
 /// Whether a field names its representation: through `crate::wire`, or —

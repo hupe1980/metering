@@ -12,18 +12,22 @@
 //!
 //! ## EN 50160 is statistical
 //!
-//! Every limit is a **share of 10-minute means over a window**, not a
-//! per-sample threshold:
+//! A limit is a **share of 10-minute means over a week**, not a per-sample
+//! threshold:
 //!
 //! | Parameter | Limit | Share | Window |
 //! |---|---|---|---|
 //! | Supply voltage | `Un ± 10 %` | 95 % | each week, each phase |
 //! | Supply voltage | `Un + 10 % / − 15 %` | 100 % | each week, each phase |
-//! | Frequency | `50 Hz ± 1 %` | 99.5 % | one year |
 //! | THD of voltage | `≤ 8 %` | 95 % | each week |
 //!
 //! Assessed **per ISO week (Monday 00:00 Berlin) and per phase, never
 //! pooled**: pooling lets healthy phases or weeks hide a bad one.
+//!
+//! **Frequency** is defined on 10-second means over a year, which 10-minute
+//! means cannot show to be met. They can show a breach: a mean outside
+//! `50 Hz + 4 % / − 6 %` holds a 10-second value outside it, and that band
+//! admits none. So frequency can fail a verdict and never support one.
 //!
 //! Not assessed: voltage unbalance `u₂ = U₂ / U₁` (needs phase angles), and
 //! flicker, dips, swells, interruptions and harmonics by order (need
@@ -32,7 +36,7 @@
 //! [`En50160Limits::LOW_VOLTAGE`] is **low voltage** (`Un = 230 V`
 //! phase-to-neutral); set medium- and high-voltage bands on [`En50160Limits`].
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use rust_decimal::Decimal;
 
 #[cfg(feature = "serde")]
@@ -153,8 +157,9 @@ pub struct En50160Limits {
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal"))]
     voltage_absolute_lower_pct: Decimal,
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal"))]
-    frequency_band_pct: Decimal,
-    frequency_share_permille: u16,
+    frequency_absolute_upper_pct: Decimal,
+    #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal"))]
+    frequency_absolute_lower_pct: Decimal,
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal"))]
     thd_max_pct: Decimal,
     thd_share_permille: u16,
@@ -169,8 +174,8 @@ impl En50160Limits {
         voltage_share_permille: 950,
         voltage_absolute_upper_pct: Decimal::from_parts(10, 0, 0, false, 0),
         voltage_absolute_lower_pct: Decimal::from_parts(15, 0, 0, false, 0),
-        frequency_band_pct: Decimal::from_parts(1, 0, 0, false, 0),
-        frequency_share_permille: 995,
+        frequency_absolute_upper_pct: Decimal::from_parts(4, 0, 0, false, 0),
+        frequency_absolute_lower_pct: Decimal::from_parts(6, 0, 0, false, 0),
         thd_max_pct: Decimal::from_parts(8, 0, 0, false, 0),
         thd_share_permille: 950,
     };
@@ -199,11 +204,11 @@ impl En50160Limits {
         self
     }
 
-    /// The `± percent` band around 50 Hz and its share (permille).
+    /// The absolute band around 50 Hz, `+upper / −lower` percent.
     #[must_use]
-    pub const fn frequency_band(mut self, pct: Decimal, share_permille: u16) -> Self {
-        self.frequency_band_pct = pct;
-        self.frequency_share_permille = share_permille;
+    pub const fn frequency_absolute(mut self, upper_pct: Decimal, lower_pct: Decimal) -> Self {
+        self.frequency_absolute_upper_pct = upper_pct;
+        self.frequency_absolute_lower_pct = lower_pct;
         self
     }
 
@@ -273,10 +278,8 @@ pub struct WeekOutcome {
     pub iso_year: i16,
     /// ISO week, 1..=53 — Monday to Sunday, Berlin local time.
     pub iso_week: i8,
-    /// Seconds of the week the intervals cover.
-    pub covered_secs: i64,
-    /// Seconds the week lasts (167, 168 or 169 hours).
-    pub week_secs: i64,
+    /// 10-minute slots the week holds: 1 002, 1 008 or 1 014.
+    pub slots: u32,
     /// One entry per phase, L1 to L3.
     pub phases: [PhaseOutcome; 3],
     /// Voltage THD at or below the maximum for the required share.
@@ -284,10 +287,19 @@ pub struct WeekOutcome {
 }
 
 impl WeekOutcome {
-    /// `true` when the intervals cover the whole week.
+    /// `true` when something was measured and every measured parameter has a
+    /// sample in every slot of the week.
     #[must_use]
-    pub const fn is_complete(&self) -> bool {
-        self.covered_secs >= self.week_secs
+    pub fn is_complete(&self) -> bool {
+        let mut measured = self.outcomes().filter(|o| o.samples > 0).peekable();
+        measured.peek().is_some() && measured.all(|o| o.samples == self.slots)
+    }
+
+    /// Whether `next` is the ISO week after this one.
+    fn is_followed_by(&self, next: &Self) -> bool {
+        iso_monday(self.iso_year, self.iso_week)
+            .and_then(|m| m.checked_add(jiff::Span::new().days(7)).ok())
+            .is_some_and(|m| iso_monday(next.iso_year, next.iso_week) == Some(m))
     }
 
     fn outcomes(&self) -> impl Iterator<Item = &LimitOutcome> {
@@ -303,11 +315,13 @@ impl WeekOutcome {
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "SCREAMING_SNAKE_CASE"))]
 pub enum En50160Verdict {
-    /// Every measured limit held and every week was complete.
+    /// Every weekly limit measured held, on every slot of every week from the
+    /// first to the last.
     Compliant,
     /// A limit failed in some week, for some phase.
     NonCompliant,
-    /// Nothing failed, but a week was incomplete or nothing was measured.
+    /// Nothing failed, but a measured parameter misses slots, a week between
+    /// two others is missing, or nothing but frequency was measured.
     Unknown,
 }
 
@@ -318,31 +332,55 @@ pub enum En50160Verdict {
 pub struct En50160Report {
     /// Each ISO week that holds an interval, in order.
     pub weeks: Vec<WeekOutcome>,
-    /// Frequency inside `50 Hz ± band` over the whole series (EN 50160: a year).
+    /// Frequency means inside the absolute band, over the whole series. A
+    /// failure is a breach; holding proves nothing (see the
+    /// [module docs](self)).
     pub frequency: LimitOutcome,
 }
 
 impl En50160Report {
     /// [`NonCompliant`](En50160Verdict::NonCompliant) on any failed limit;
-    /// otherwise [`Unknown`](En50160Verdict::Unknown) for an incomplete week or
-    /// an empty series.
+    /// otherwise [`Unknown`](En50160Verdict::Unknown) unless every weekly
+    /// parameter measured anywhere has all its slots in every week, and no
+    /// week is missing between the first and the last.
     #[must_use]
     pub fn verdict(&self) -> En50160Verdict {
-        let all = || {
-            self.weeks
-                .iter()
-                .flat_map(WeekOutcome::outcomes)
-                .chain([&self.frequency])
-        };
-        if all().any(|o| o.compliant() == Some(false)) {
+        let mut all = self
+            .weeks
+            .iter()
+            .flat_map(WeekOutcome::outcomes)
+            .chain([&self.frequency]);
+        if all.any(|o| o.compliant() == Some(false)) {
             return En50160Verdict::NonCompliant;
         }
-        let measured = all().any(|o| o.samples > 0);
-        if !measured || self.weeks.iter().any(|w| !w.is_complete()) {
+        let measured =
+            |w: &WeekOutcome| -> Vec<bool> { w.outcomes().map(|o| o.samples > 0).collect() };
+        let Some(first) = self.weeks.first().map(measured) else {
             return En50160Verdict::Unknown;
+        };
+        if self
+            .weeks
+            .iter()
+            .all(|w| w.is_complete() && measured(w) == first)
+            && self.weeks.windows(2).all(|w| w[0].is_followed_by(&w[1]))
+        {
+            En50160Verdict::Compliant
+        } else {
+            En50160Verdict::Unknown
         }
-        En50160Verdict::Compliant
     }
+}
+
+/// Why intervals are not a set of 10-minute means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum PowerQualityError {
+    /// The interval starting here does not last ten minutes.
+    #[error("the interval at {0} does not last ten minutes")]
+    NotTenMinutes(Timestamp),
+    /// The interval starting here overlaps the one before it.
+    #[error("the interval at {0} overlaps another")]
+    Overlap(Timestamp),
 }
 
 // ── assess_en50160 ────────────────────────────────────────────────────────────
@@ -352,8 +390,12 @@ impl En50160Report {
 /// Each interval belongs to the ISO week of its start on the Berlin wall
 /// clock; within a week each phase is its own population. Intervals missing a
 /// parameter do not contribute to it; a parameter never measured has no
-/// verdict ([`LimitOutcome::compliant`] is `None`). Frequency is assessed over
-/// the whole series.
+/// verdict ([`LimitOutcome::compliant`] is `None`). In any order.
+///
+/// # Errors
+///
+/// [`PowerQualityError`] for an interval that is not ten minutes long, or two
+/// that overlap: an hourly mean hides what a 10-minute mean shows.
 ///
 /// ```rust
 /// use metering::grid::power_quality::{En50160Limits, En50160Verdict, PowerQualityInterval, assess_en50160};
@@ -373,27 +415,44 @@ impl En50160Report {
 ///     .collect();
 /// week[500].voltage_l1_v = Some(dec!(260)); // one sample over +10 %
 ///
-/// let report = assess_en50160(&week, &En50160Limits::LOW_VOLTAGE);
+/// let report = assess_en50160(&week, &En50160Limits::LOW_VOLTAGE)?;
 /// let l1 = &report.weeks[0].phases[0];
 /// assert_eq!(l1.voltage_band.compliant(), Some(true), "one in 1 008 is within 5 %");
 /// assert_eq!(l1.voltage_absolute.compliant(), Some(false), "but +10 % admits none");
 /// assert_eq!(report.verdict(), En50160Verdict::NonCompliant);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[must_use]
-pub fn assess_en50160(intervals: &[PowerQualityInterval], limits: &En50160Limits) -> En50160Report {
+pub fn assess_en50160(
+    intervals: &[PowerQualityInterval],
+    limits: &En50160Limits,
+) -> Result<En50160Report, PowerQualityError> {
+    if let Some(iv) = intervals.iter().find(|iv| iv.to - iv.from != SLOT) {
+        return Err(PowerQualityError::NotTenMinutes(iv.from));
+    }
+    let mut starts: Vec<Timestamp> = intervals.iter().map(|iv| iv.from).collect();
+    starts.sort_unstable();
+    if let Some(pair) = starts.windows(2).find(|w| w[1] - w[0] < SLOT) {
+        return Err(PowerQualityError::Overlap(pair[1]));
+    }
+
     let un = limits.nominal_voltage_v;
     let band = En50160Limits::of(un, limits.voltage_band_pct);
     let (band_lo, band_hi) = (un.saturating_sub(band), un.saturating_add(band));
     let abs_hi = un.saturating_add(En50160Limits::of(un, limits.voltage_absolute_upper_pct));
     let abs_lo = un.saturating_sub(En50160Limits::of(un, limits.voltage_absolute_lower_pct));
     let nominal_hz = Decimal::from(50u32);
-    let freq_band = En50160Limits::of(nominal_hz, limits.frequency_band_pct);
-    let (freq_lo, freq_hi) = (nominal_hz - freq_band, nominal_hz.saturating_add(freq_band));
+    let freq_hi = nominal_hz.saturating_add(En50160Limits::of(
+        nominal_hz,
+        limits.frequency_absolute_upper_pct,
+    ));
+    let freq_lo = nominal_hz.saturating_sub(En50160Limits::of(
+        nominal_hz,
+        limits.frequency_absolute_lower_pct,
+    ));
 
     let mut weeks: std::collections::BTreeMap<(i16, i8), WeekTally> =
         std::collections::BTreeMap::new();
-    let mut frequency = Tally::new(limits.frequency_share_permille);
+    let mut frequency = Tally::new(1000);
     for iv in intervals {
         let iso = crate::time::calendar::berlin()
             .to_datetime(iv.from)
@@ -403,9 +462,6 @@ pub fn assess_en50160(intervals: &[PowerQualityInterval], limits: &En50160Limits
         let week = weeks
             .entry((iso_year, iso_week))
             .or_insert_with(|| WeekTally::new(limits));
-        week.covered_secs = week
-            .covered_secs
-            .saturating_add((iv.to - iv.from).as_secs().max(0));
         for (i, phase) in Phase::ALL.iter().enumerate() {
             if let Some(v) = iv.voltage(*phase) {
                 week.band[i].push(v, band_lo, band_hi);
@@ -433,8 +489,7 @@ pub fn assess_en50160(intervals: &[PowerQualityInterval], limits: &En50160Limits
             WeekOutcome {
                 iso_year,
                 iso_week,
-                covered_secs: t.covered_secs,
-                week_secs: week_secs(iso_year, iso_week),
+                slots: week_slots(iso_year, iso_week),
                 phases: [
                     phase(Phase::L1, b1, a1),
                     phase(Phase::L2, b2, a2),
@@ -444,31 +499,40 @@ pub fn assess_en50160(intervals: &[PowerQualityInterval], limits: &En50160Limits
             }
         })
         .collect();
-    En50160Report {
+    Ok(En50160Report {
         weeks,
         frequency: frequency.finish(),
-    }
+    })
 }
 
-/// The length of an ISO week on the Berlin clock, in seconds; a full 168 hours
-/// when the week lies outside the supported years.
-fn week_secs(iso_year: i16, iso_week: i8) -> i64 {
-    const NOMINAL: i64 = 7 * 24 * 3600;
-    let monday = jiff::civil::ISOWeekDate::new(iso_year, iso_week, jiff::civil::Weekday::Monday)
+/// The one averaging interval the weekly limits are defined on.
+const SLOT: SignedDuration = SignedDuration::from_mins(10);
+
+/// The Monday of an ISO week.
+fn iso_monday(iso_year: i16, iso_week: i8) -> Option<jiff::civil::Date> {
+    jiff::civil::ISOWeekDate::new(iso_year, iso_week, jiff::civil::Weekday::Monday)
         .ok()
-        .map(jiff::civil::ISOWeekDate::date);
+        .map(jiff::civil::ISOWeekDate::date)
+}
+
+/// 10-minute slots of an ISO week on the Berlin clock; those of 168 hours when
+/// the week lies outside the supported years.
+fn week_slots(iso_year: i16, iso_week: i8) -> u32 {
+    const NOMINAL: u32 = 7 * 24 * 6;
+    let monday = iso_monday(iso_year, iso_week);
     let next = monday.and_then(|m| m.checked_add(jiff::Span::new().days(7)).ok());
     match (
         monday.and_then(|d| crate::DayBoundary::Strom.day(d)),
         next.and_then(|d| crate::DayBoundary::Strom.day(d)),
     ) {
-        (Some(a), Some(b)) => (b.start() - a.start()).as_secs(),
+        (Some(a), Some(b)) => {
+            u32::try_from((b.start() - a.start()).as_secs() / SLOT.as_secs()).unwrap_or(NOMINAL)
+        }
         _ => NOMINAL,
     }
 }
 
 struct WeekTally {
-    covered_secs: i64,
     band: [Tally; 3],
     absolute: [Tally; 3],
     thd: Tally,
@@ -478,7 +542,6 @@ impl WeekTally {
     fn new(limits: &En50160Limits) -> Self {
         let v = || Tally::new(limits.voltage_share_permille);
         Self {
-            covered_secs: 0,
             band: [v(), v(), v()],
             absolute: [Tally::new(1000), Tally::new(1000), Tally::new(1000)],
             thd: Tally::new(limits.thd_share_permille),
@@ -593,7 +656,7 @@ pub const UNSYMMETRIE_LIMIT_KVA: Decimal = Decimal::from_parts(46, 0, 0, false, 
 ///
 /// // A single-phase 3,7 kVA wallbox on L1, and nothing else.
 /// let one = PhaseApparentPower::single_phase(Phase::L1, dec!(3.7));
-/// assert_eq!(one.unbalance_kva(), dec!(3.7));
+/// assert_eq!(one.unbalance_kva(), Some(dec!(3.7)));
 /// assert!(one.within_limit(None), "3,7 kVA is inside the 4,6 kVA limit");
 ///
 /// // Three 4,6 kVA units, one per Außenleiter: 13,8 kVA installed, balanced.
@@ -602,7 +665,7 @@ pub const UNSYMMETRIE_LIMIT_KVA: Decimal = Decimal::from_parts(46, 0, 0, false, 
 ///     .and_then(|p| p.plus(Phase::L2, dec!(4.6)))
 ///     .and_then(|p| p.plus(Phase::L3, dec!(4.6)))
 ///     .expect("no overflow");
-/// assert_eq!(spread.unbalance_kva(), dec!(0.0));
+/// assert_eq!(spread.unbalance_kva(), Some(dec!(0.0)));
 /// assert!(spread.within_limit(None));
 ///
 /// // A 22 kVA wallbox charging single-phase at 7,2 kVA is not.
@@ -674,12 +737,13 @@ impl PhaseApparentPower {
 
     /// The **Unsymmetrieleistung**: the largest difference between any two
     /// Außenleiter, in kVA.
-    /// As the VDE FNN Hinweis's worked examples apply it.
+    /// As the VDE FNN Hinweis's worked examples apply it. `None` when it leaves
+    /// the `Decimal` range.
     #[must_use]
-    pub fn unbalance_kva(&self) -> Decimal {
+    pub fn unbalance_kva(&self) -> Option<Decimal> {
         let max = self.l1_kva.max(self.l2_kva).max(self.l3_kva);
         let min = self.l1_kva.min(self.l2_kva).min(self.l3_kva);
-        max - min
+        max.checked_sub(min)
     }
 
     /// `true` when the Unsymmetrieleistung is at or below the limit.
@@ -687,14 +751,18 @@ impl PhaseApparentPower {
     /// `None` uses [`UNSYMMETRIE_LIMIT_KVA`]. Inclusive.
     #[must_use]
     pub fn within_limit(&self, limit_kva: Option<Decimal>) -> bool {
-        self.unbalance_kva() <= limit_kva.unwrap_or(UNSYMMETRIE_LIMIT_KVA)
+        self.unbalance_kva()
+            .is_some_and(|u| u <= limit_kva.unwrap_or(UNSYMMETRIE_LIMIT_KVA))
     }
 
     /// The kVA by which the Unsymmetrieleistung exceeds the limit; zero when
-    /// within. `None` uses [`UNSYMMETRIE_LIMIT_KVA`].
+    /// within. A `limit_kva` of `None` uses [`UNSYMMETRIE_LIMIT_KVA`]. `None`
+    /// when it leaves the `Decimal` range.
     #[must_use]
-    pub fn excess_kva(&self, limit_kva: Option<Decimal>) -> Decimal {
-        (self.unbalance_kva() - limit_kva.unwrap_or(UNSYMMETRIE_LIMIT_KVA)).max(Decimal::ZERO)
+    pub fn excess_kva(&self, limit_kva: Option<Decimal>) -> Option<Decimal> {
+        self.unbalance_kva()?
+            .checked_sub(limit_kva.unwrap_or(UNSYMMETRIE_LIMIT_KVA))
+            .map(|over| over.max(Decimal::ZERO))
     }
 }
 
@@ -703,7 +771,6 @@ mod tests {
     use super::*;
     use crate::dec;
     use crate::test_support::ts;
-    use jiff::SignedDuration;
 
     /// Monday 2026-06-01 00:00 CEST — the start of ISO week 23.
     fn week_23() -> Timestamp {
@@ -713,6 +780,46 @@ mod tests {
     fn at(start: Timestamp, i: i64) -> PowerQualityInterval {
         let from = start + SignedDuration::from_mins(i * 10);
         PowerQualityInterval::empty(from, from + SignedDuration::from_mins(10))
+    }
+
+    /// Weeks 23 and 25 measured in full say nothing about week 24.
+    #[test]
+    fn a_missing_week_between_two_is_unknown() {
+        let weeks_later = |n: i64| week_23() + SignedDuration::from_hours(168 * n);
+        let run = |weeks: &[i64]| {
+            let all: Vec<_> = weeks.iter().flat_map(|n| week(weeks_later(*n))).collect();
+            assess_en50160(&all, &En50160Limits::LOW_VOLTAGE)
+                .unwrap()
+                .verdict()
+        };
+        assert_eq!(run(&[0, 1]), En50160Verdict::Compliant);
+        assert_eq!(run(&[0, 2]), En50160Verdict::Unknown);
+    }
+
+    /// The band's own edge holds: 230 V − 10 %.
+    #[test]
+    fn the_voltage_band_includes_its_edge() {
+        let outcome = |v: Decimal| {
+            let mut means = week(week_23());
+            for m in &mut means {
+                m.voltage_l1_v = Some(v);
+            }
+            let report = assess_en50160(&means, &En50160Limits::LOW_VOLTAGE).unwrap();
+            report.weeks[0].phases[0].voltage_band.compliant()
+        };
+        assert_eq!(outcome(dec!(207)), Some(true));
+        assert_eq!(outcome(dec!(206.9)), Some(false));
+    }
+
+    #[test]
+    fn an_unbalance_out_of_range_is_within_no_limit() {
+        let extreme = PhaseApparentPower::default()
+            .plus(Phase::L1, Decimal::MAX)
+            .and_then(|p| p.plus(Phase::L2, Decimal::MIN))
+            .unwrap();
+        assert_eq!(extreme.unbalance_kva(), None);
+        assert_eq!(extreme.excess_kva(None), None);
+        assert!(!extreme.within_limit(None));
     }
 
     /// A week of three-phase 10-minute means at nominal-ish voltage.
@@ -731,7 +838,7 @@ mod tests {
 
     #[test]
     fn a_nominal_week_is_compliant() {
-        let report = assess_en50160(&week(week_23()), &LV);
+        let report = assess_en50160(&week(week_23()), &LV).unwrap();
         assert_eq!(report.weeks.len(), 1);
         let w = &report.weeks[0];
         assert_eq!((w.iso_year, w.iso_week), (2026, 23));
@@ -752,7 +859,7 @@ mod tests {
         for iv in series.iter_mut().take(121) {
             iv.voltage_l2_v = Some(dec!(256));
         }
-        let report = assess_en50160(&series, &LV);
+        let report = assess_en50160(&series, &LV).unwrap();
         let w = &report.weeks[0];
         assert_eq!(w.phases[0].voltage_band.compliant(), Some(true));
         assert_eq!(w.phases[1].voltage_band.compliant(), Some(false));
@@ -778,7 +885,7 @@ mod tests {
             iv.voltage_l1_v = Some(dec!(256));
         }
         series.extend(second);
-        let report = assess_en50160(&series, &LV);
+        let report = assess_en50160(&series, &LV).unwrap();
         assert_eq!(report.weeks.len(), 2);
         assert_eq!(
             report.weeks[0].phases[0].voltage_band.compliant(),
@@ -809,7 +916,7 @@ mod tests {
             for iv in s.iter_mut().take(outside) {
                 iv.voltage_l1_v = Some(dec!(260));
             }
-            assess_en50160(&s, &LV).weeks[0].phases[0]
+            assess_en50160(&s, &LV).unwrap().weeks[0].phases[0]
                 .voltage_band
                 .compliant()
         };
@@ -836,7 +943,7 @@ mod tests {
                 ..at(week_23(), 2)
             },
         ];
-        let w = &assess_en50160(&series, &LV).weeks[0];
+        let w = &assess_en50160(&series, &LV).unwrap().weeks[0];
         assert_eq!(
             w.phases[0].voltage_absolute.within, 1,
             "200 V is inside −15 %"
@@ -848,13 +955,13 @@ mod tests {
     /// an indication, not a statement.
     #[test]
     fn empty_and_partial_series_are_unknown() {
-        let empty = assess_en50160(&[], &LV);
+        let empty = assess_en50160(&[], &LV).unwrap();
         assert!(empty.weeks.is_empty());
         assert_eq!(empty.frequency.compliant(), None);
         assert_eq!(empty.verdict(), En50160Verdict::Unknown);
 
         let day: Vec<_> = week(week_23()).into_iter().take(144).collect();
-        let report = assess_en50160(&day, &LV);
+        let report = assess_en50160(&day, &LV).unwrap();
         assert!(!report.weeks[0].is_complete());
         assert_eq!(report.verdict(), En50160Verdict::Unknown);
     }
@@ -868,7 +975,7 @@ mod tests {
                 ..at(week_23(), i)
             })
             .collect();
-        let report = assess_en50160(&series, &LV);
+        let report = assess_en50160(&series, &LV).unwrap();
         let w = &report.weeks[0];
         assert_eq!(w.phases[1].voltage_band.compliant(), None);
         assert_eq!(w.thd_voltage.compliant(), None);
@@ -881,31 +988,94 @@ mod tests {
     fn a_dst_week_is_measured_on_the_berlin_clock() {
         // ISO week 43 of 2026: Mon 19.10. 00:00 CEST = Sun 18.10. 22:00 UTC.
         let start = ts("2026-10-18T22:00Z");
-        let report = assess_en50160(&week(start), &LV);
+        let report = assess_en50160(&week(start), &LV).unwrap();
         let w = &report.weeks[0];
-        assert_eq!(w.week_secs, 169 * 3600);
+        assert_eq!(w.slots, 169 * 6);
         assert!(!w.is_complete());
     }
 
+    /// Frequency can fail a verdict and never support one.
     #[test]
-    fn frequency_and_thd_have_their_own_shares() {
-        let mut series: Vec<_> = (0..1008)
+    fn frequency_is_one_sided() {
+        let with = |hz| {
+            let mut series = week(week_23());
+            for iv in &mut series {
+                iv.frequency_hz = Some(dec!(50));
+            }
+            series[7].frequency_hz = Some(hz);
+            assess_en50160(&series, &LV).unwrap()
+        };
+        for inside in [dec!(47), dec!(52)] {
+            assert_eq!(with(inside).verdict(), En50160Verdict::Compliant);
+        }
+        for outside in [dec!(46.99), dec!(52.01)] {
+            let report = with(outside);
+            assert_eq!(report.frequency.worst, Some(outside));
+            assert_eq!(report.verdict(), En50160Verdict::NonCompliant);
+        }
+        let alone: Vec<_> = (0..1008)
             .map(|i| PowerQualityInterval {
-                frequency_hz: Some(dec!(50.0)),
-                thd_voltage_pct: Some(dec!(3.0)),
+                frequency_hz: Some(dec!(50)),
                 ..at(week_23(), i)
             })
             .collect();
-        for iv in series.iter_mut().take(6) {
-            iv.frequency_hz = Some(dec!(48.0));
-            iv.thd_voltage_pct = Some(dec!(12.0));
-        }
-        let report = assess_en50160(&series, &LV);
-        // 99,5 %: six of 1 008 (0,60 %) fail the frequency…
-        assert_eq!(report.frequency.compliant(), Some(false));
-        assert_eq!(report.frequency.worst, Some(dec!(48.0)));
-        // …and pass the 95 % THD test.
-        assert_eq!(report.weeks[0].thd_voltage.compliant(), Some(true));
+        let report = assess_en50160(&alone, &LV).unwrap();
+        assert_eq!(report.verdict(), En50160Verdict::Unknown);
+    }
+
+    #[test]
+    fn thd_has_its_own_share() {
+        let build = |over: usize| {
+            let mut series = week(week_23());
+            for (i, iv) in series.iter_mut().enumerate() {
+                iv.thd_voltage_pct = Some(if i < over { dec!(12) } else { dec!(3) });
+            }
+            assess_en50160(&series, &LV).unwrap().verdict()
+        };
+        assert_eq!(build(50), En50160Verdict::Compliant);
+        assert_eq!(build(51), En50160Verdict::NonCompliant);
+    }
+
+    /// A slot that carries no sample is not measured, and one sample does not
+    /// make a week.
+    #[test]
+    fn a_measured_parameter_needs_every_slot() {
+        let mut series = week(week_23());
+        series[500].voltage_l2_v = None;
+        let report = assess_en50160(&series, &LV).unwrap();
+        assert!(!report.weeks[0].is_complete());
+        assert_eq!(report.verdict(), En50160Verdict::Unknown);
+
+        // L3 measured in the first week only.
+        let mut series = week(week_23());
+        series.extend(
+            week(week_23() + SignedDuration::from_hours(24 * 7))
+                .into_iter()
+                .map(|iv| PowerQualityInterval {
+                    voltage_l3_v: None,
+                    ..iv
+                }),
+        );
+        let report = assess_en50160(&series, &LV).unwrap();
+        assert!(report.weeks.iter().all(WeekOutcome::is_complete));
+        assert_eq!(report.verdict(), En50160Verdict::Unknown);
+    }
+
+    #[test]
+    fn only_distinct_ten_minute_means_are_assessed() {
+        let hour = PowerQualityInterval {
+            to: week_23() + SignedDuration::from_hours(1),
+            ..at(week_23(), 0)
+        };
+        assert_eq!(
+            assess_en50160(&[hour], &LV),
+            Err(PowerQualityError::NotTenMinutes(week_23()))
+        );
+        let twice = [at(week_23(), 1), at(week_23(), 0), at(week_23(), 1)];
+        assert_eq!(
+            assess_en50160(&twice, &LV),
+            Err(PowerQualityError::Overlap(twice[0].from))
+        );
     }
 
     #[test]
@@ -916,7 +1086,7 @@ mod tests {
             iv.voltage_l1_v = Some(dec!(245)); // +6,5 %
         }
         let band = |l: &En50160Limits| {
-            assess_en50160(&series, l).weeks[0].phases[0]
+            assess_en50160(&series, l).unwrap().weeks[0].phases[0]
                 .voltage_band
                 .compliant()
         };
@@ -945,14 +1115,14 @@ mod unsymmetrie_tests {
     #[test]
     fn the_published_examples_resolve_as_printed() {
         let one = PhaseApparentPower::single_phase(Phase::L1, dec!(3.7));
-        assert_eq!(one.unbalance_kva(), dec!(3.7));
+        assert_eq!(one.unbalance_kva(), Some(dec!(3.7)));
         assert!(one.within_limit(None));
-        assert_eq!(one.excess_kva(None), dec!(0.0));
+        assert_eq!(one.excess_kva(None), Some(dec!(0.0)));
 
         let two = PhaseApparentPower::single_phase(Phase::L2, dec!(7.2));
-        assert_eq!(two.unbalance_kva(), dec!(7.2));
+        assert_eq!(two.unbalance_kva(), Some(dec!(7.2)));
         assert!(!two.within_limit(None));
-        assert_eq!(two.excess_kva(None), dec!(2.6));
+        assert_eq!(two.excess_kva(None), Some(dec!(2.6)));
 
         let spread = PhaseApparentPower::default()
             .plus(Phase::L1, dec!(4.6))
@@ -964,7 +1134,7 @@ mod unsymmetrie_tests {
             None,
             "overflow is reported, not a panic"
         );
-        assert_eq!(spread.unbalance_kva(), dec!(0.0));
+        assert_eq!(spread.unbalance_kva(), Some(dec!(0.0)));
         assert!(spread.within_limit(None));
     }
 
@@ -972,12 +1142,12 @@ mod unsymmetrie_tests {
     fn a_symmetric_three_phase_device_is_never_an_unbalance() {
         for total in [dec!(3), dec!(11), dec!(30), dec!(300)] {
             let s = PhaseApparentPower::symmetric(total);
-            assert_eq!(s.unbalance_kva(), Decimal::ZERO, "{total} kVA");
+            assert_eq!(s.unbalance_kva(), Some(Decimal::ZERO), "{total} kVA");
         }
         let mixed = PhaseApparentPower::symmetric(dec!(30))
             .plus(Phase::L3, dec!(5))
             .unwrap();
-        assert_eq!(mixed.unbalance_kva(), dec!(5));
+        assert_eq!(mixed.unbalance_kva(), Some(dec!(5)));
         assert!(!mixed.within_limit(None));
     }
 
@@ -993,7 +1163,7 @@ mod unsymmetrie_tests {
     fn unbalance_is_a_spread_not_a_phase() {
         for phase in Phase::ALL {
             let p = PhaseApparentPower::single_phase(phase, dec!(6));
-            assert_eq!(p.unbalance_kva(), dec!(6), "{phase}");
+            assert_eq!(p.unbalance_kva(), Some(dec!(6)), "{phase}");
         }
     }
 

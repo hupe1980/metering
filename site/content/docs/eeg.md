@@ -1,9 +1,10 @@
 +++
 title = "EEG and EnFG"
-description = "MiSpeL (BNetzA 618-25-02, in effect from 21.10.2026) for storage and charge points, EnFG § 46 Zeitgleichheit and the Sicherheitsaufschläge of a sachgerechte Schätzung."
-weight = 13
+description = "MiSpeL (BNetzA 618-25-02) quantities for storage and charge points, EnFG § 46 Zeitgleichheit, and the Sicherheitsaufschläge of an estimate."
+weight = 14
 [extra]
 group = "Specialised"
+seo_title = "MiSpeL and EnFG § 46 Zeitgleichheit in Rust"
 +++
 
 | Module | Rule | What leaves it |
@@ -15,7 +16,8 @@ group = "Specialised"
 **Quantities only.** Where a rule turns on the sign of a price (AW¼ > 0,
 SP¼ ≥ 0) you pass **which** quarter-hours pass, never
 the price. Inputs are quarter-hourly series on one grid; a mismatch is refused
-with the first instant where the grids part.
+with the first instant where the grids part, a hole with the instant missing,
+and a register of the wrong direction with its OBIS code.
 
 ## MiSpeL
 
@@ -61,12 +63,12 @@ let g = geltung(
     Optionsart::Pauschal,
     Umstaende { einverstaendnis: true, genehmigung: Some(date(2027, 1, 14)) },
 )?;
-assert_eq!((g.ab, g.grund), (date(2027, 2, 1), Grund::Genehmigung));
+assert_eq!((g.from, g.grund), (date(2027, 2, 1), Grund::Genehmigung));
 
 // The first Pauschaloption year is a Rumpfjahr.
 assert_eq!(
-    Zeitraum::ab(2027, g.ab),
-    Some(Zeitraum::Rumpfjahr { erster_tag: date(2027, 2, 1), letzter_tag: date(2027, 12, 31) }),
+    Zeitraum::governed_from(2027, g.from),
+    Some(Zeitraum::Rumpfjahr { first_day: date(2027, 2, 1), last_day: date(2027, 12, 31) }),
 );
 # Ok::<(), metering::eeg::EegError>(())
 ```

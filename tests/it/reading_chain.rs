@@ -388,3 +388,17 @@ fn a_sperre_must_end_after_it_starts() {
         Err(PolicyError::EmptyPeriod { .. })
     ));
 }
+
+/// A procedure that yields less than an already formed reading does not serve:
+/// the register would run backwards.
+#[test]
+fn formed_readings_never_run_backwards() {
+    let (feb, mar, apr) = (date(2026, 2, 1), date(2026, 3, 1), date(2026, 4, 1));
+    let known = [reading(day(0), dec!(100)), reading(apr, dec!(200))];
+    // January's Lastgang alone holds 93 of the 100.
+    let load = lastgang(day(0), feb, dec!(0.03125), None);
+    let filled = run(&known, &[feb, mar], &policy().load(load));
+    let values: Vec<_> = filled.readings.iter().map(|r| r.value).collect();
+    assert_eq!(values[1], dec!(193));
+    assert!(values.is_sorted(), "{values:?}");
+}

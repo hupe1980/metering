@@ -61,7 +61,7 @@ use crate::series::interval::{MeterInterval, Sparte};
 use crate::series::reading::MeterReading;
 use crate::time::calendar::{DayKind, Period};
 use crate::time::holiday::Bundesland;
-use crate::vee::{Data, hampel, is_actual, references, slots};
+use crate::vee::{Data, continues, hampel, is_actual, on_register, references, slots};
 
 /// A content rule — see the [module table](self#rules).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -275,8 +275,6 @@ pub struct Coverage {
     pub expected: SignedDuration,
 }
 
-/// A [`SignedDuration`] as the `(seconds, nanoseconds)` pair [`Coverage`]
-/// has always travelled as — `jiff` brings no `serde` impl of its own here.
 impl Coverage {
     /// Covered over expected, in percent, rounded to [`PERCENT_DP`]. `None` for an empty period.
     #[must_use]
@@ -333,18 +331,40 @@ pub struct Report {
     pub evaluated: Vec<Rule>,
     /// Delivered intervals (any quality) against the period.
     pub coverage: Coverage,
-    /// Fingerprint of the validated series: interval count and span.
-    pub(crate) len: usize,
-    #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339_option"))]
-    pub(crate) first: Option<Timestamp>,
-    #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339_option"))]
-    pub(crate) end: Option<Timestamp>,
+    /// [`fingerprint`] of the validated series.
+    pub(crate) fingerprint: String,
+}
+
+/// FNV-1a (64 bit) over the series' grid, channel and every slot's start,
+/// value and quality, in hex. It tells an accidental mix-up of two series
+/// apart; it is no defence against a forged one.
+fn fingerprint(series: &Series) -> String {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut eat = |bytes: &[u8]| {
+        for b in bytes {
+            hash = (hash ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    let grid = format!(
+        "{:?}|{:?}|{:?}",
+        series.resolution(),
+        series.boundary(),
+        series.channel()
+    );
+    eat(grid.as_bytes());
+    for iv in series {
+        eat(&iv.from().as_nanosecond().to_le_bytes());
+        // Normalised: 1.5 and 1.50 are one value.
+        eat(&iv.value().normalize().serialize());
+        eat(iv.quality().as_str().as_bytes());
+    }
+    format!("{hash:016x}")
 }
 
 impl Report {
     /// `true` when this report was produced for `series`.
     pub(crate) fn describes(&self, series: &Series) -> bool {
-        self.len == series.len() && self.first.zip(self.end) == series.span()
+        self.fingerprint == fingerprint(series)
     }
 
     /// `A` none, `B` warnings only, `C` errors, `F` blocking — see [`Grade::of`].
@@ -533,7 +553,9 @@ impl Rules {
         self
     }
 
-    /// Prior data for `SEASONAL`; never itself validated.
+    /// Prior data for `SEASONAL`; never itself validated. The rule is
+    /// [skipped](Report::skipped) when it has another resolution, day boundary
+    /// or channel than the series.
     #[must_use]
     pub fn history(mut self, prior: Series) -> Self {
         self.history = Some(prior);
@@ -543,7 +565,10 @@ impl Rules {
     /// The Längsvergleich (MeteringCode 2006 A7.2): Σ load curve over
     /// `[start.at, end.at)` against `end.value − start.value`, within
     /// `tolerance` — [`Tolerance::MVP007`] for a month of a low-voltage iMS,
-    /// or a share of the advance the caller picks.
+    /// or a share of the advance the caller picks. It is
+    /// [skipped](Report::skipped) when the readings carry different OBIS
+    /// codes or one of a register the series does not count with, when one is not billable, or when a slot between them is missing
+    /// or not billable.
     #[must_use]
     pub fn laengsvergleich(
         mut self,
@@ -755,13 +780,12 @@ pub fn validate(series: &Series, rules: &Rules) -> Report {
         findings,
         evaluated,
         coverage: coverage(series, &rules.period, |_| true),
-        len: series.len(),
-        first: series.span().map(|(f, _)| f),
-        end: series.span().map(|(_, e)| e),
+        fingerprint: fingerprint(series),
     }
 }
 
-/// `GAP`: every slot of the period with no interval, as maximal runs.
+/// `GAP`: every elapsed slot of the period with no interval, as maximal runs.
+/// A slot ending after `now` is not missing yet; [`Report::coverage`] shows it.
 fn gaps(series: &Series, rules: &Rules, out: &mut Vec<Finding>) {
     let p = rules.period;
     let mut run: Option<(Timestamp, Timestamp, u32)> = None;
@@ -773,7 +797,9 @@ fn gaps(series: &Series, rules: &Rules, out: &mut Vec<Finding>) {
             );
         }
     };
-    for slot in slots(series.boundary(), series.resolution(), p.start(), p.end()) {
+    for slot in slots(series.boundary(), series.resolution(), p.start(), p.end())
+        .take_while(|slot| slot.end() <= rules.now)
+    {
         if series.get(slot.start()).is_some() {
             close(run.take());
         } else {
@@ -899,11 +925,23 @@ fn runs(
     rule: Rule,
     out: &mut Vec<Finding>,
 ) {
-    let mut run: Option<(Timestamp, Timestamp, Decimal, usize)> = None;
-    let mut close = |run: Option<(Timestamp, Timestamp, Decimal, usize)>| {
-        if let Some((from, to, first, len)) = run
-            && report(len, to - from)
+    let slots = series.as_slice();
+    let mut start = 0;
+    while let Some(head) = slots.get(start) {
+        let first = head.value();
+        let mut end = start;
+        while let Some(iv) = slots.get(end)
+            && member(iv.value(), first)
+            && (end == start || slots[end - 1].to() == iv.from())
         {
+            end += 1;
+        }
+        if end == start {
+            start += 1;
+            continue;
+        }
+        let (from, to) = (head.from(), slots[end - 1].to());
+        if report(end - start, to - from) {
             let what = if rule == Rule::ZeroRun {
                 "zero"
             } else {
@@ -914,24 +952,25 @@ fn runs(
                     rule,
                     from,
                     to,
-                    format!("{len} adjacent slots of {what} from {from} to {to}"),
+                    format!(
+                        "{} adjacent slots of {what} from {from} to {to}",
+                        end - start
+                    ),
                 )
                 .data(Some(first), None),
             );
+            start = end;
+            continue;
         }
-    };
-    for iv in series {
-        run = match run {
-            Some((from, to, first, len)) if to == iv.from() && member(iv.value(), first) => {
-                Some((from, iv.to(), first, len + 1))
-            }
-            previous => {
-                close(previous);
-                member(iv.value(), iv.value()).then(|| (iv.from(), iv.to(), iv.value(), 1))
-            }
+        // Too short from here: a later slot the breaking value agrees with may
+        // start a run that qualifies.
+        start = match slots.get(end).filter(|iv| iv.from() == to) {
+            Some(iv) => (start + 1..end)
+                .find(|s| member(iv.value(), slots[*s].value()))
+                .unwrap_or(end),
+            None => end,
         };
     }
-    close(run);
 }
 
 /// `SPIKE`: the Hampel test over `half_window` billable neighbours either side.
@@ -944,12 +983,13 @@ fn spikes(series: &Series, rules: &Rules, out: &mut Vec<Finding>) -> bool {
         .iter()
         .filter(|iv| iv.quality().is_billable())
         .collect();
-    if billable.len() <= 2 * k {
+    if billable.len() <= k.saturating_mul(2) {
         return false;
     }
     let values: Vec<Decimal> = billable.iter().map(|iv| iv.value()).collect();
     for (i, iv) in billable.iter().enumerate() {
-        let mut window = values[i.saturating_sub(k)..(i + k + 1).min(values.len())].to_vec();
+        let mut window =
+            values[i.saturating_sub(k)..i.saturating_add(k + 1).min(values.len())].to_vec();
         if let Some(median) = hampel(iv.value(), &mut window, rules.threshold, rules.floor) {
             out.push(
                 Finding::new(
@@ -975,6 +1015,13 @@ fn seasonal(series: &Series, rules: &Rules, out: &mut Vec<Finding>) -> bool {
     let Some((land, days)) = rules.seasonal.filter(|(_, d)| *d > 0) else {
         return false;
     };
+    if rules
+        .history
+        .as_ref()
+        .is_some_and(|h| !continues(series, h))
+    {
+        return false;
+    }
     let data = Data {
         series,
         prior: rules.history.as_ref(),
@@ -1009,13 +1056,20 @@ fn seasonal(series: &Series, rules: &Rules, out: &mut Vec<Finding>) -> bool {
 }
 
 /// `LAENGSVERGLEICH`. Evaluated only when every slot of the reading interval
-/// is present and billable — a gap explains a shortfall and is its own finding.
+/// is present and billable — a gap explains a shortfall and is its own finding —
+/// and both readings are billable readings of the register the series counts with.
 fn laengsvergleich(series: &Series, rules: &Rules, out: &mut Vec<Finding>) -> bool {
     let Some((start, end, tolerance)) = &rules.laengsvergleich else {
         return false;
     };
     let (from, to) = (start.at, end.at);
-    if to <= from {
+    // Two registers, or a reading without a billable quality, prove nothing.
+    if to <= from
+        || start.obis_code != end.obis_code
+        || !start.quality.is_billable()
+        || !end.quality.is_billable()
+        || !on_register(series, [start, end])
+    {
         return false;
     }
     let mut sum = Decimal::ZERO;
@@ -1043,8 +1097,11 @@ fn laengsvergleich(series: &Series, rules: &Rules, out: &mut Vec<Finding>) -> bo
         return false;
     };
     let allowed = match *tolerance {
-        Tolerance::Relative(share) => advance.abs().checked_mul(share).unwrap_or(Decimal::MAX),
-        Tolerance::Absolute(amount) => amount,
+        Tolerance::Relative(share) => advance.abs().checked_mul(share),
+        Tolerance::Absolute(amount) => Some(amount),
+    };
+    let Some(allowed) = allowed else {
+        return false;
     };
     if deviation > allowed {
         out.push(
@@ -1406,5 +1463,47 @@ mod tests {
         assert_eq!(check(dec!(1.49)), 0);
         assert_eq!(check(dec!(-1.49)), 0);
         assert_eq!(check(dec!(1.50)), 1);
+    }
+
+    /// A slot that ends after `now` is not missing yet; coverage still shows it.
+    #[test]
+    fn a_slot_still_to_come_is_no_gap() {
+        let d = day(date(2026, 6, 3));
+        let s = series(d.start(), &noisy(48));
+        let noon = d.start() + SignedDuration::from_hours(12);
+        let report = validate(&s, &Rules::strom(d, noon, None));
+        assert!(report.is_clean(), "{:?}", report.findings);
+        assert!(!report.coverage.is_complete());
+        let later = noon + SignedDuration::from_mins(29);
+        let gap = validate(&s, &Rules::strom(d, later, None));
+        assert_eq!(
+            gap.by_rule(Rule::Gap).next().unwrap().reference,
+            Some(dec!(1))
+        );
+    }
+
+    /// The Längsvergleich needs two billable readings of one register.
+    #[test]
+    fn a_laengsvergleich_over_two_registers_does_not_run() {
+        let d = day(date(2026, 6, 3));
+        let s = series(d.start(), &noisy(96));
+        let ht = MeterReading::measured(d.start(), dec!(0)).with_obis("1-0:1.8.1".parse().unwrap());
+        let nt = MeterReading::measured(d.end(), dec!(5)).with_obis("1-0:1.8.2".parse().unwrap());
+        let mut faulty = ht.clone();
+        faulty.at = d.end();
+        faulty.quality = QualityFlag::Faulty;
+        let mut end = ht.clone();
+        end.at = d.end();
+        let ran = |a: &MeterReading, b: &MeterReading| {
+            let rules =
+                Rules::strom(d, NOW, None).laengsvergleich(a.clone(), b.clone(), Tolerance::MVP007);
+            !validate(&s, &rules)
+                .skipped()
+                .contains(&Rule::Laengsvergleich)
+        };
+        assert!(ran(&ht, &end));
+        assert!(!ran(&ht, &nt));
+        assert!(!ran(&ht, &faulty));
+        assert!(!ran(&faulty, &end));
     }
 }

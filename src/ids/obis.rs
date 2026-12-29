@@ -79,17 +79,19 @@ pub enum Messart {
     /// A cumulative register reading (electricity D = 8, *Zeitintegral 1*;
     /// gas, heat and water volume/energy registers).
     Zaehlerstand,
-    /// Energy over an arbitrary period (electricity D = 9, *Zeitintegral 2*).
+    /// The quantity of an arbitrary period (electricity D = 9, *Zeitintegral
+    /// 2*; a gas Zählerstandsdifferenz, D = 21…23, or Vorlauf, D = 86).
     Vorschub,
-    /// Energy per equidistant interval (electricity D = 29, *Zeitintegral 5*;
-    /// gas profile C = 99).
+    /// The quantity per equidistant interval (electricity D = 29,
+    /// *Zeitintegral 5*; gas volume, energy and mass profiles, C = 99).
     Lastgang,
     /// A maximum demand (electricity D = 6).
     Maximum,
     /// An instantaneous value (electricity D = 7).
     Momentan,
-    /// Anything else — a gas conversion parameter (C = 52, 54), a
-    /// Heizkostenverteiler, an abstract or unmodelled code.
+    /// Anything else — a gas conversion parameter (C = 52, 54), temperature,
+    /// pressure or composition, a Heizkostenverteiler, an abstract or
+    /// unmodelled code.
     Other,
 }
 
@@ -232,7 +234,8 @@ impl ObisCode {
 
     /// Wirkleistung Bezug — **Maximum** (`1-0:1.6.0`), in kW.
     ///
-    /// The Jahreshöchstleistung register priced under § 17 Abs. 2 StromNEV.
+    /// The Jahreshöchstleistung register priced under § 17 Abs. 2 StromNEV, up
+    /// to [`STROMNEV_AUSSERKRAFT`](crate::billing::aggregation::STROMNEV_AUSSERKRAFT).
     pub const STROM_BEZUG_MAXIMUM: Self = Self {
         a: 1,
         b: 0,
@@ -469,35 +472,46 @@ impl ObisCode {
     }
 
     /// `true` when this code is a **Lastgang** — energy per equidistant interval
-    /// (D = 29, *Zeitintegral 5*).
+    /// ([`Messart::Lastgang`]; electricity D = 29, *Zeitintegral 5*).
     ///
     /// An energy in kWh, **not** a power; see [`is_maximum`](Self::is_maximum).
     #[must_use]
-    pub fn is_lastgang(&self) -> bool {
-        self.d == 29
+    pub const fn is_lastgang(&self) -> bool {
+        matches!(self.kind(), Messart::Lastgang)
     }
 
-    /// `true` when this code is a **maximum** register (D = 6).
+    /// `true` when this code is a **maximum** register ([`Messart::Maximum`]; electricity D = 6).
     ///
-    /// `1-0:1.6.0` is the Jahreshöchstleistung priced under § 17 Abs. 2 StromNEV.
+    /// `1-0:1.6.0` is the Jahreshöchstleistung priced under § 17 Abs. 2 StromNEV,
+    /// up to [`STROMNEV_AUSSERKRAFT`](crate::billing::aggregation::STROMNEV_AUSSERKRAFT).
     #[must_use]
-    pub fn is_maximum(&self) -> bool {
-        self.d == 6
+    pub const fn is_maximum(&self) -> bool {
+        matches!(self.kind(), Messart::Maximum)
     }
 
     /// `true` when this code is a **Zählerstand** — a cumulative meter reading
-    /// (D = 8, *Zeitintegral 1*).
+    /// ([`Messart::Zaehlerstand`]; electricity D = 8, *Zeitintegral 1*).
     #[must_use]
-    pub fn is_zaehlerstand(&self) -> bool {
-        self.d == 8
+    pub const fn is_zaehlerstand(&self) -> bool {
+        matches!(self.kind(), Messart::Zaehlerstand)
     }
 
     /// `true` when this code is a **Vorschub** — the energy consumed over an
-    /// arbitrary period, i.e. the difference of two Zählerstände (D = 9,
-    /// *Zeitintegral 2*).
+    /// arbitrary period, i.e. the difference of two Zählerstände
+    /// ([`Messart::Vorschub`]; electricity D = 9, *Zeitintegral 2*).
     #[must_use]
-    pub fn is_vorschub(&self) -> bool {
-        self.d == 9
+    pub const fn is_vorschub(&self) -> bool {
+        matches!(self.kind(), Messart::Vorschub)
+    }
+
+    /// Whether a register reading on `self` advances by the energies of a series
+    /// on `channel`: electricity needs the same channel group, Messgröße and
+    /// tariff register (`1-0:1.8.0` and `1-0:1.29.0`), any other medium the same
+    /// unit.
+    pub(crate) fn counts_with(self, channel: Self) -> bool {
+        self.unit() == channel.unit()
+            && self.a == channel.a
+            && (self.a != 1 || (self.b, self.c, self.e) == (channel.b, channel.c, channel.e))
     }
 
     /// The direction this code counts in, if it counts in one.
@@ -526,6 +540,14 @@ impl ObisCode {
             (1, 2) => Some(Direction::Export),
             _ => None,
         }
+    }
+
+    /// Whether this is electricity active energy (kWh) in `direction`, and not
+    /// a Fehlerregister.
+    pub(crate) fn is_active_energy(self, direction: crate::series::interval::Direction) -> bool {
+        self.unit() == Some(crate::series::interval::Unit::KiloWattHour)
+            && self.direction() == Some(direction)
+            && !self.is_fehlerregister()
     }
 
     /// The direction of an electricity **Wirkarbeit Lastgang** — Bezug
@@ -569,8 +591,8 @@ impl ObisCode {
         )
     }
 
-    /// Value group E of the Fehlerregister (EDI@Energy Codeliste §2.2), a
-    /// fault counter rather than a tariff.
+    /// Value group E of the Fehlerregister (EDI@Energy Codeliste §2.2): the
+    /// energy no tariff register could take. Not a tariff of its own.
     pub const TARIFF_FEHLERREGISTER: u8 = 63;
 
     /// The [`Messart`] of this code.
@@ -594,10 +616,15 @@ impl ObisCode {
                 7 => Messart::Momentan,
                 _ => Messart::Other,
             },
-            7 => match self.c {
-                52 | 54 => Messart::Other,
-                99 => Messart::Lastgang,
-                _ => Messart::Zaehlerstand,
+            7 => match (self.c, self.d) {
+                (1..=6 | 11..=16 | 31..=36 | 61..=66, 0..=2) => Messart::Zaehlerstand,
+                (1..=6 | 11..=16, 21..=23) | (31..=36, 86) => Messart::Vorschub,
+                (99, 21..=26 | 31..=36 | 61..=66) => match self.e {
+                    0 | 2 => Messart::Zaehlerstand,
+                    15 | 17 => Messart::Lastgang,
+                    _ => Messart::Other,
+                },
+                _ => Messart::Other,
             },
             5 | 6 | 8 | 9 => Messart::Zaehlerstand,
             _ => Messart::Other,
@@ -614,11 +641,13 @@ impl ObisCode {
     /// | electricity reactive (C = 3…8), energy / power | kvarh / kvar |
     /// | gas Zustandszahl (C = 52) | dimensionless |
     /// | gas Brennwert (C = 54) | kWh/m³ |
-    /// | other gas, water | m³ |
+    /// | gas volume (C = 1…6, 11…16; profile C = 99 with D = 21…26) | m³ |
+    /// | gas energy (C = 31…36; profile C = 99 with D = 31…36) | kWh |
+    /// | water | m³ |
     /// | heat, cooling | kWh |
     ///
-    /// `None` for an abstract code, a Heizkostenverteiler, or an electricity
-    /// Messgröße or Messart outside the table.
+    /// `None` for anything outside the table: an abstract code, a
+    /// Heizkostenverteiler, a gas mass, temperature, pressure or composition.
     ///
     /// ```rust
     /// use metering::{ObisCode, Unit};
@@ -629,6 +658,8 @@ impl ObisCode {
     /// assert_eq!(ObisCode::GAS_ZUSTANDSZAHL.unit(), Some(Unit::Dimensionless));
     /// assert_eq!(ObisCode::GAS_BRENNWERT_MONATSMITTEL.unit(), Some(Unit::KiloWattHourPerCubicMetre));
     /// assert_eq!(ObisCode::GAS_VOLUME_M3.unit(), Some(Unit::CubicMetre));
+    /// // The thermal gas Lastgang is energy already.
+    /// assert_eq!("7-20:99.33.17".parse::<ObisCode>()?.unit(), Some(Unit::KiloWattHour));
     /// assert_eq!("4-0:1.0.0".parse::<ObisCode>()?.unit(), None);
     /// # Ok::<(), metering::ParseError>(())
     /// ```
@@ -652,10 +683,12 @@ impl ObisCode {
                     (Messart::Other, _) => None,
                 }
             }
-            7 => match self.c {
-                52 => Some(Unit::Dimensionless),
-                54 => Some(Unit::KiloWattHourPerCubicMetre),
-                _ => Some(Unit::CubicMetre),
+            7 => match (self.c, self.d) {
+                (1..=6 | 11..=16, _) | (99, 21..=26) => Some(Unit::CubicMetre),
+                (31..=36, _) | (99, 31..=36) => Some(Unit::KiloWattHour),
+                (52, _) => Some(Unit::Dimensionless),
+                (54, _) => Some(Unit::KiloWattHourPerCubicMetre),
+                _ => None,
             },
             5 | 6 => Some(Unit::KiloWattHour),
             8 | 9 => Some(Unit::CubicMetre),
@@ -667,8 +700,8 @@ impl ObisCode {
     /// `Some(2)` = NT, up to `Some(62)`.
     ///
     /// `None` for the total register (E = 0), the Fehlerregister (E = 63),
-    /// and every code that is not an energy Zählerstand, Vorschub or Lastgang
-    /// (on a gas Brennwert, E names the averaging period).
+    /// every gas code (there E names the period a value covers), and every
+    /// code that is not an energy Zählerstand, Vorschub or Lastgang.
     ///
     /// ```rust
     /// use metering::ObisCode;
@@ -687,13 +720,14 @@ impl ObisCode {
         );
         match self.e {
             0 | Self::TARIFF_FEHLERREGISTER => None,
-            n if energy && register => Some(n),
+            n if energy && register && self.a != 7 => Some(n),
             _ => None,
         }
     }
 
-    /// `true` when this is the Fehlerregister (E = 63), whose fault count must
-    /// never be summed into an Arbeitsmenge.
+    /// `true` when this is the Fehlerregister (E = 63). It holds energy: the
+    /// VDE FNN sum over the tariff registers includes it, and the total
+    /// register (E = 0) has counted it already.
     #[must_use]
     pub const fn is_fehlerregister(&self) -> bool {
         self.e == Self::TARIFF_FEHLERREGISTER
@@ -713,7 +747,7 @@ impl ObisCode {
     ///
     /// | Channel | Answer | Why |
     /// |---|---|---|
-    /// | Fehlerregister, E = 63 | `None` | counts faults, not energy over time |
+    /// | Fehlerregister, E = 63 | `None` | takes energy only while a tariff is missing |
     /// | Maximum, electricity D = 6 | `None` | one figure per billing period |
     /// | Vorschub, electricity D = 9 | `None` | an arbitrary period, by definition off-grid |
     /// | Momentanwert, electricity D = 7 | `None` | an instant, not an interval |
@@ -1163,6 +1197,47 @@ mod mako_semantics_tests {
         }
         assert!(!ObisCode::STROM_BEZUG_TOTAL.is_reactive());
         assert!(!ObisCode::STROM_EINSPEISUNG_TOTAL.is_reactive());
+    }
+
+    /// Codeliste der OBIS-Kennzahlen 2.5c §§ 4.1–4.3: what each gas code
+    /// counts, printed unit by printed unit.
+    #[test]
+    fn gas_codes_carry_the_unit_the_codeliste_prints() {
+        use Messart as M;
+        for (code, kind, unit) in [
+            ("7-0:3.0.0", M::Zaehlerstand, Some(Unit::CubicMetre)),
+            ("7-0:6.1.0", M::Zaehlerstand, Some(Unit::CubicMetre)),
+            ("7-0:13.2.0", M::Zaehlerstand, Some(Unit::CubicMetre)),
+            ("7-0:3.21.0", M::Vorschub, Some(Unit::CubicMetre)),
+            ("7-0:16.21.0", M::Vorschub, Some(Unit::CubicMetre)),
+            ("7-0:99.23.17", M::Lastgang, Some(Unit::CubicMetre)),
+            ("7-0:33.2.0", M::Zaehlerstand, Some(Unit::KiloWattHour)),
+            ("7-0:33.86.0", M::Vorschub, Some(Unit::KiloWattHour)),
+            ("7-10:99.33.17", M::Lastgang, Some(Unit::KiloWattHour)),
+            ("7-20:99.36.17", M::Lastgang, Some(Unit::KiloWattHour)),
+            ("7-0:63.0.0", M::Zaehlerstand, None), // kg
+            ("7-0:99.23.2", M::Zaehlerstand, Some(Unit::CubicMetre)),
+            ("7-0:99.33.2", M::Zaehlerstand, Some(Unit::KiloWattHour)),
+            ("7-0:99.63.0", M::Zaehlerstand, None), // kg
+            ("7-0:99.63.15", M::Lastgang, None),    // kg
+            ("7-0:53.0.16", M::Other, None),        // K-Zahl
+            ("7-0:99.41.16", M::Other, None),       // °C
+            ("7-0:70.67.16", M::Other, None),       // mol % CH4
+            ("7-0:9.98.1", M::Other, None),
+        ] {
+            let c: ObisCode = code.parse().unwrap();
+            assert_eq!((c.kind(), c.unit()), (kind, unit), "{code}");
+            assert_eq!(c.tariff(), None, "{code}: E is no gas tariff");
+            assert_eq!(
+                [c.is_zaehlerstand(), c.is_vorschub(), c.is_lastgang()],
+                [
+                    kind == M::Zaehlerstand,
+                    kind == M::Vorschub,
+                    kind == M::Lastgang
+                ],
+                "{code}: the predicates follow the Messart"
+            );
+        }
     }
 
     /// C = 3 means Blindleistung only for A = 1; `7-0:3.0.0` is gas volume.

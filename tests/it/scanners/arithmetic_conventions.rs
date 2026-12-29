@@ -55,6 +55,9 @@ fn no_quotient_is_scaled_after_the_fact() {
                 offenders.push(format!("{name}:{}: {}", n + 1, line.trim()));
             }
         }
+        if scaled_checked_quotient(&text) {
+            offenders.push(format!("{name}: checked_div, then checked_mul"));
+        }
     }
     assert!(
         offenders.is_empty(),
@@ -62,6 +65,48 @@ fn no_quotient_is_scaled_after_the_fact() {
          Reorder to multiply first:\n  {}",
         offenders.join("\n  ")
     );
+}
+
+/// `text` without comments and line breaks, so a call `rustfmt` wrapped reads
+/// as one.
+fn joined(text: &str) -> String {
+    text.lines()
+        .filter(|line| !is_comment(line))
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+/// The index after the parenthesis closing the one just before `from`.
+fn after_call(code: &str, from: usize) -> usize {
+    let mut depth = 1usize;
+    for (i, c) in code[from..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return from + i + 1;
+        }
+    }
+    code.len()
+}
+
+/// `….checked_div(…)` whose result the next call multiplies.
+fn scaled_checked_quotient(text: &str) -> bool {
+    let code = joined(text);
+    let call = ".checked_div(";
+    code.match_indices(call).any(|(at, _)| {
+        let rest = &code[after_call(&code, at + call.len())..];
+        let rest = rest.trim_start_matches(['?', ')']);
+        if rest.starts_with(".checked_mul(") {
+            return true;
+        }
+        rest.strip_prefix(".and_then(|")
+            .and_then(|r| r.split_once('|'))
+            .is_some_and(|(name, body)| body.starts_with(&format!("{name}.checked_mul(")))
+    })
 }
 
 /// `… / <simple term> * …` — a quotient used as a factor.
@@ -118,12 +163,14 @@ fn every_rounding_names_its_constant_and_strategy() {
             if is_comment(line) {
                 continue;
             }
-            if line.contains("round_dp_with_strategy(") {
-                calls += 1;
+            if bare_round_dp(line) {
+                offenders.push(format!("bare round_dp — {name}:{}: {}", n + 1, line.trim()));
             }
-            for offence in rounding_offences(&name, line) {
-                offenders.push(format!("{offence} — {name}:{}: {}", n + 1, line.trim()));
-            }
+        }
+        let code = joined(&text);
+        calls += code.matches("round_dp_with_strategy(").count();
+        for offence in rounding_offences(&name, &code) {
+            offenders.push(format!("{offence} — {name}"));
         }
     }
     assert!(calls > 5, "the scan found only {calls} roundings");
@@ -252,6 +299,28 @@ fn the_scanners_catch_planted_violations() {
     assert!(!scaled_quotient("let x = a * c / b;"));
     assert!(!scaled_quotient("let x = t * p / (e * pn * k);"));
     assert!(!scaled_quotient("let x = a / b; // * c"));
+    assert!(scaled_checked_quotient(
+        "a\n    .checked_div(f(b))?\n    .checked_mul(c)?"
+    ));
+    assert!(scaled_checked_quotient(
+        "a.checked_div(b).and_then(|q| q.checked_mul(c))"
+    ));
+    assert!(scaled_checked_quotient(
+        "x.and_then(|a| a.checked_div(b))\n.and_then(|q| q.checked_mul(c))"
+    ));
+    assert!(!scaled_checked_quotient(
+        "a.checked_mul(c)?.checked_div(b)?"
+    ));
+    assert!(!scaled_checked_quotient(
+        "// a.checked_div(b)?.checked_mul(c)"
+    ));
+    assert_eq!(
+        rounding_offences(
+            "billing/losses.rs",
+            &joined("x.round_dp_with_strategy(\n    3,\n    RoundingStrategy::ToZero,\n)")
+        ),
+        ["literal width", "inline strategy"]
+    );
     assert!(bare_round_dp("    .round_dp(PERCENT_DP)"));
     assert!(!bare_round_dp("my_round_dp(x)"));
     assert!(float_crossing("let d = Decimal::from_f64(f)?;"));

@@ -62,6 +62,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::BdewCode;
+use crate::series::Series;
 use crate::series::interval::MeterInterval;
 use crate::time::calendar::berlin;
 use crate::time::holiday::Bundesland;
@@ -529,8 +530,14 @@ impl Zaehlzeitdefinition {
         let Ok(mut at) = Timestamp::from_second(next_minute) else {
             return true;
         };
+        // A register changes at a window bound, at midnight or at a clock change:
+        // only on these minutes of an hour, whatever the (whole-hour) offset.
+        let changes = self.windows.iter().fold(1u64, |set, w| {
+            set | 1 << (w.from_minute % 60) | 1 << (w.to_minute % 60)
+        });
         while at < to {
-            if self.register_for(at) != first {
+            let minute = at.as_second().div_euclid(60).rem_euclid(60);
+            if changes >> minute & 1 == 1 && self.register_for(at) != first {
                 return true;
             }
             // Past the last representable minute nothing is left to change.
@@ -542,7 +549,7 @@ impl Zaehlzeitdefinition {
         false
     }
 
-    /// Split intervals into per-register sums, reporting what could not be
+    /// Split a series — one channel — into per-register sums, reporting what could not be
     /// split: a billable interval wholly in one register goes to
     /// [`per_register`](RegisterSplit::per_register), one crossing a register
     /// change to [`straddling`](RegisterSplit::straddling), one no register
@@ -553,29 +560,28 @@ impl Zaehlzeitdefinition {
     ///
     /// ```rust
     /// use metering::billing::zaehlzeit::{HT, Zaehlzeitdefinition};
-    /// use metering::{MeterInterval, QualityFlag};
-    /// use metering::dec;
-    /// use jiff::civil::date;
+    /// use metering::prelude::*;
     ///
-    /// let zzd = Zaehlzeitdefinition::ht_nt("NB-1", date(2026, 1, 1), 6 * 60, 22 * 60)?;
-    /// let midday = MeterInterval::quarter_hour("2026-01-05T09:00Z".parse()?, dec!(3), QualityFlag::Measured)?;
-    /// // An hour across 06:00 local holds both registers.
-    /// let across = MeterInterval::hour("2026-01-05T04:30Z".parse()?, dec!(1), QualityFlag::Measured)?;
+    /// // HT from 06:30: the hour from 06:00 local holds both registers.
+    /// let zzd = Zaehlzeitdefinition::ht_nt("NB-1", date(2026, 1, 1), 6 * 60 + 30, 22 * 60)?;
+    /// let across = MeterInterval::hour("2026-01-05T05:00Z".parse()?, dec!(1), QualityFlag::Measured)?;
+    /// let midday = MeterInterval::hour("2026-01-05T09:00Z".parse()?, dec!(3), QualityFlag::Measured)?;
+    /// let series = Series::new(Resolution::Hour, DayBoundary::Strom, vec![across, midday])?;
     ///
-    /// let split = zzd.split_energy(&[midday, across]).unwrap();
+    /// let split = zzd.split_energy(&series).unwrap();
     /// assert_eq!(split.per_register[HT], dec!(3));
     /// assert_eq!(split.straddling.len(), 1);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
-    pub fn split_energy<'a>(&'a self, intervals: &[MeterInterval]) -> Option<RegisterSplit<'a>> {
+    pub fn split_energy<'a>(&'a self, series: &Series) -> Option<RegisterSplit<'a>> {
         let mut split = RegisterSplit {
             per_register: BTreeMap::new(),
             straddling: Vec::new(),
             unassigned: Vec::new(),
             non_billable: Vec::new(),
         };
-        for iv in intervals {
+        for iv in series {
             if !iv.quality().is_billable() {
                 split.non_billable.push(iv.clone());
                 continue;
@@ -882,8 +888,9 @@ pub struct Modul3Assessment {
     pub verdict: Modul3Conformance,
     /// Every finding, in rule order.
     pub findings: Vec<Modul3Finding>,
-    /// The quarters in which the definition books into a register other than
-    /// [`ST`] — the quarters it bills, read from the windows themselves.
+    /// The quarters whose three months all book into a register other than
+    /// [`ST`], read from the windows themselves. A quarter billed in part is
+    /// [`BilledMonthsSplitAQuarter`](Modul3Finding::BilledMonthsSplitAQuarter).
     pub billed_quarters: Vec<Quarter>,
 }
 
@@ -959,11 +966,16 @@ pub fn assess_modul_3(zzd: &Zaehlzeitdefinition, ctx: &Modul3Context) -> Modul3A
     let billed_month = |profiles: &Vec<DayProfile<'_>>| {
         profiles
             .iter()
-            .any(|p| p.keys().any(|r| r.is_some_and(|r| r != ST)))
+            .any(|p| p.iter().any(|s| s.register.is_some_and(|r| r != ST)))
     };
     let billed: Vec<bool> = months.iter().map(billed_month).collect();
 
-    if months.iter().flatten().any(|p| p.contains_key(&None)) {
+    if months
+        .iter()
+        .flatten()
+        .flatten()
+        .any(|s| s.register.is_none())
+    {
         findings.push(Modul3Finding::TimeNotFullyCovered);
     }
 
@@ -971,20 +983,27 @@ pub fn assess_modul_3(zzd: &Zaehlzeitdefinition, ctx: &Modul3Context) -> Modul3A
         .iter()
         .zip(&billed)
         .filter(|(_, b)| **b)
-        .map(|(p, _)| p);
-    let first = billed_profiles.next();
+        .map(|(p, _)| p)
+        .peekable();
+    let first = billed_profiles.peek().copied();
     let minutes = |profile: &DayProfile<'_>, register: &str| -> u16 {
-        profile.get(&Some(register)).copied().unwrap_or(0)
+        profile
+            .iter()
+            .filter(|s| s.register == Some(register))
+            .map(|s| s.to - s.from)
+            .sum()
     };
-    if first.is_none_or(|f| {
-        f.iter()
-            .any(|p| minutes(p, HT) < MODUL_3_MIN_HOCHTARIF_MINUTES)
-    }) {
+    let (mut short, mut varies) = (first.is_none(), false);
+    for month in billed_profiles {
+        short |= month
+            .iter()
+            .any(|p| minutes(p, HT) < MODUL_3_MIN_HOCHTARIF_MINUTES);
+        varies |= Some(month) != first;
+    }
+    if short {
         findings.push(Modul3Finding::HochtarifBelowTwoHours);
     }
-    if let Some(first) = first
-        && !billed_profiles.all(|other| other == first)
-    {
+    if varies {
         findings.push(Modul3Finding::WindowsVaryAcrossTheYear);
     }
 
@@ -992,8 +1011,8 @@ pub fn assess_modul_3(zzd: &Zaehlzeitdefinition, ctx: &Modul3Context) -> Modul3A
     let reachable: BTreeSet<&str> = months
         .iter()
         .flatten()
-        .flat_map(|p| p.keys().copied())
         .flatten()
+        .filter_map(|s| s.register)
         .collect();
     if zzd.registers().iter().any(|r| !reachable.contains(r)) {
         findings.push(Modul3Finding::RegisterNeverReached);
@@ -1067,9 +1086,18 @@ pub fn assess_modul_3(zzd: &Zaehlzeitdefinition, ctx: &Modul3Context) -> Modul3A
     }
 }
 
-/// Wall-clock minutes per register for one kind of day; `None` keys the
-/// uncovered minutes.
-type DayProfile<'a> = BTreeMap<Option<&'a str>, u16>;
+/// One run of wall-clock minutes `[from, to)` in one register; `None` is
+/// uncovered.
+#[derive(Debug, PartialEq, Eq)]
+struct Segment<'a> {
+    from: u16,
+    to: u16,
+    register: Option<&'a str>,
+}
+
+/// A day as its runs in order, neighbours always in different registers: two
+/// profiles are equal exactly when every minute books alike.
+type DayProfile<'a> = Vec<Segment<'a>>;
 
 /// The kinds of day a definition can tell apart: a weekday, a Saturday, a
 /// Sunday, and a holiday where a [`Bundesland`] was named.
@@ -1106,7 +1134,10 @@ fn day_profile(zzd: &Zaehlzeitdefinition, month0: u8, class: (Weekday, bool)) ->
             .find(|w| w.matches(month0, weekday, from, &mut || is_holiday))
             .map(|w| w.register_id.as_str())
             .or(zzd.fallback_register.as_deref());
-        *profile.entry(register).or_insert(0) += to - from;
+        match profile.last_mut() {
+            Some(last) if last.register == register => last.to = to,
+            _ => profile.push(Segment { from, to, register }),
+        }
     }
     profile
 }
@@ -1117,6 +1148,7 @@ mod tests {
     use crate::dec;
     use crate::series::interval::QualityFlag;
     use crate::test_support::ts;
+    use crate::{DayBoundary, Resolution};
     use jiff::civil::date;
 
     const ALL_YEAR: [Quarter; 4] = Quarter::ALL;
@@ -1139,6 +1171,10 @@ mod tests {
         )
         .unwrap()
         .until(date(2026, 12, 31))
+    }
+
+    fn series(slots: &[MeterInterval]) -> Series {
+        Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, slots.to_vec()).unwrap()
     }
 
     fn day(date: Date, kwh: Decimal) -> Vec<MeterInterval> {
@@ -1276,12 +1312,16 @@ mod tests {
 
         // A July day books everything into ST — the lookup agrees with the
         // assessment, which read the same windows.
-        let july = zzd.split_energy(&day(date(2026, 7, 6), dec!(1))).unwrap();
+        let july = zzd
+            .split_energy(&series(&day(date(2026, 7, 6), dec!(1))))
+            .unwrap();
         assert!(july.is_complete());
         assert_eq!(july.per_register.keys().copied().collect::<Vec<_>>(), [ST]);
         assert_eq!(july.per_register[ST], dec!(96));
 
-        let january = zzd.split_energy(&day(date(2026, 1, 5), dec!(1))).unwrap();
+        let january = zzd
+            .split_energy(&series(&day(date(2026, 1, 5), dec!(1))))
+            .unwrap();
         assert_eq!(january.per_register[HT], dec!(12));
         assert_eq!(january.per_register[NT], dec!(32));
         assert_eq!(january.per_register[ST], dec!(52));
@@ -1364,6 +1404,46 @@ mod tests {
         }
         let a = assess_modul_3(&zzd, &Modul3Context::new().at_a_conforming_delivery_point());
         assert!(a.findings.contains(&Modul3Finding::HochtarifBelowTwoHours));
+    }
+
+    /// The first billed month keeps its hours, a later one does not.
+    #[test]
+    fn a_short_hochtarif_in_a_later_month_is_found() {
+        let window = |register, from, to, q: Quarter| {
+            ZaehlzeitFenster::new(register, from, to)
+                .unwrap()
+                .in_months(q.month_mask())
+                .unwrap()
+        };
+        let mut zzd = modul_3(&ALL_YEAR);
+        zzd.windows = vec![
+            window(HT, 17 * 60, 20 * 60, Quarter::Q1),
+            window(HT, 17 * 60, 18 * 60, Quarter::Q4),
+            window(NT, 0, 6 * 60, Quarter::Q1),
+            window(NT, 0, 6 * 60, Quarter::Q4),
+        ];
+        let a = assess_modul_3(&zzd, &Modul3Context::new().at_a_conforming_delivery_point());
+        assert_eq!(a.billed_quarters, [Quarter::Q1, Quarter::Q4]);
+        assert_eq!(
+            a.findings,
+            [
+                Modul3Finding::HochtarifBelowTwoHours,
+                Modul3Finding::WindowsVaryAcrossTheYear
+            ]
+        );
+    }
+
+    /// Two calendar years are not one, however whole.
+    #[test]
+    fn a_validity_of_two_years_is_not_one_calendar_year() {
+        let ctx = Modul3Context::new().at_a_conforming_delivery_point();
+        let one = modul_3(&ALL_YEAR).until(date(2026, 12, 31));
+        assert_eq!(assess_modul_3(&one, &ctx).findings, []);
+        let two = modul_3(&ALL_YEAR).until(date(2027, 12, 31));
+        assert_eq!(
+            assess_modul_3(&two, &ctx).findings,
+            [Modul3Finding::ValidityIsNotOneCalendarYear]
+        );
     }
 
     /// Restricting only NT to part of the billed months swaps NT and ST there,
@@ -1471,7 +1551,7 @@ mod tests {
             (date(2026, 10, 25), 28),
         ] {
             let slots = day(d, dec!(1));
-            let split = zzd.split_energy(&slots).unwrap();
+            let split = zzd.split_energy(&series(&slots)).unwrap();
             assert!(split.is_complete());
             assert_eq!(
                 split.per_register.values().copied().sum::<Decimal>(),
@@ -1486,14 +1566,21 @@ mod tests {
     /// the band it starts in.
     #[test]
     fn a_straddling_interval_is_reported_not_attributed() {
-        let zzd = ht_nt();
-        // 05:30–06:30 local on a Monday crosses the 06:00 HT start.
+        let zzd =
+            Zaehlzeitdefinition::ht_nt("NB-1", date(2026, 1, 1), 6 * 60 + 30, 22 * 60).unwrap();
+        // 06:00–07:00 local on a Monday crosses the 06:30 HT start.
         let hour =
-            MeterInterval::hour(ts("2026-01-05T04:30Z"), dec!(4), QualityFlag::Measured).unwrap();
-        // 06:00–07:00 does not.
+            MeterInterval::hour(ts("2026-01-05T05:00Z"), dec!(4), QualityFlag::Measured).unwrap();
+        // 07:00–08:00 does not.
         let inside =
-            MeterInterval::hour(ts("2026-01-05T05:00Z"), dec!(5), QualityFlag::Measured).unwrap();
-        let split = zzd.split_energy(&[hour.clone(), inside]).unwrap();
+            MeterInterval::hour(ts("2026-01-05T06:00Z"), dec!(5), QualityFlag::Measured).unwrap();
+        let hours = Series::new(
+            Resolution::Hour,
+            DayBoundary::Strom,
+            vec![hour.clone(), inside],
+        )
+        .unwrap();
+        let split = zzd.split_energy(&hours).unwrap();
         assert_eq!(split.straddling, vec![hour]);
         assert_eq!(split.per_register[HT], dec!(5));
         assert!(!split.per_register.contains_key(NT));
@@ -1506,11 +1593,11 @@ mod tests {
         let before = iv(ts("2026-01-15T08:00Z"), dec!(3));
         let faulty = iv(ts("2026-02-16T09:00Z"), dec!(99)).with_quality(QualityFlag::Faulty);
         let split = zzd
-            .split_energy(&[
+            .split_energy(&series(&[
                 before.clone(),
                 iv(ts("2026-02-16T08:00Z"), dec!(4)),
                 faulty.clone(),
-            ])
+            ]))
             .unwrap();
         assert_eq!(split.unassigned, vec![before]);
         assert_eq!(split.non_billable, vec![faulty]);
@@ -1538,5 +1625,37 @@ mod tests {
         let back: ZaehlzeitFenster =
             serde_json::from_str(&serde_json::to_string(&ok).unwrap()).unwrap();
         assert_eq!(back, ok);
+    }
+
+    /// Equally long bands at other hours are not *ganzjährig identisch*.
+    #[test]
+    fn a_window_moved_between_quarters_varies_across_the_year() {
+        let band = |register: &str, from: u16, to: u16, q: Quarter| {
+            ZaehlzeitFenster::new(register, from * 60, to * 60)
+                .unwrap()
+                .in_months(q.month_mask())
+                .unwrap()
+        };
+        let definition = |ht: u16, nt: u16| {
+            Zaehlzeitdefinition::new(
+                "NB-14A-3",
+                date(2026, 1, 1),
+                vec![
+                    band(HT, 17, 20, Quarter::Q1),
+                    band(NT, 0, 6, Quarter::Q1),
+                    band(HT, ht, ht + 3, Quarter::Q4),
+                    band(NT, nt, nt + 6, Quarter::Q4),
+                ],
+                Some(ST.to_owned()),
+            )
+            .until(date(2026, 12, 31))
+        };
+        let varies = |zzd: &Zaehlzeitdefinition| {
+            assess_modul_3(zzd, &Modul3Context::new())
+                .findings
+                .contains(&Modul3Finding::WindowsVaryAcrossTheYear)
+        };
+        assert!(varies(&definition(8, 12)));
+        assert!(!varies(&definition(17, 0)));
     }
 }

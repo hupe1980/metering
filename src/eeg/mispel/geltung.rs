@@ -1,7 +1,7 @@
 //! From which day the Festlegung governs a site — Tenorziffern 8 and 9.
 //!
-//! [`geltung`] takes the latest of three days: [`WIRKSAM_AB`] (Tenorziffer 8);
-//! without the operators' consent, the day after [`EINVERSTAENDNIS_BIS`]
+//! [`geltung`] takes the latest of three days: [`EFFECTIVE_FROM`] (Tenorziffer 8);
+//! without the operators' consent, the day after [`CONSENT_UNTIL`]
 //! (9 a); for the Pauschaloption, the first day of the month after the EU's
 //! state-aid approval of § 19 Abs. 3c EEG (9 b). The approval date is the
 //! caller's; without it the Pauschaloption is refused. The result names the
@@ -21,14 +21,14 @@
 //!     Optionsart::Pauschal,
 //!     Umstaende { einverstaendnis: true, genehmigung: Some(date(2027, 1, 14)) },
 //! )?;
-//! assert_eq!((g.ab, g.grund), (date(2027, 2, 1), Grund::Genehmigung));
+//! assert_eq!((g.from, g.grund), (date(2027, 2, 1), Grund::Genehmigung));
 //!
 //! // The first Pauschaloption year is a Rumpfjahr, the next one whole.
 //! assert_eq!(
-//!     Zeitraum::ab(2027, g.ab),
-//!     Some(Zeitraum::Rumpfjahr { erster_tag: date(2027, 2, 1), letzter_tag: date(2027, 12, 31) }),
+//!     Zeitraum::governed_from(2027, g.from),
+//!     Some(Zeitraum::Rumpfjahr { first_day: date(2027, 2, 1), last_day: date(2027, 12, 31) }),
 //! );
-//! assert_eq!(Zeitraum::ab(2028, g.ab), Some(Zeitraum::Kalenderjahr(2028)));
+//! assert_eq!(Zeitraum::governed_from(2028, g.from), Some(Zeitraum::Kalenderjahr(2028)));
 //! # Ok::<(), metering::eeg::EegError>(())
 //! ```
 
@@ -46,7 +46,7 @@ use crate::eeg::EegError;
 /// und § 62 Abs. 3 EnFG mit dem Tag als zugestellt, an dem seit dem Tag der
 /// Bekanntmachung im vorliegenden Amtsblatt zwei Wochen verstrichen sind."* The
 /// adoption date, 01.10.2026, is not the effect date.
-pub const WIRKSAM_AB: Date = date(2026, 10, 21);
+pub const EFFECTIVE_FROM: Date = date(2026, 10, 21);
 
 /// The last day the Festlegung needs the operators' consent: **30.09.2027**.
 ///
@@ -54,10 +54,10 @@ pub const WIRKSAM_AB: Date = date(2026, 10, 21);
 /// anwendbar, wenn die Geltendmachung der Ansprüche nach den Tenorziffern 1 bis
 /// 4 und die Zuordnung nach Tenorziffer 5 im Einverständnis mit dem jeweiligen
 /// Netzbetreiber und Messstellenbetreiber erfolgen."* It binds both options.
-pub const EINVERSTAENDNIS_BIS: Date = date(2027, 9, 30);
+pub const CONSENT_UNTIL: Date = date(2027, 9, 30);
 
 /// The first day without the consent condition: the day after
-/// [`EINVERSTAENDNIS_BIS`] (`Date::tomorrow` is not `const`; a test ties the
+/// [`CONSENT_UNTIL`] (`Date::tomorrow` is not `const`; a test ties the
 /// two).
 const OHNE_EINVERSTAENDNIS_AB: Date = date(2027, 10, 1);
 
@@ -86,9 +86,9 @@ pub struct Umstaende {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Grund {
-    /// Tenorziffer 8: the Bekanntgabe, [`WIRKSAM_AB`].
+    /// Tenorziffer 8: the Bekanntgabe, [`EFFECTIVE_FROM`].
     Bekanntgabe,
-    /// Tenorziffer 9 a: no consent, so the day after [`EINVERSTAENDNIS_BIS`].
+    /// Tenorziffer 9 a: no consent, so the day after [`CONSENT_UNTIL`].
     Einverstaendnis,
     /// Tenorziffer 9 b: the first day of the month after the state-aid approval.
     Genehmigung,
@@ -110,14 +110,14 @@ impl fmt::Display for Grund {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Geltung {
     /// The first governed day (inclusive).
-    pub ab: Date,
+    pub from: Date,
     /// The rule that set it.
     pub grund: Grund,
 }
 
 /// The first day `option` may govern a site, given what the caller knows.
 ///
-/// The latest of: [`WIRKSAM_AB`]; without consent, 01.10.2027; for the
+/// The latest of: [`EFFECTIVE_FROM`]; without consent, 01.10.2027; for the
 /// Pauschaloption, the first day of the month after the approval — so an
 /// approval on 01.03.2027 gives 01.04.2027.
 ///
@@ -128,13 +128,13 @@ pub struct Geltung {
 /// the supported calendar.
 pub fn geltung(option: Optionsart, umstaende: Umstaende) -> Result<Geltung, EegError> {
     let mut g = Geltung {
-        ab: WIRKSAM_AB,
+        from: EFFECTIVE_FROM,
         grund: Grund::Bekanntgabe,
     };
     // `>=`: on a tie the rule applied later — the more particular — is named.
-    let mut later = |ab: Date, grund: Grund| {
-        if ab >= g.ab {
-            g = Geltung { ab, grund };
+    let mut later = |from: Date, grund: Grund| {
+        if from >= g.from {
+            g = Geltung { from, grund };
         }
     };
     if !umstaende.einverstaendnis {
@@ -162,9 +162,6 @@ mod tests {
 
     #[test]
     fn consent_ends_the_day_after_its_last_day() {
-        assert_eq!(
-            EINVERSTAENDNIS_BIS.tomorrow().ok(),
-            Some(OHNE_EINVERSTAENDNIS_AB)
-        );
+        assert_eq!(CONSENT_UNTIL.tomorrow().ok(), Some(OHNE_EINVERSTAENDNIS_AB));
     }
 }

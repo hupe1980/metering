@@ -226,11 +226,14 @@ pub enum Bilanzierungsmethode {
     /// Registrierende Leistungsmessung — the second § 42c limb, sufficient on
     /// its own and needing no gateway.
     Rlm,
-    /// Standardlastprofil — no quarter-hour values.
+    /// Standardlastprofil — balanced without quarter-hour values. What the
+    /// meter can deliver is the [`Zaehlertyp`]'s to say: an iMSys behind an SLP
+    /// Marktlokation has them.
     Slp,
     /// Zählerstandsgangmessung at an intelligentes Messsystem.
     Ims,
-    /// Temperaturabhängiges Lastprofil (Gas); never qualifies.
+    /// Temperaturabhängiges Lastprofil; as for [`Slp`](Self::Slp), the meter
+    /// decides.
     Tlp,
     /// Pauschale Abrechnung — no measurement at all.
     Pauschal,
@@ -253,11 +256,11 @@ impl Bilanzierungsmethode {
         }
     }
 
-    /// `true` when the method produces no quarter-hour series and so rules the
-    /// point out on its own.
+    /// `true` when the point has no electricity quarter-hour values whatever
+    /// meter is installed, and the method rules it out on its own.
     #[must_use]
     pub const fn precludes_quarter_hour_values(self) -> bool {
-        matches!(self, Self::Slp | Self::Tlp | Self::Pauschal)
+        matches!(self, Self::Pauschal)
     }
 }
 
@@ -320,10 +323,11 @@ pub enum Contradiction {
 
 /// Assess § 42c capability from device master data.
 ///
-/// `RLM` qualifies on its own limb. `IMS`, an iMSys meter or an operational
-/// gateway qualify on the Zählerstandsgang limb unless the point is reported
-/// not remotely readable or its gateway down. A moderne Messeinrichtung, or
-/// `SLP`/`TLP`/`Pauschal`, is disqualified; missing fields give
+/// `Pauschal` disqualifies whatever the meter. `RLM` qualifies on its
+/// own limb. `IMS`, an iMSys meter or an operational gateway qualify on the
+/// Zählerstandsgang limb — balanced by `SLP` too — unless the point is reported
+/// not remotely readable or its gateway down. A moderne Messeinrichtung or a
+/// conventional meter without `RLM` is disqualified; missing fields give
 /// [`Capability::Unknown`].
 ///
 /// # Errors
@@ -348,6 +352,13 @@ pub fn assess_capability(
         && let Some(t @ (Zaehlertyp::ModerneMesseinrichtung | Zaehlertyp::Conventional)) = typ
     {
         return Err(Contradiction::GatewayOnNonImsys(t));
+    }
+
+    if methode.is_some_and(Bilanzierungsmethode::precludes_quarter_hour_values) {
+        return Ok((
+            Capability::Disqualified,
+            vec![Finding::BalancingMethodHasNoQuarterHourValues],
+        ));
     }
 
     // Limb 2 — viertelstündliche registrierende Leistungsmessung.
@@ -384,11 +395,6 @@ pub fn assess_capability(
         findings.push(Finding::ModerneMesseinrichtungWithoutGateway);
         return Ok((Capability::Disqualified, findings));
     }
-    if methode.is_some_and(Bilanzierungsmethode::precludes_quarter_hour_values) {
-        findings.push(Finding::BalancingMethodHasNoQuarterHourValues);
-        return Ok((Capability::Disqualified, findings));
-    }
-
     if typ.is_none() {
         findings.push(Finding::ZaehlertypMissing);
     }
@@ -462,11 +468,12 @@ pub fn assess_delivery(
             vec![Finding::NotQuarterHourResolution],
         );
     }
-    let expected = window.count(Resolution::QUARTER_HOUR).unwrap_or(0);
+    // Rounded up: a window off the grid expects its last quarter-hour too.
+    let expected = window.duration().as_secs().unsigned_abs().div_ceil(900);
     let covered = u64::try_from(present)
         .unwrap_or(u64::MAX)
         .saturating_mul(100);
-    if covered < u64::from(expected) * u64::from(coverage_threshold_pct) {
+    if covered < expected.saturating_mul(u64::from(coverage_threshold_pct)) {
         return (
             Delivery::Insufficient,
             vec![Finding::CoverageBelowThreshold],
@@ -759,6 +766,56 @@ mod tests {
         assert_eq!(
             combine_readiness(Capability::Unknown, Delivery::Delivering),
             SharingReadiness::Unknown
+        );
+    }
+
+    /// The meter decides for SLP and TLP, the method for Pauschal.
+    #[test]
+    fn the_balancing_method_rules_out_only_what_has_no_quarter_hours() {
+        use Bilanzierungsmethode as B;
+        let imsys = Some(Zaehlertyp::IntelligentesMesssystem);
+        let run = |typ, methode| cap(typ, None, Some(methode), None).unwrap();
+        for profile in [B::Slp, B::Tlp] {
+            assert_eq!(
+                run(imsys, profile).0,
+                Capability::Qualified(EligibilityBasis::Zaehlerstandsgangmessung)
+            );
+            assert_eq!(
+                run(None, profile),
+                (Capability::Unknown, vec![Finding::ZaehlertypMissing])
+            );
+        }
+        for typ in [None, imsys] {
+            assert_eq!(
+                run(typ, B::Pauschal),
+                (
+                    Capability::Disqualified,
+                    vec![Finding::BalancingMethodHasNoQuarterHourValues]
+                )
+            );
+        }
+    }
+
+    /// Twenty minutes hold no whole number of quarter-hours; one of them is not
+    /// full coverage.
+    #[test]
+    fn a_window_off_the_quarter_hours_still_needs_coverage() {
+        let at = crate::test_support::ts("2026-06-01T10:00Z");
+        let window = crate::DayBoundary::Strom
+            .bucket(at, Resolution::minutes(20).unwrap())
+            .unwrap();
+        let one =
+            crate::MeterInterval::quarter_hour(at, crate::dec!(1), crate::QualityFlag::Measured)
+                .unwrap();
+        let series = Series::new(
+            Resolution::QUARTER_HOUR,
+            crate::DayBoundary::Strom,
+            vec![one],
+        )
+        .unwrap();
+        assert_eq!(
+            assess_delivery(&series, window, DEFAULT_COVERAGE_THRESHOLD_PCT).0,
+            Delivery::Insufficient
         );
     }
 }

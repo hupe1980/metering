@@ -1,7 +1,9 @@
 //! MiSpeL Anlage 2 — the Pauschaloption, one calendar year (or Rumpfjahr)
 //! at a time.
 //!
-//! For PV up to 30 kWp behind one meter Z1. Two flat-rate limits replace the
+//! For PV up to 30 kWp behind one meter Z1. The 30 kWp are the caller's to
+//! check: they count the plants that ask for the option, while Pinst counts all
+//! PV behind the Einspeisestelle, so Pinst alone does not decide it. Two flat-rate limits replace the
 //! second meter: the **Pauschalgrenze der Förderfähigkeit** (P1), 500 kWh per
 //! kWp, and the **Pauschalgrenze der Saldierungsfähigkeit** (P4), which adds
 //! the Indifferenzbereich (P3). [`Pauschalgrenzen`] computes them;
@@ -23,9 +25,9 @@ use jiff::civil::Date;
 use rust_decimal::Decimal;
 
 use super::{Einspeisung, Gate, Pauschalfall};
-use crate::eeg::{EegError, add, align, mul, share, sub, sum};
+use crate::eeg::{EegError, add, align, gapless, mul, share, sub, sum};
 use crate::series::Series;
-use crate::series::interval::QualityFlag;
+use crate::series::interval::{Direction, QualityFlag};
 use crate::time::calendar::DayBoundary;
 
 /// The 500 kWh/kW of (P1) = Pinst • 500 kWh/kW (p. 28).
@@ -152,8 +154,8 @@ impl Pauschalgrenzen {
         })
     }
 
-    /// (P17)–(P22): the limits of the Rumpfjahr from `erster_tag` to
-    /// `letzter_tag`, both inclusive (Kap. 9.2, pp. 54–55).
+    /// (P17)–(P22): the limits of the Rumpfjahr from `first_day` to
+    /// `last_day`, both inclusive (Kap. 9.2, pp. 54–55).
     ///
     /// (P1)R = TRS • (P1) / 183 follows the summer days, as PV yield does;
     /// (P3)R = TR • (P3) / TK follows all days. Unrounded.
@@ -162,22 +164,22 @@ impl Pauschalgrenzen {
     ///
     /// [`EegError::Calendar`] when the range is reversed, spans two years or
     /// leaves the supported calendar; overflow.
-    pub fn rumpfjahr(&self, erster_tag: Date, letzter_tag: Date) -> Result<Rumpfjahr, EegError> {
-        let year = erster_tag.year();
-        if letzter_tag < erster_tag || letzter_tag.year() != year {
+    pub fn rumpfjahr(&self, first_day: Date, last_day: Date) -> Result<Rumpfjahr, EegError> {
+        let year = first_day.year();
+        if last_day < first_day || last_day.year() != year {
             return Err(EegError::Calendar);
         }
         let days = |a: Date, b: Date| u16::try_from(a.until(b).ok()?.get_days() + 1).ok();
-        let tr = days(erster_tag, letzter_tag).ok_or(EegError::Calendar)?;
+        let tr = days(first_day, last_day).ok_or(EegError::Calendar)?;
         let april = Date::new(year, 4, 1).map_err(|_| EegError::Calendar)?;
         let september = Date::new(year, 9, 30).map_err(|_| EegError::Calendar)?;
-        let (lo, hi) = (erster_tag.max(april), letzter_tag.min(september));
+        let (lo, hi) = (first_day.max(april), last_day.min(september));
         let trs = if lo <= hi {
             days(lo, hi).ok_or(EegError::Calendar)?
         } else {
             0
         };
-        let tk = u16::try_from(erster_tag.days_in_year()).map_err(|_| EegError::Calendar)?;
+        let tk = u16::try_from(first_day.days_in_year()).map_err(|_| EegError::Calendar)?;
         let p1 = share(Decimal::from(trs), self.p1, Decimal::from(SOMMERTAGE))?
             .ok_or(EegError::Overflow)?;
         let p3 = share(
@@ -187,8 +189,8 @@ impl Pauschalgrenzen {
         )?
         .ok_or(EegError::Overflow)?;
         Ok(Rumpfjahr {
-            erster_tag,
-            letzter_tag,
+            first_day,
+            last_day,
             tr,
             trs,
             tk,
@@ -204,9 +206,9 @@ impl Pauschalgrenzen {
 #[non_exhaustive]
 pub struct Rumpfjahr {
     /// First day (inclusive).
-    pub erster_tag: Date,
+    pub first_day: Date,
     /// Last day (inclusive).
-    pub letzter_tag: Date,
+    pub last_day: Date,
     /// (P22)R = ANZAHL \[ TR \] — the days of the Rumpfjahr.
     pub tr: u16,
     /// (P19)R = ANZAHL \[ TRS \] — of them, the days April to September.
@@ -229,31 +231,31 @@ pub enum Zeitraum {
     /// A Rumpfjahr: first and last day, inclusive, in one calendar year.
     Rumpfjahr {
         /// First day.
-        erster_tag: Date,
+        first_day: Date,
         /// Last day.
-        letzter_tag: Date,
+        last_day: Date,
     },
 }
 
 impl Zeitraum {
-    /// The period of calendar year `jahr` for a site governed from
-    /// `erster_tag` on — for example the day [`geltung`](super::geltung::geltung)
+    /// The period of calendar year `year` for a site governed from
+    /// `first_day` on — for example the day [`geltung`](super::geltung::geltung)
     /// returns.
     ///
-    /// The whole year when `erster_tag` is on or before 1 January of `jahr`; a
-    /// Rumpfjahr from `erster_tag` to 31 December when it falls inside the
+    /// The whole year when `first_day` is on or before 1 January of `year`; a
+    /// Rumpfjahr from `first_day` to 31 December when it falls inside the
     /// year; `None` when it falls after the year.
     #[must_use]
-    pub fn ab(jahr: i16, erster_tag: Date) -> Option<Self> {
-        let letzter_tag = Date::new(jahr, 12, 31).ok()?;
-        if erster_tag > letzter_tag {
+    pub fn governed_from(year: i16, first_day: Date) -> Option<Self> {
+        let last_day = Date::new(year, 12, 31).ok()?;
+        if first_day > last_day {
             None
-        } else if erster_tag.year() < jahr || erster_tag.day_of_year() == 1 {
-            Some(Self::Kalenderjahr(jahr))
+        } else if first_day.year() < year || first_day.day_of_year() == 1 {
+            Some(Self::Kalenderjahr(year))
         } else {
             Some(Self::Rumpfjahr {
-                erster_tag,
-                letzter_tag,
+                first_day,
+                last_day,
             })
         }
     }
@@ -368,8 +370,9 @@ impl Pauschaloption<'_> {
     /// # Errors
     ///
     /// [`EegError`] when a series is not quarter-hourly, the grids differ, a
-    /// value is negative or non-billable, a quarter-hour lies outside the
-    /// period, a power or capacity is not positive, no plant is given, or
+    /// value is negative or non-billable, a labelled series carries another
+    /// channel, a quarter-hour lies outside the period or one of the period is
+    /// missing, a power or capacity is not positive, no plant is given, or
     /// on overflow.
     pub fn jahr(&self) -> Result<Pauschaljahr, EegError> {
         if self.anlagen.is_empty() {
@@ -391,16 +394,14 @@ impl Pauschaloption<'_> {
                 (p.start(), p.end(), None)
             }
             Zeitraum::Rumpfjahr {
-                erster_tag,
-                letzter_tag,
+                first_day,
+                last_day,
             } => {
-                let r = grenzen.rumpfjahr(erster_tag, letzter_tag)?;
+                let r = grenzen.rumpfjahr(first_day, last_day)?;
                 let a = DayBoundary::Strom
-                    .day(erster_tag)
+                    .day(first_day)
                     .ok_or(EegError::Calendar)?;
-                let b = DayBoundary::Strom
-                    .day(letzter_tag)
-                    .ok_or(EegError::Calendar)?;
+                let b = DayBoundary::Strom.day(last_day).ok_or(EegError::Calendar)?;
                 (a.start(), b.end(), Some(r))
             }
         };
@@ -408,11 +409,28 @@ impl Pauschaloption<'_> {
             rumpfjahr.map_or((grenzen.p1, grenzen.p3, grenzen.p4), |r| (r.p1, r.p3, r.p4));
 
         let rows = align(&[
-            ("Z1NB", self.z1nb),
-            (self.einspeisung.name(), self.einspeisung.series()),
+            ("Z1NB", Direction::Import, self.z1nb),
+            (
+                self.einspeisung.name(),
+                Direction::Export,
+                self.einspeisung.series(),
+            ),
         ])?;
         if let Some(out) = rows.iter().find(|r| r.from < start || r.to > end) {
             return Err(EegError::OutsidePeriod { at: out.from });
+        }
+        // The limits are those of the whole period, so its quantities must be too.
+        match (rows.first(), rows.last()) {
+            (Some(first), _) if first.from != start => {
+                return Err(EegError::Missing { at: start });
+            }
+            (Some(_), Some(last)) => {
+                gapless(&rows)?;
+                if last.to != end {
+                    return Err(EegError::Missing { at: last.to });
+                }
+            }
+            _ => return Err(EegError::Empty),
         }
         let viertelstunden: Vec<PauschalViertelstunde> = rows
             .iter()

@@ -15,12 +15,16 @@ use proptest::prelude::*;
 const T0: Timestamp = crate::support::JUNE_2026;
 
 fn series(values: &[u32]) -> Series {
+    series_at(T0, values)
+}
+
+fn series_at(start: Timestamp, values: &[u32]) -> Series {
     let ivs = values
         .iter()
         .enumerate()
         .map(|(i, &v)| {
             MeterInterval::quarter_hour(
-                T0 + SignedDuration::from_mins(15 * i as i64),
+                start + SignedDuration::from_mins(15 * i as i64),
                 Decimal::from(v),
                 QualityFlag::Measured,
             )
@@ -88,8 +92,15 @@ proptest! {
     /// P4 with identical gates gives (P16k) = ZFk • (P15) — the P4-Variante.
     #[test]
     fn p4_variante_is_an_identity(rows in columns(30), ka in 1..20u32, kb in 1..20u32) {
-        let nb = series(&rows.iter().map(|r| r.0 * 100).collect::<Vec<_>>());
-        let ne = series(&rows.iter().map(|r| r.1 * 100).collect::<Vec<_>>());
+        // The Rumpfjahr is the one day T0 lies in: 8 quarter-hours before it.
+        let day = |f: fn(&(u32, u32, u32, u32, bool)) -> u32| {
+            let mut all = vec![0; 96];
+            for (slot, r) in all.iter_mut().skip(8).zip(&rows) {
+                *slot = f(r) * 100;
+            }
+            series_at(T0 - SignedDuration::from_hours(2), &all)
+        };
+        let (nb, ne) = (day(|r| r.0), day(|r| r.1));
         let aw: BTreeSet<Timestamp> = rows
             .iter()
             .enumerate()
@@ -102,7 +113,10 @@ proptest! {
             sp: Gate::Always,
             basis: Pauschalbasis::Ladepunkt,
             anlagen,
-            zeitraum: Zeitraum::Kalenderjahr(2026),
+            zeitraum: Zeitraum::Rumpfjahr {
+                first_day: date(2026, 6, 1),
+                last_day: date(2026, 6, 1),
+            },
         }
         .jahr()
         .unwrap();

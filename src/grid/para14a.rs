@@ -147,10 +147,10 @@ pub const GLEICHZEITIGKEITSFAKTOREN: [Decimal; 8] = [
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct GzfStufe {
     /// Minimum number of grouped steuVE for this factor.
-    pub ab: usize,
+    pub from_count: usize,
     /// Multiplier for the additional steuVE in the EMS formula.
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal"))]
-    pub faktor: Decimal,
+    pub factor: Decimal,
 }
 
 /// The inputs to one dated edition of the Ziff. 4.5 minimum-power formulas.
@@ -160,7 +160,7 @@ pub struct GzfStufe {
 pub struct Para14aParameters {
     /// First effective civil date. The caller selects the edition for its control date.
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::iso_date"))]
-    pub gueltig_ab: Date,
+    pub valid_from: Date,
     /// Flat kW floor and allowance per additional steuVE before applying the GZF.
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal"))]
     pub mindestleistung_kw: Decimal,
@@ -191,10 +191,10 @@ pub enum EditionError {
     #[error("the GZF table must start at two and have strictly increasing breakpoints")]
     Breakpoints,
     /// The factor for the given breakpoint must lie in (0, 1].
-    #[error("GZF for {ab} steuVE must lie in (0, 1]")]
+    #[error("GZF for {from_count} steuVE must lie in (0, 1]")]
     Gzf {
         /// The row's inclusive lower bound.
-        ab: usize,
+        from_count: usize,
     },
 }
 
@@ -228,11 +228,15 @@ impl TryFrom<Para14aParameters> for Para14aConfig {
             return Err(EditionError::ScalingFactor);
         }
         let rows = &p.gleichzeitigkeitsfaktoren;
-        if rows.first().map(|r| r.ab) != Some(2) || rows.windows(2).any(|w| w[0].ab >= w[1].ab) {
+        if rows.first().map(|r| r.from_count) != Some(2)
+            || rows.windows(2).any(|w| w[0].from_count >= w[1].from_count)
+        {
             return Err(EditionError::Breakpoints);
         }
-        if let Some(row) = rows.iter().find(|r| !factor_ok(r.faktor)) {
-            return Err(EditionError::Gzf { ab: row.ab });
+        if let Some(row) = rows.iter().find(|r| !factor_ok(r.factor)) {
+            return Err(EditionError::Gzf {
+                from_count: row.from_count,
+            });
         }
         Ok(Self(p))
     }
@@ -244,14 +248,17 @@ impl Para14aConfig {
     #[must_use]
     pub fn bk6_22_300() -> Self {
         Self(Para14aParameters {
-            gueltig_ab: Date::constant(2024, 1, 1),
+            valid_from: Date::constant(2024, 1, 1),
             mindestleistung_kw: MINDESTLEISTUNG_KW,
             skalierung_schwelle_kw: SKALIERUNG_SCHWELLE_KW,
             skalierungsfaktor: SKALIERUNGSFAKTOR,
             gleichzeitigkeitsfaktoren: GLEICHZEITIGKEITSFAKTOREN
                 .into_iter()
                 .enumerate()
-                .map(|(i, faktor)| GzfStufe { ab: i + 2, faktor })
+                .map(|(i, factor)| GzfStufe {
+                    from_count: i + 2,
+                    factor,
+                })
                 .collect(),
         })
     }
@@ -266,8 +273,8 @@ impl Para14aConfig {
     #[must_use]
     pub fn gleichzeitigkeitsfaktor(&self, n_steuve: usize) -> Option<Decimal> {
         let rows = &self.0.gleichzeitigkeitsfaktoren;
-        let end = rows.partition_point(|row| row.ab <= n_steuve);
-        rows[..end].last().map(|row| row.faktor)
+        let end = rows.partition_point(|row| row.from_count <= n_steuve);
+        rows[..end].last().map(|row| row.factor)
     }
 }
 
@@ -283,28 +290,42 @@ pub struct Anlage {
     /// Its own Netzanschlussleistung in kW.
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal"))]
     pub netzanschlussleistung_kw: Decimal,
+    /// Whose Anlage it is: any number the caller gives each Betreiber
+    /// (Ziff. 2.5) behind the Netzanschluss. Anlagen without one count as one
+    /// Betreiber's.
+    pub betreiber: Option<u32>,
 }
 
 impl Anlage {
-    /// An Anlage of `fallgruppe` with `netzanschlussleistung_kw` kW.
+    /// An Anlage of `fallgruppe` with `netzanschlussleistung_kw` kW, and no
+    /// Betreiber named.
     #[must_use]
     pub const fn new(fallgruppe: SteuVeFallgruppe, netzanschlussleistung_kw: Decimal) -> Self {
         Self {
             fallgruppe,
             netzanschlussleistung_kw,
+            betreiber: None,
         }
+    }
+
+    /// The same Anlage, run by `betreiber`.
+    #[must_use]
+    pub const fn with_betreiber(mut self, betreiber: u32) -> Self {
+        self.betreiber = Some(betreiber);
+        self
     }
 }
 
 /// One steuerbare Verbrauchseinrichtung, as § 14a counts it — built only by
 /// [`steuerbare_verbrauchseinrichtungen`], so it always clears 4,2 kW and a
-/// Fallgruppe b or c steuVE is always the whole group.
+/// Fallgruppe b or c steuVE is always one Betreiber's whole group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(Serialize))]
 pub struct SteuVe {
     fallgruppe: SteuVeFallgruppe,
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::decimal"))]
     netzanschlussleistung_kw: Decimal,
+    betreiber: Option<u32>,
 }
 
 impl SteuVe {
@@ -321,6 +342,12 @@ impl SteuVe {
         self.netzanschlussleistung_kw
     }
 
+    /// The Betreiber the Anlagen named, if they named one.
+    #[must_use]
+    pub const fn betreiber(&self) -> Option<u32> {
+        self.betreiber
+    }
+
     /// `true` when this steuVE scales instead of taking the flat floor:
     /// Fallgruppe b or c **and** a Netzanschlussleistung above the edition's thermal threshold.
     #[must_use]
@@ -333,12 +360,32 @@ impl SteuVe {
 /// The steuerbare Verbrauchseinrichtungen behind **one** Netzanschluss, per
 /// Anlage 1 Ziff. 2.4.1 and 2.4.2.
 ///
-/// All Wärmepumpen are **one** steuVE of their summed power, all
-/// Raumkühlungen another, each only if the sum exceeds 4,2 kW (Ziff. 2.4.2); a
-/// Ladepunkt or Stromspeicher counts alone when it exceeds 4,2 kW.
+/// All Wärmepumpen of one Betreiber are **one** steuVE of their summed power,
+/// all Raumkühlungen another, each only if the sum exceeds 4,2 kW (Ziff.
+/// 2.4.2); a Ladepunkt or Stromspeicher counts alone when it exceeds 4,2 kW.
 ///
-/// Order: Wärmepumpe group, Raumkühlung group, then the remaining Anlagen in
-/// input order. A negative connection rating or an unrepresentable group sum returns `None`.
+/// Ziff. 2.4.2 names only the Netzanschluss. The Bundesnetzagentur reads it
+/// per Betreiber, for the Mindestleistung too: Anlagen of different Betreiber
+/// need not be grouped
+/// ([*Steuerbare Verbrauchseinrichtungen*](https://www.bundesnetzagentur.de/DE/Vportal/Energie/SteuerbareVBE/artikel.html)).
+/// Name each one with [`Anlage::with_betreiber`]; Betreiber who do group share
+/// a number. Grouping cuts both ways: it can make small devices controllable,
+/// and it can raise the floor past 11 kW.
+///
+/// ```rust
+/// use metering::grid::para14a::{Anlage, SteuVeFallgruppe as F, steuerbare_verbrauchseinrichtungen};
+/// use metering::dec;
+///
+/// let pump = Anlage::new(F::Waermepumpe, dec!(3));
+/// // One Betreiber's two pumps are a 6 kW steuVE; two Betreiber's are none.
+/// assert_eq!(steuerbare_verbrauchseinrichtungen(&[pump, pump]).unwrap().len(), 1);
+/// let two = [pump.with_betreiber(1), pump.with_betreiber(2)];
+/// assert_eq!(steuerbare_verbrauchseinrichtungen(&two).unwrap().len(), 0);
+/// ```
+///
+/// Order: Wärmepumpe groups, Raumkühlung groups, then the remaining Anlagen;
+/// within each, input order. A negative connection rating or an
+/// unrepresentable group sum returns `None`.
 #[must_use]
 pub fn steuerbare_verbrauchseinrichtungen(anlagen: &[Anlage]) -> Option<Vec<SteuVe>> {
     if anlagen
@@ -348,21 +395,27 @@ pub fn steuerbare_verbrauchseinrichtungen(anlagen: &[Anlage]) -> Option<Vec<Steu
         return None;
     }
     let mut out = Vec::new();
-    for gruppe in [
+    for fallgruppe in [
         SteuVeFallgruppe::Waermepumpe,
         SteuVeFallgruppe::Raumkuehlung,
     ] {
-        let units: U512 = anlagen
-            .iter()
-            .filter(|a| a.fallgruppe == gruppe)
-            .map(|a| exact::units(a.netzanschlussleistung_kw, Decimal::MAX_SCALE))
-            .sum();
-        let sum = exact::decimal(units, Decimal::MAX_SCALE)?;
-        if sum > STEUVE_SCHWELLE_KW {
-            out.push(SteuVe {
-                fallgruppe: gruppe,
-                netzanschlussleistung_kw: sum,
-            });
+        let mut groups: Vec<(Option<u32>, U512)> = Vec::new();
+        for a in anlagen.iter().filter(|a| a.fallgruppe == fallgruppe) {
+            let units: U512 = exact::units(a.netzanschlussleistung_kw, Decimal::MAX_SCALE);
+            match groups.iter_mut().find(|(b, _)| *b == a.betreiber) {
+                Some((_, sum)) => *sum += units,
+                None => groups.push((a.betreiber, units)),
+            }
+        }
+        for (betreiber, units) in groups {
+            let sum = exact::decimal(units, Decimal::MAX_SCALE)?;
+            if sum > STEUVE_SCHWELLE_KW {
+                out.push(SteuVe {
+                    fallgruppe,
+                    netzanschlussleistung_kw: sum,
+                    betreiber,
+                });
+            }
         }
     }
     out.extend(
@@ -375,6 +428,7 @@ pub fn steuerbare_verbrauchseinrichtungen(anlagen: &[Anlage]) -> Option<Vec<Steu
             .map(|a| SteuVe {
                 fallgruppe: a.fallgruppe,
                 netzanschlussleistung_kw: a.netzanschlussleistung_kw,
+                betreiber: a.betreiber,
             }),
     );
     Some(out)
@@ -498,6 +552,11 @@ pub fn mindestleistung_direktansteuerung(
 ///
 /// The formulas above use the BK6-22-300 edition. Each power, factor and threshold in
 /// Ziff. 4.5 comes from `config`. `n_steuVE` counts **after** Ziff. 2.4.2 grouping.
+///
+/// Where the Anlagen name several [Betreiber](Anlage::betreiber), each group is
+/// one Betreiber's and the maximum runs over all of them: the largest scaled
+/// group is the base, every other steuVE counts in `n_steuVE`.
+/// That is a reading: Ziff. 4.5.2 is written for one Betreiber.
 ///
 /// `None` for a negative rating, no qualifying device, or an unrepresentable quantity.
 ///
@@ -727,6 +786,71 @@ mod tests {
         steuerbare_verbrauchseinrichtungen(anlagen).unwrap()
     }
 
+    /// Ziff. 2.4.2 read per Betreiber, on both controls.
+    #[test]
+    fn anlagen_group_per_betreiber() {
+        let pumps = |kw, second| {
+            [
+                Anlage::new(F::Waermepumpe, kw).with_betreiber(7),
+                Anlage::new(F::Waermepumpe, kw).with_betreiber(second),
+            ]
+        };
+        let direct = |anlagen: &[Anlage]| -> Decimal {
+            steuve(anlagen).iter().map(|s| direkt_kw(s, &cfg())).sum()
+        };
+        for (kw, one, one_ems, two, two_ems) in [
+            (dec!(3), dec!(4.2), Some(dec!(4.2)), dec!(0), None),
+            (
+                dec!(8),
+                dec!(6.4),
+                Some(dec!(6.4)),
+                dec!(8.4),
+                Some(dec!(7.56)),
+            ),
+            // Grouping can also be worth more than standing alone.
+            (
+                dec!(12),
+                dec!(9.6),
+                Some(dec!(9.6)),
+                dec!(9.6),
+                Some(dec!(8.16)),
+            ),
+        ] {
+            assert_eq!(direct(&pumps(kw, 7)), one, "{kw}");
+            assert_eq!(ems_kw(&pumps(kw, 7), &cfg()), one_ems, "{kw}");
+            assert_eq!(direct(&pumps(kw, 8)), two, "{kw}");
+            assert_eq!(ems_kw(&pumps(kw, 8), &cfg()), two_ems, "{kw}");
+        }
+    }
+
+    /// The base is the largest scaled group of any Betreiber and Fallgruppe;
+    /// interleaved input still sums each group, in input order.
+    #[test]
+    fn the_largest_group_of_any_betreiber_is_the_base() {
+        let anlagen = [
+            Anlage::new(F::Waermepumpe, dec!(6)).with_betreiber(2),
+            Anlage::new(F::Raumkuehlung, dec!(20)).with_betreiber(1),
+            Anlage::new(F::Waermepumpe, dec!(12)),
+            Anlage::new(F::Ladepunkt, dec!(11)).with_betreiber(1),
+            Anlage::new(F::Waermepumpe, dec!(24)).with_betreiber(2),
+        ];
+        let shape: Vec<_> = steuve(&anlagen)
+            .iter()
+            .map(|s| (s.fallgruppe(), s.betreiber(), s.netzanschlussleistung_kw()))
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                (F::Waermepumpe, Some(2), dec!(30)),
+                (F::Waermepumpe, None, dec!(12)),
+                (F::Raumkuehlung, Some(1), dec!(20)),
+                (F::Ladepunkt, Some(1), dec!(11)),
+            ]
+        );
+        // 0,4 × 30 + 3 × 0,70 × 4,2.
+        assert_eq!(ems_kw(&anlagen, &cfg()), Some(dec!(20.82)));
+    }
+
     /// Three 5 kW heat pumps are *one* steuVE of 15 kW (Ziff. 2.4.2), which
     /// scales: 0,4 × 15 = 6,0 kW — not the ungrouped n = 3 flat branch, 10,5.
     #[test]
@@ -788,6 +912,19 @@ mod tests {
                 (F::Ladepunkt, dec!(11)),
             ]
         );
+    }
+
+    /// The 4,2 kW a group must exceed is strict, like a single device's.
+    #[test]
+    fn a_group_of_exactly_the_threshold_is_no_steuve() {
+        for gruppe in [F::Waermepumpe, F::Raumkuehlung] {
+            let half = Anlage::new(gruppe, dec!(2.1));
+            assert!(steuve(&[half, half]).is_empty());
+            assert_eq!(
+                steuve(&[half, half, Anlage::new(gruppe, dec!(0.001))]).len(),
+                1
+            );
+        }
     }
 
     #[test]
@@ -865,23 +1002,23 @@ mod tests {
     #[test]
     fn dated_edition_drives_both_controls_after_grouping() {
         let edition = Para14aConfig::try_from(Para14aParameters {
-            gueltig_ab: Date::constant(2030, 1, 1),
+            valid_from: Date::constant(2030, 1, 1),
             mindestleistung_kw: dec!(5),
             skalierung_schwelle_kw: dec!(12),
             skalierungsfaktor: dec!(0.5),
             gleichzeitigkeitsfaktoren: vec![
                 GzfStufe {
-                    ab: 2,
-                    faktor: dec!(0.6),
+                    from_count: 2,
+                    factor: dec!(0.6),
                 },
                 GzfStufe {
-                    ab: 10,
-                    faktor: dec!(0.3),
+                    from_count: 10,
+                    factor: dec!(0.3),
                 },
             ],
         })
         .unwrap();
-        assert_eq!(edition.parameters().gueltig_ab, Date::constant(2030, 1, 1));
+        assert_eq!(edition.parameters().valid_from, Date::constant(2030, 1, 1));
         assert_eq!(edition.gleichzeitigkeitsfaktor(9), Some(dec!(0.6)));
         assert_eq!(edition.gleichzeitigkeitsfaktor(10), Some(dec!(0.3)));
         assert_eq!(edition.gleichzeitigkeitsfaktor(usize::MAX), Some(dec!(0.3)));
@@ -923,9 +1060,9 @@ mod tests {
             let p = Para14aParameters {
                 gleichzeitigkeitsfaktoren: starts
                     .into_iter()
-                    .map(|ab| GzfStufe {
-                        ab,
-                        faktor: dec!(1),
+                    .map(|from_count| GzfStufe {
+                        from_count,
+                        factor: dec!(1),
                     })
                     .collect(),
                 ..parameters.clone()
@@ -935,12 +1072,15 @@ mod tests {
         for factor in [dec!(-0.1), dec!(0), dec!(1.1)] {
             let p = Para14aParameters {
                 gleichzeitigkeitsfaktoren: vec![GzfStufe {
-                    ab: 2,
-                    faktor: factor,
+                    from_count: 2,
+                    factor,
                 }],
                 ..parameters.clone()
             };
-            assert_eq!(Para14aConfig::try_from(p), Err(EditionError::Gzf { ab: 2 }));
+            assert_eq!(
+                Para14aConfig::try_from(p),
+                Err(EditionError::Gzf { from_count: 2 })
+            );
         }
     }
 
@@ -949,14 +1089,14 @@ mod tests {
     fn invalid_wire_editions_and_negative_floors_are_refused() {
         let base = serde_json::to_value(cfg()).unwrap();
         for (field, invalid) in [
-            ("gueltig_ab", serde_json::json!("2024-02-31")),
+            ("valid_from", serde_json::json!("2024-02-31")),
             ("skalierungsfaktor", serde_json::json!("1.1")),
             ("skalierungsfaktor", serde_json::json!("0")),
             ("mindestleistung_kw", serde_json::json!("-1")),
             ("skalierung_schwelle_kw", serde_json::json!("0")),
             (
                 "gleichzeitigkeitsfaktoren",
-                serde_json::json!([{"ab": 2, "faktor": "0"}]),
+                serde_json::json!([{"from_count": 2, "factor": "0"}]),
             ),
         ] {
             let mut json = base.clone();
@@ -993,8 +1133,8 @@ mod tests {
             mindestleistung_kw: dec!(0.0000000000000000000000000009),
             skalierungsfaktor: dec!(0.01),
             gleichzeitigkeitsfaktoren: vec![GzfStufe {
-                ab: 2,
-                faktor: dec!(0.1),
+                from_count: 2,
+                factor: dec!(0.1),
             }],
             ..cfg().0
         })

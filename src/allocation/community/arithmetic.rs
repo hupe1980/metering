@@ -111,6 +111,7 @@ pub(super) fn cascade(
         let total: U512 = weights.iter().copied().sum();
         let first = nominal.is_empty();
         let mut moved = n!(0);
+        let mut closed = false;
         for ((weight, cap), credited) in weights.iter_mut().zip(&caps).zip(&mut credits) {
             let millionths = if total == n!(0) {
                 n!(0)
@@ -124,11 +125,14 @@ pub(super) fn cascade(
             let give = offered.min(*cap - *credited);
             if give < offered {
                 *weight = n!(0);
+                closed = true;
             }
             *credited += give;
             moved += give;
         }
-        if moved == n!(0) {
+        // A round that only closed full members leaves the pool to the rest:
+        // their shares, too small beside the closed weights, are offered anew.
+        if moved == n!(0) && !closed {
             break;
         }
         remaining -= moved;
@@ -179,6 +183,19 @@ mod tests {
             Some((vec![Decimal::ZERO], vec![Decimal::ZERO]))
         );
         assert_eq!(residual(pool, &[Decimal::ZERO]), Some(pool));
+    }
+
+    #[test]
+    fn a_full_member_never_keeps_the_pool_from_the_others() {
+        // The heavy member draws nothing; the light one's first offer cuts to zero.
+        for (heavy, pool) in [
+            (dec!(1000000), dec!(0.9)),
+            (dec!(1000000000), dec!(100)),
+            (dec!(1000), dec!(0.0009)),
+        ] {
+            let (_, allocated) = cascade(pool, &[heavy, dec!(1)], &[dec!(0), dec!(200)]).unwrap();
+            assert_eq!(allocated, [dec!(0), pool], "{heavy}");
+        }
     }
 
     #[test]

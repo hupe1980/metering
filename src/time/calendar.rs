@@ -354,12 +354,50 @@ crate::ids::codes::string_codes! {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "RawPeriod"))]
 pub struct Period {
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))]
     start: Timestamp,
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::rfc3339"))]
     end: Timestamp,
     boundary: DayBoundary,
+}
+
+/// The wire form of a [`Period`], checked on the way in.
+#[cfg(feature = "serde")]
+#[derive(Deserialize)]
+struct RawPeriod {
+    #[serde(with = "crate::wire::rfc3339")]
+    start: Timestamp,
+    #[serde(with = "crate::wire::rfc3339")]
+    end: Timestamp,
+    boundary: DayBoundary,
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<RawPeriod> for Period {
+    type Error = &'static str;
+
+    fn try_from(raw: RawPeriod) -> Result<Self, Self::Error> {
+        let RawPeriod {
+            start,
+            end,
+            boundary,
+        } = raw;
+        // The finest grid is one minute; a cut on any coarser one lies on it too.
+        let on_minute = |t: Timestamp| t.as_nanosecond() % 60_000_000_000 == 0;
+        if end <= start {
+            Err("a period ends after it starts")
+        } else if !on_minute(start) || !on_minute(end) {
+            Err("a period starts and ends on a whole minute")
+        } else {
+            Ok(Self {
+                start,
+                end,
+                boundary,
+            })
+        }
+    }
 }
 
 impl Period {

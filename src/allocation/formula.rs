@@ -25,7 +25,8 @@
 //!
 //! # Arithmetic
 //!
-//! Exact `Decimal` arithmetic per interval, with one cut: a Z81/Z80 quotient
+//! `Decimal` arithmetic per interval; a chain of factors past its 28
+//! significant digits is rounded there. A Z81/Z80 quotient
 //! is cut to [`FORMULA_QUOTIENT_DP`] places toward zero. A zero divisor gives
 //! **0** for that interval, the business rule of the
 //! BDEW Anwendungshilfe *Beispiele von Berechnungsformeln für das Solarpaket 1*
@@ -76,8 +77,10 @@ use rust_decimal::Decimal;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
+use crate::decimal::exact;
 use crate::ids::MeloId;
-use crate::precision::{FORMULA_QUOTIENT_DP, FORMULA_QUOTIENT_STRATEGY};
+use crate::ids::obis::ObisCode;
+use crate::precision::FORMULA_QUOTIENT_DP;
 use crate::series::interval::{Direction, IntervalError, MeterInterval, QualityFlag};
 use crate::series::{Series, SeriesError};
 
@@ -568,6 +571,12 @@ pub enum FormulaError {
         /// The repeated qualifier.
         kind: FactorKind,
     },
+    /// Two steps carry one Rechenschrittidentifikator.
+    #[error("step {step} is given twice")]
+    DuplicateStep {
+        /// The repeated step.
+        step: StepId,
+    },
     /// The result names no step of the formula.
     #[error("the result step {result} does not exist")]
     MissingResult {
@@ -655,6 +664,16 @@ pub enum FormulaError {
         /// resolution or day boundary does.
         at: Option<Timestamp>,
     },
+    /// A labelled series is not the active energy of the register the formula reads.
+    #[error("{channel} is not the {direction} active energy of {melo}")]
+    WrongChannel {
+        /// The Messlokation.
+        melo: MeloId,
+        /// The register.
+        direction: FlowDirection,
+        /// The channel the series carries.
+        channel: ObisCode,
+    },
     /// A register value below zero. MeLo values are non-negative (AWH p. 4);
     /// refusing a negative one is a crate rule.
     #[error("the {melo} {direction} value at {at} is negative")]
@@ -702,6 +721,7 @@ pub struct Formula {
 #[derive(Serialize, Deserialize)]
 struct RawFormula {
     result: StepId,
+    #[serde(deserialize_with = "crate::wire::unique_map")]
     steps: BTreeMap<StepId, Step>,
 }
 
@@ -754,6 +774,7 @@ impl Formula {
     /// # Errors
     ///
     /// A [`FormulaError`] naming the step: [`MissingResult`](FormulaError::MissingResult),
+    /// [`DuplicateStep`](FormulaError::DuplicateStep),
     /// [`UnknownStep`](FormulaError::UnknownStep),
     /// [`SelfReference`](FormulaError::SelfReference),
     /// [`Cycle`](FormulaError::Cycle), [`Unreferenced`](FormulaError::Unreferenced),
@@ -763,7 +784,13 @@ impl Formula {
         result: StepId,
         steps: impl IntoIterator<Item = (StepId, Step)>,
     ) -> Result<Self, FormulaError> {
-        let steps: BTreeMap<StepId, Step> = steps.into_iter().collect();
+        let mut unique = BTreeMap::new();
+        for (step, content) in steps {
+            if unique.insert(step, content).is_some() {
+                return Err(FormulaError::DuplicateStep { step });
+            }
+        }
+        let steps: BTreeMap<StepId, Step> = unique;
         let count: usize = steps.values().map(Step::components).sum();
         if count > StepId::MAX as usize {
             return Err(FormulaError::TooManyComponents { count });
@@ -1020,6 +1047,15 @@ impl Formula {
                     at,
                 });
             }
+            if let Some(channel) = series.channel()
+                && !channel.is_active_energy(direction.direction())
+            {
+                return Err(FormulaError::WrongChannel {
+                    melo,
+                    direction,
+                    channel,
+                });
+            }
             if let Some(iv) = series.iter().find(|iv| iv.value() < Decimal::ZERO) {
                 return Err(FormulaError::NegativeValue {
                     melo,
@@ -1112,24 +1148,12 @@ impl Formula {
     }
 }
 
-/// `dividend ÷ divisor` cut to [`FORMULA_QUOTIENT_DP`] places toward zero,
-/// exact even where `Decimal` division rounds its 28th digit up. `None` on
-/// overflow or a zero divisor.
+/// `dividend ÷ divisor` cut to [`FORMULA_QUOTIENT_DP`] places by
+/// [`FORMULA_QUOTIENT_STRATEGY`](crate::precision::FORMULA_QUOTIENT_STRATEGY),
+/// exactly: `Decimal` division rounds its 28th digit up. `None` on overflow or
+/// a zero divisor.
 pub(crate) fn quotient(dividend: Decimal, divisor: Decimal) -> Option<Decimal> {
-    let mut q = dividend
-        .checked_div(divisor)?
-        .round_dp_with_strategy(FORMULA_QUOTIENT_DP, FORMULA_QUOTIENT_STRATEGY);
-    // Toward zero means `|q × divisor| ≤ |dividend|`; a rounded-up division
-    // breaks it, and one unit back restores it.
-    if q.checked_mul(divisor)?.abs() > dividend.abs() {
-        let unit = Decimal::new(1, FORMULA_QUOTIENT_DP);
-        q = if q.is_sign_negative() {
-            q.checked_add(unit)?
-        } else {
-            q.checked_sub(unit)?
-        };
-    }
-    Some(q)
+    exact::quotient_down(dividend, divisor, FORMULA_QUOTIENT_DP)
 }
 
 /// `Ok` when `b` is on `a`'s grid; otherwise the first differing instant.
@@ -1177,37 +1201,56 @@ fn topological(
         Open,
         Done,
     }
+    // Depth first on an explicit stack: a wire formula may chain 99 999 steps.
     fn visit(
-        id: StepId,
+        root: StepId,
         steps: &BTreeMap<StepId, Step>,
         marks: &mut BTreeMap<StepId, Mark>,
-        path: &mut Vec<StepId>,
         order: &mut Vec<StepId>,
     ) -> Result<(), FormulaError> {
-        match marks.get(&id) {
-            Some(Mark::Done) => return Ok(()),
-            Some(Mark::Open) => {
-                let start = path.iter().position(|s| *s == id).unwrap_or(0);
-                let mut cycle = path.get(start..).unwrap_or_default().to_vec();
-                cycle.push(id);
-                return Err(FormulaError::Cycle { cycle });
+        if marks.contains_key(&root) {
+            return Ok(());
+        }
+        let below = |id: StepId| {
+            steps
+                .get(&id)
+                .map(references)
+                .unwrap_or_default()
+                .into_iter()
+        };
+        marks.insert(root, Mark::Open);
+        let mut path = vec![(root, below(root))];
+        while let Some((id, rest)) = path.last_mut() {
+            let id = *id;
+            let Some(next) = rest.next() else {
+                marks.insert(id, Mark::Done);
+                order.push(id);
+                path.pop();
+                continue;
+            };
+            match marks.get(&next) {
+                Some(Mark::Done) => {}
+                Some(Mark::Open) => {
+                    let cycle = path
+                        .iter()
+                        .map(|(s, _)| *s)
+                        .skip_while(|s| *s != next)
+                        .chain([next])
+                        .collect();
+                    return Err(FormulaError::Cycle { cycle });
+                }
+                None => {
+                    marks.insert(next, Mark::Open);
+                    path.push((next, below(next)));
+                }
             }
-            None => {}
         }
-        marks.insert(id, Mark::Open);
-        path.push(id);
-        for next in steps.get(&id).map(references).unwrap_or_default() {
-            visit(next, steps, marks, path, order)?;
-        }
-        path.pop();
-        marks.insert(id, Mark::Done);
-        order.push(id);
         Ok(())
     }
 
     let mut marks = BTreeMap::new();
     let mut order = Vec::with_capacity(steps.len());
-    visit(result, steps, &mut marks, &mut Vec::new(), &mut order)?;
+    visit(result, steps, &mut marks, &mut order)?;
     let reached: BTreeSet<StepId> = order.iter().copied().collect();
     // Cycles among the orphans first, so a cyclic formula is named a cycle.
     let orphans: Vec<StepId> = steps
@@ -1217,7 +1260,7 @@ fn topological(
         .collect();
     let mut scratch = Vec::new();
     for id in &orphans {
-        visit(*id, steps, &mut marks, &mut Vec::new(), &mut scratch)?;
+        visit(*id, steps, &mut marks, &mut scratch)?;
     }
     match orphans.first() {
         Some(step) => Err(FormulaError::Unreferenced { step: *step }),
@@ -1282,4 +1325,63 @@ fn ids<const N: usize>() -> [StepId; N] {
 /// The Verbrauch register of `melo`, as an operand.
 fn verbrauch(melo: MeloId) -> Operand {
     MeloOperand::new(melo, FlowDirection::Verbrauch).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The longest formula the wire allows is ordered without recursion.
+    #[test]
+    fn a_chain_of_the_maximum_length_is_accepted() {
+        let id = |n| StepId::new(n).unwrap();
+        let chain = |end: Step| {
+            let steps = (1..StepId::MAX)
+                .map(|n| (id(n), Step::Positive(id(n + 1))))
+                .chain([(id(StepId::MAX), end)]);
+            Formula::new(id(1), steps)
+        };
+        let melo: MeloId = "DE0001234567890000000000000000001".parse().unwrap();
+        let read = MeloOperand::new(melo, FlowDirection::Verbrauch);
+        assert!(chain(Step::Sum(vec![(Sign::Plus, read.into())])).is_ok());
+        let Err(FormulaError::Cycle { cycle }) = chain(Step::Positive(id(2))) else {
+            panic!("a cycle")
+        };
+        assert_eq!((cycle.first(), cycle.last()), (Some(&id(2)), Some(&id(2))));
+        assert_eq!(cycle.len(), StepId::MAX as usize);
+    }
+
+    /// A labelled series is the register the component names, or refused.
+    #[test]
+    fn eval_refuses_a_series_of_another_register() {
+        let melo: MeloId = "DE0001234567890000000000000000001".parse().unwrap();
+        let f = Formula::melo(MeloOperand::new(melo, FlowDirection::Verbrauch)).unwrap();
+        let series = |code: &str| {
+            let iv = MeterInterval::quarter_hour(
+                "2026-06-01T00:00Z".parse().unwrap(),
+                Decimal::ONE,
+                QualityFlag::Measured,
+            )
+            .unwrap()
+            .with_obis(code.parse().unwrap());
+            Series::new(
+                crate::Resolution::QUARTER_HOUR,
+                crate::DayBoundary::Strom,
+                vec![iv],
+            )
+            .unwrap()
+        };
+        for (code, ok) in [
+            ("1-0:1.29.0", true),
+            ("1-0:2.29.0", false),
+            ("1-0:3.29.0", false),
+        ] {
+            let s = series(code);
+            let result = f.eval(|_, _| Some(&s));
+            assert_eq!(result.is_ok(), ok, "{code}");
+            if !ok {
+                assert!(matches!(result, Err(FormulaError::WrongChannel { .. })));
+            }
+        }
+    }
 }

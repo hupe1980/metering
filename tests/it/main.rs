@@ -28,3 +28,4 @@ mod sharing_month;
 mod string_canonicalisation;
 mod support;
 mod validation;
+mod vee_inputs;

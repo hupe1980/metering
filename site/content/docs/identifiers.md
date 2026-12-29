@@ -1,9 +1,10 @@
 +++
 title = "Identifiers"
-description = "MaLo-ID, MeLo-ID, NeLo-ID, LoBü-ID, BDEW-Codenummer, EIC and OBIS as types: parsed at the boundary, check characters verified, one canonical string each."
+description = "Parse and check MaLo-ID, MeLo-ID, NeLo-ID, LoBü-ID, BDEW-Codenummer, EIC and OBIS codes: which check digit each has and how it is computed."
 weight = 5
 [extra]
 group = "Concepts"
+seo_title = "MaLo-ID, MeLo-ID, NeLo-ID, EIC and OBIS codes in Rust"
 +++
 
 Each identifier is a type that verifies what its scheme defines at the parse.
@@ -15,7 +16,7 @@ Parse at the boundary.
 | `MeloId` | Messlokation = Zählpunktbezeichnung, 33 characters | structure only — there is no check digit | VDE-AR-N 4400 / DVGW G 2000 |
 | `NeloId` | Netzlokation, `E` + 10 characters | ASCII check digit, enforced | BDEW *Identifikatoren in der Marktkommunikation* v1.3, § 4, § 9.2 |
 | `LokationsbuendelId` | Lokationsbündel (LoBü-ID), `G` + 10 characters | ASCII check digit, enforced | BDEW *Identifikatoren in der Marktkommunikation* v1.3, § 7, § 9.2 |
-| `BdewCode` | Marktpartner-ID, 13 digits | BDEW or GS1 check digit, reported | BDEW *Identifikatoren in der Marktkommunikation* v1.3, § 2.2, § 9.1 |
+| `BdewCode` | Marktpartner-ID, 13 digits | check digit, BDEW's or GS1's, one of them enforced | BDEW *Identifikatoren in der Marktkommunikation* v1.3, § 2.2, § 9.1 |
 | `Eic` | ENTSO-E Energy Identification Code, 16 characters | check character, enforced | EIC Reference Manual § 5.1 |
 | `ObisCode` | measurement channel `A-B:C.D.E` | value groups | EDI@Energy *Codeliste der OBIS-Kennzahlen und Medien* 2.5c |
 

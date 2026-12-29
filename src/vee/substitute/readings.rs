@@ -10,7 +10,7 @@ use super::{PolicyError, Procedure, SubstitutionReason};
 use crate::ObisCode;
 use crate::precision::{SUBSTITUTE_DP, SUBSTITUTE_STRATEGY};
 use crate::series::Series;
-use crate::series::interval::QualityFlag;
+use crate::series::interval::{MeterInterval, QualityFlag};
 use crate::series::reading::MeterReading;
 use crate::time::calendar::berlin;
 
@@ -152,7 +152,8 @@ impl ReadingPolicy {
     ///
     /// # Errors
     ///
-    /// [`PolicyError::UnnamedRegister`] when a reading has no OBIS code.
+    /// [`PolicyError::UnnamedRegister`] when a reading has no OBIS code;
+    /// [`PolicyError::ConflictingReadings`].
     pub fn tariff_sum(self, registers: Vec<MeterReading>) -> Result<Self, PolicyError> {
         self.tariffs(TariffUse::Sum, registers)
     }
@@ -165,7 +166,8 @@ impl ReadingPolicy {
     ///
     /// # Errors
     ///
-    /// [`PolicyError::UnnamedRegister`] when a reading has no OBIS code.
+    /// [`PolicyError::UnnamedRegister`] when a reading has no OBIS code;
+    /// [`PolicyError::ConflictingReadings`].
     pub fn tariff_advance(self, registers: Vec<MeterReading>) -> Result<Self, PolicyError> {
         self.tariffs(TariffUse::Advance, registers)
     }
@@ -181,8 +183,9 @@ impl ReadingPolicy {
                 .obis_code
                 .ok_or(PolicyError::UnnamedRegister { at: r.at })?;
             let values = by_register.entry(code).or_default();
-            if r.quality.is_billable() {
-                values.insert(r.at, r.value);
+            if r.quality.is_billable() && values.insert(r.at, r.value).is_some_and(|v| v != r.value)
+            {
+                return Err(PolicyError::ConflictingReadings { at: r.at });
             }
         }
         self.tariffs = Some((role, by_register));
@@ -217,6 +220,34 @@ impl ReadingPolicy {
         self.forecasts.push((from, annual));
         self.forecasts.sort_by_key(|(d, _)| *d);
         Ok(self)
+    }
+
+    /// The first code the policy names that does not count with `register`.
+    fn foreign(&self, register: ObisCode) -> Option<ObisCode> {
+        let stated = self
+            .removal
+            .iter()
+            .chain(self.blocked.iter().map(|(r, _)| r))
+            .filter_map(|r| r.obis_code)
+            .find(|c| !register.counts_with(*c));
+        // A tariff register differs in value group E and is not the total itself.
+        let tariff = || {
+            let (_, registers) = self.tariffs.as_ref()?;
+            registers.keys().copied().find(|c| {
+                c.is_total_register()
+                    || !register.counts_with(ObisCode {
+                        e: register.e,
+                        ..*c
+                    })
+            })
+        };
+        let load = || {
+            self.load
+                .as_ref()?
+                .channel()
+                .filter(|c| !register.counts_with(*c))
+        };
+        stated.or_else(tariff).or_else(load)
     }
 
     /// The plant is new: its first reading, missing and formed by nothing else,
@@ -269,6 +300,10 @@ pub enum ReadingsError {
         /// The instant.
         at: Timestamp,
     },
+    /// The policy's Lastgang, a tariff register or a stated reading counts
+    /// something else than the register.
+    #[error("{0} does not count with the readings' register")]
+    OtherRegister(ObisCode),
 }
 
 /// Form every reading of one register that is missing at a needed instant,
@@ -311,7 +346,8 @@ pub enum ReadingsError {
 /// # Errors
 ///
 /// [`ReadingsError::MixedRegisters`] when the readings carry different OBIS
-/// codes; [`ReadingsError::Duplicate`] when two share an instant.
+/// codes; [`ReadingsError::Duplicate`] when two share an instant;
+/// [`ReadingsError::OtherRegister`].
 pub fn substitute_readings(
     readings: &[MeterReading],
     at: &[Timestamp],
@@ -320,6 +356,9 @@ pub fn substitute_readings(
     let register = readings.first().and_then(|r| r.obis_code);
     if readings.iter().any(|r| r.obis_code != register) {
         return Err(ReadingsError::MixedRegisters);
+    }
+    if let Some(code) = register.and_then(|register| policy.foreign(register)) {
+        return Err(ReadingsError::OtherRegister(code));
     }
     let mut given = readings.to_vec();
     given.sort_by_key(|r| r.at);
@@ -333,8 +372,10 @@ pub fn substitute_readings(
         .copied()
         .filter(|t| !present.contains(t))
         .collect();
-    let chain = Chain {
+    let mut chain = Chain {
         policy,
+        load: policy.load.as_ref().map(LoadIndex::new),
+        formed: None,
         msb: given.iter().filter(|r| r.quality.is_billable()).collect(),
         kept: given
             .iter()
@@ -365,13 +406,16 @@ pub fn substitute_readings(
             Some((value, Procedure::Zero, vec![from]))
         });
         match formed {
-            Some((value, procedure, references)) => substitutes.push(ReadingSubstitute {
-                at: t,
-                value,
-                procedure,
-                reason: policy.reason,
-                references,
-            }),
+            Some((value, procedure, references)) => {
+                chain.formed = Some((t, value));
+                substitutes.push(ReadingSubstitute {
+                    at: t,
+                    value,
+                    procedure,
+                    reason: policy.reason,
+                    references,
+                });
+            }
             None => refused.push(t),
         }
     }
@@ -394,9 +438,56 @@ pub fn substitute_readings(
 /// One formed reading: value, procedure, references.
 type Formed = (Decimal, Procedure, Vec<Timestamp>);
 
+/// Prefix sums of a Lastgang, so the energy between two instants is one lookup.
+struct LoadIndex<'a> {
+    slots: &'a [MeterInterval],
+    /// Per slot: the run of adjacent billable slots it belongs to and that
+    /// run's sum up to and including it; `None` for a slot that is not billable.
+    sums: Vec<Option<(usize, Decimal)>>,
+}
+
+impl<'a> LoadIndex<'a> {
+    fn new(series: &'a Series) -> Self {
+        let slots = series.as_slice();
+        let mut sums: Vec<Option<(usize, Decimal)>> = Vec::with_capacity(slots.len());
+        for (i, slot) in slots.iter().enumerate() {
+            let previous = i
+                .checked_sub(1)
+                .filter(|p| slots[*p].to() == slot.from())
+                .and_then(|p| sums[p]);
+            sums.push(if slot.quality().is_billable() {
+                match previous {
+                    Some((run, sum)) => sum.checked_add(slot.value()).map(|sum| (run, sum)),
+                    None => Some((i, slot.value())),
+                }
+            } else {
+                None
+            });
+        }
+        Self { slots, sums }
+    }
+
+    /// The energy over `[from, to)`, when billable slots cover it exactly.
+    fn energy(&self, from: Timestamp, to: Timestamp) -> Option<Decimal> {
+        let first = self.slots.binary_search_by_key(&from, |s| s.from()).ok()?;
+        let last = self.slots.binary_search_by_key(&to, |s| s.to()).ok()?;
+        let ((run_first, upto_first), (run_last, upto_last)) =
+            (self.sums[first]?, self.sums[last]?);
+        if run_first != run_last || last < first {
+            return None;
+        }
+        upto_last
+            .checked_sub(upto_first)?
+            .checked_add(self.slots[first].value())
+    }
+}
+
 /// Per-call view of the inputs.
 struct Chain<'a> {
     policy: &'a ReadingPolicy,
+    load: Option<LoadIndex<'a>>,
+    /// The last formed reading: a register does not run backwards from it.
+    formed: Option<(Timestamp, Decimal)>,
     /// The billable given readings, ascending: the only anchors.
     msb: Vec<&'a MeterReading>,
     /// The given readings that are not billable: kept, never anchors.
@@ -429,12 +520,14 @@ impl Chain<'_> {
             .or_else(|| self.new_plant(t))
     }
 
-    /// `value` rounded, if it lies within the billable readings around `t` and is not negative.
+    /// `value` rounded, if it lies within the billable readings around `t`, is
+    /// not below the last formed reading and is not negative.
     fn fits(&self, t: Timestamp, value: Decimal) -> Option<Decimal> {
         let value = value.round_dp_with_strategy(SUBSTITUTE_DP, SUBSTITUTE_STRATEGY);
         let above_prev = self.before(t).is_none_or(|p| value >= p.value);
         let below_next = self.after(t).is_none_or(|n| value <= n.value);
-        (value >= Decimal::ZERO && above_prev && below_next).then_some(value)
+        let above_formed = self.formed.is_none_or(|(_, f)| value >= f);
+        (value >= Decimal::ZERO && above_prev && above_formed && below_next).then_some(value)
     }
 
     /// One procedure pair: `energy(from, to)` added to the last reading
@@ -504,48 +597,44 @@ impl Chain<'_> {
     /// Prio 4 — `MVE022`, `MVE023`: the Lastgang energy over `[from, to)`,
     /// every slot present and billable.
     fn load(&self, t: Timestamp) -> Option<Formed> {
-        let series = self.policy.load.as_ref()?;
-        let slots = series.as_slice();
-        let energy = |from: Timestamp, to: Timestamp| -> Option<Decimal> {
-            let mut i = slots.partition_point(|s| s.from() < from);
-            let mut cursor = from;
-            let mut total = Decimal::ZERO;
-            while cursor < to {
-                let slot = slots.get(i)?;
-                if slot.from() != cursor || slot.to() > to || !slot.quality().is_billable() {
-                    return None;
-                }
-                total = total.checked_add(slot.value())?;
-                cursor = slot.to();
-                i += 1;
-            }
-            Some(total)
-        };
+        let load = self.load.as_ref()?;
         self.sided(
             t,
             (Procedure::LoadBefore, Procedure::LoadAfter),
             false,
-            energy,
+            |from, to| load.energy(from, to),
         )
     }
 
     /// Prio 5 — `MVE024`: by position between the billable readings around
-    /// the run, the Hinweis's example dividing months of different length
-    /// equally.
+    /// the run where the instants are evenly spaced, the Hinweis's example
+    /// dividing months of different length equally; else by calendar time.
     fn interpolate(&self, t: Timestamp) -> Option<Formed> {
         let (p, n) = (self.before(t)?, self.after(t)?);
-        let run: Vec<Timestamp> = self.missing.range(p.at..n.at).copied().collect();
-        if run.len() > self.policy.short {
+        if self
+            .missing
+            .range(p.at..n.at)
+            .nth(self.policy.short)
+            .is_some()
+        {
             return None;
         }
         // Positions count every instant between the two, a kept reading too.
-        let between: BTreeSet<Timestamp> = run
-            .iter()
+        let between: BTreeSet<Timestamp> = self
+            .missing
+            .range(p.at..n.at)
+            .chain(self.kept.range(p.at..n.at))
             .copied()
-            .chain(self.kept.range(p.at..n.at).copied())
             .collect();
-        let steps = Decimal::from(between.len() + 1);
-        let position = Decimal::from(between.range(..=t).count());
+        let (position, steps) = if evenly_spaced(p.at, &between, n.at) {
+            let position = between.range(..=t).count();
+            (Decimal::from(position), Decimal::from(between.len() + 1))
+        } else {
+            (
+                Decimal::from(civil_seconds(p.at, t)?),
+                Decimal::from(civil_seconds(p.at, n.at)?),
+            )
+        };
         let advance = n.value.checked_sub(p.value)?;
         let v = p
             .value
@@ -561,7 +650,8 @@ impl Chain<'_> {
     /// most 366 days from the anchor, when they lie more than 90 days apart
     /// and no stated Sperre falls between.
     fn daily_average(&self, t: Timestamp) -> Option<Formed> {
-        let average = |anchor: &MeterReading, forward: bool| -> Option<(Decimal, Timestamp)> {
+        // The daily average as advance and seconds, divided last.
+        let average = |anchor: &MeterReading, forward: bool| {
             let far = self.farthest_within(anchor, forward)?;
             let (old, young) = if forward {
                 (anchor, far)
@@ -580,17 +670,16 @@ impl Chain<'_> {
             if blocked {
                 return None;
             }
-            let per_sec = young
-                .value
-                .checked_sub(old.value)?
-                .checked_div(Decimal::from(span))?;
-            Some((per_sec, far.at))
+            Some((young.value.checked_sub(old.value)?, span, far.at))
+        };
+        let energy = |advance: Decimal, span: i64, from, to| {
+            advance
+                .checked_mul(Decimal::from(civil_seconds(from, to)?))?
+                .checked_div(Decimal::from(span))
         };
         let endwert = self.before(t).and_then(|a| {
-            let (per_sec, far) = average(a, false)?;
-            let v = a
-                .value
-                .checked_add(per_sec.checked_mul(Decimal::from(civil_seconds(a.at, t)?))?)?;
+            let (advance, span, far) = average(a, false)?;
+            let v = a.value.checked_add(energy(advance, span, a.at, t)?)?;
             Some((
                 self.fits(t, v)?,
                 Procedure::ReadingDailyAverageBefore,
@@ -599,8 +688,8 @@ impl Chain<'_> {
         });
         endwert.or_else(|| {
             let n = self.after(t)?;
-            let (per_sec, far) = average(n, true)?;
-            let used = per_sec.checked_mul(Decimal::from(civil_seconds(t, n.at)?))?;
+            let (advance, span, far) = average(n, true)?;
+            let used = energy(advance, span, t, n.at)?;
             let v = n.value.checked_sub(used)?.max(Decimal::ZERO);
             Some((
                 self.fits(t, v)?,
@@ -688,6 +777,21 @@ impl Chain<'_> {
         (self.policy.new_plant && self.first_needed == Some(t) && self.before(t).is_none())
             .then(|| (Decimal::ZERO, Procedure::NewPlant, Vec::new()))
     }
+}
+
+/// Whether the instants from `from` over `between` to `to` are one cadence: the
+/// longest step at most a quarter longer than the shortest, which holds for
+/// months and across a clock change.
+fn evenly_spaced(from: Timestamp, between: &BTreeSet<Timestamp>, to: Timestamp) -> bool {
+    let mut previous = from;
+    let (mut shortest, mut longest) = (i64::MAX, 0);
+    for at in between.iter().chain([&to]) {
+        let step = at.duration_since(previous).as_secs();
+        shortest = shortest.min(step);
+        longest = longest.max(step);
+        previous = *at;
+    }
+    longest.saturating_mul(4) <= shortest.saturating_mul(5)
 }
 
 /// `t` on the German wall clock.

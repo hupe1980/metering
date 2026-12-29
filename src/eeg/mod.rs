@@ -23,8 +23,9 @@
 use jiff::Timestamp;
 use rust_decimal::Decimal;
 
+use crate::ids::obis::ObisCode;
 use crate::series::Series;
-use crate::series::interval::QualityFlag;
+use crate::series::interval::{Direction, QualityFlag};
 use crate::time::resolution::Resolution;
 
 pub mod mispel;
@@ -71,6 +72,23 @@ pub enum EegError {
     /// The inputs hold no interval.
     #[error("no interval to evaluate")]
     Empty,
+    /// A quarter-hour of the evaluated period is in none of the series. A gap
+    /// is substituted first ([`crate::vee::substitute`]), never counted as zero.
+    #[error("the quarter-hour at {at} is missing")]
+    Missing {
+        /// The first missing instant.
+        at: Timestamp,
+    },
+    /// A labelled series is not the active energy the formula reads.
+    #[error("series {series} carries {found}, not {expected} active energy")]
+    Channel {
+        /// The series.
+        series: &'static str,
+        /// The direction the formula reads.
+        expected: Direction,
+        /// The channel it carries.
+        found: ObisCode,
+    },
     /// An interval lies outside the evaluated month, year or Rumpfjahr.
     #[error("the interval starting {at} lies outside the evaluated period")]
     OutsidePeriod {
@@ -127,12 +145,22 @@ pub(crate) struct Row {
 }
 
 /// Check that every series is quarter-hourly, holds the same quarter-hours,
-/// and carries only non-negative billable values; return the rows.
-pub(crate) fn align(inputs: &[(&'static str, &Series)]) -> Result<Vec<Row>, EegError> {
-    let Some(&(_, first)) = inputs.first() else {
+/// carries only non-negative billable values and, when it names a channel, is
+/// active energy in the stated direction; return the rows.
+pub(crate) fn align(inputs: &[(&'static str, Direction, &Series)]) -> Result<Vec<Row>, EegError> {
+    let Some(&(_, _, first)) = inputs.first() else {
         return Err(EegError::Empty);
     };
-    for &(name, s) in inputs {
+    for &(name, expected, s) in inputs {
+        if let Some(found) = s.channel()
+            && !found.is_active_energy(expected)
+        {
+            return Err(EegError::Channel {
+                series: name,
+                expected,
+                found,
+            });
+        }
         if s.resolution() != Resolution::QUARTER_HOUR {
             return Err(EegError::Resolution {
                 series: name,
@@ -144,7 +172,7 @@ pub(crate) fn align(inputs: &[(&'static str, &Series)]) -> Result<Vec<Row>, EegE
     for (i, head) in first.iter().enumerate() {
         let mut values = Vec::with_capacity(inputs.len());
         let mut quality = QualityFlag::Measured;
-        for &(name, s) in inputs {
+        for &(name, _, s) in inputs {
             let Some(iv) = s.as_slice().get(i) else {
                 return Err(EegError::Misaligned {
                     series: name,
@@ -179,7 +207,7 @@ pub(crate) fn align(inputs: &[(&'static str, &Series)]) -> Result<Vec<Row>, EegE
             quality,
         });
     }
-    for &(name, s) in inputs {
+    for &(name, _, s) in inputs {
         if let Some(extra) = s.as_slice().get(first.len()) {
             return Err(EegError::Misaligned {
                 series: name,
@@ -188,6 +216,14 @@ pub(crate) fn align(inputs: &[(&'static str, &Series)]) -> Result<Vec<Row>, EegE
         }
     }
     Ok(rows)
+}
+
+/// Refuse rows that leave out a quarter-hour between the first and the last.
+pub(crate) fn gapless(rows: &[Row]) -> Result<(), EegError> {
+    match rows.windows(2).find(|w| w[0].to != w[1].from) {
+        Some(w) => Err(EegError::Missing { at: w[0].to }),
+        None => Ok(()),
+    }
 }
 
 /// `Σ`, checked.
@@ -255,7 +291,7 @@ mod tests {
         let a = qh(&[(0, dec!(1)), (1, dec!(1))]);
         let b = qh(&[(0, dec!(1)), (2, dec!(1))]);
         assert_eq!(
-            align(&[("a", &a), ("b", &b)]).unwrap_err(),
+            align(&[("a", Direction::Import, &a), ("b", Direction::Import, &b)]).unwrap_err(),
             EegError::Misaligned {
                 series: "b",
                 at: ts("2026-06-01T00:15Z")
@@ -263,19 +299,28 @@ mod tests {
         );
         let short = qh(&[(0, dec!(1))]);
         assert!(matches!(
-            align(&[("a", &a), ("short", &short)]),
+            align(&[
+                ("a", Direction::Import, &a),
+                ("short", Direction::Import, &short)
+            ]),
             Err(EegError::Misaligned {
                 series: "short",
                 ..
             })
         ));
         assert!(matches!(
-            align(&[("short", &short), ("a", &a)]),
+            align(&[
+                ("short", Direction::Import, &short),
+                ("a", Direction::Import, &a)
+            ]),
             Err(EegError::Misaligned { series: "a", .. })
         ));
         let neg = qh(&[(0, dec!(-1)), (1, dec!(1))]);
         assert!(matches!(
-            align(&[("a", &a), ("neg", &neg)]),
+            align(&[
+                ("a", Direction::Import, &a),
+                ("neg", Direction::Import, &neg)
+            ]),
             Err(EegError::Negative { series: "neg", .. })
         ));
     }
@@ -290,7 +335,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            align(&[("h", &hour)]),
+            align(&[("h", Direction::Import, &hour)]),
             Err(EegError::Resolution { series: "h", .. })
         ));
         let faulty = Series::new(
@@ -300,7 +345,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            align(&[("f", &faulty)]).unwrap_err(),
+            align(&[("f", Direction::Import, &faulty)]).unwrap_err(),
             EegError::NotBillable { series: "f", at: t }
         );
     }

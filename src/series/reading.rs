@@ -177,8 +177,10 @@ pub enum AnomalyKind {
     /// The forward difference exceeds [`LastgangConfig::max_delta`] (or
     /// overflows).
     ImplausibleDelta,
-    /// The two readings carry the same timestamp.
-    ZeroLengthSpan,
+    /// Two billable readings of one instant disagree, so neither bounds a
+    /// span: one anomaly at the instant with the lowest and highest value,
+    /// and one for each side, whose interval is absent too.
+    ConflictingReadings,
     /// One of the two readings is not billable.
     NonBillableEndpoint,
 }
@@ -189,7 +191,7 @@ impl AnomalyKind {
         Self::BackwardsWithoutRegisterWidth,
         Self::ImplausibleRollover,
         Self::ImplausibleDelta,
-        Self::ZeroLengthSpan,
+        Self::ConflictingReadings,
         Self::NonBillableEndpoint,
     ];
 
@@ -201,7 +203,7 @@ impl AnomalyKind {
             Self::BackwardsWithoutRegisterWidth => "BACKWARDS_WITHOUT_REGISTER_WIDTH",
             Self::ImplausibleRollover => "IMPLAUSIBLE_ROLLOVER",
             Self::ImplausibleDelta => "IMPLAUSIBLE_DELTA",
-            Self::ZeroLengthSpan => "ZERO_LENGTH_SPAN",
+            Self::ConflictingReadings => "CONFLICTING_READINGS",
             Self::NonBillableEndpoint => "NON_BILLABLE_ENDPOINT",
         }
     }
@@ -217,7 +219,7 @@ impl AnomalyKind {
                 "register decreased, but reconstructing a wrap implies an implausible consumption"
             }
             Self::ImplausibleDelta => "the forward difference exceeds the plausible maximum",
-            Self::ZeroLengthSpan => "two readings share a timestamp, so there is no span",
+            Self::ConflictingReadings => "two readings of the same instant disagree",
             Self::NonBillableEndpoint => "one endpoint is not billable",
         }
     }
@@ -398,7 +400,12 @@ impl Lastgang {
     ///
     /// # Errors
     ///
-    /// A [`SeriesError`] when the readings were not taken on that grid.
+    /// A [`SeriesError`] when the readings were not taken on that grid. A
+    /// single absent reading is enough: the interval across it is two slots
+    /// long, and its energy belongs to neither. [`resolution`](Resolution)
+    /// one step coarser holds it, or drop it from
+    /// [`intervals`](Self::intervals) and let [`crate::vee::substitute`] fill
+    /// the gap with the two readings as its anchor.
     pub fn to_series(
         &self,
         resolution: Resolution,
@@ -413,6 +420,8 @@ impl Lastgang {
 /// Readings are grouped by OBIS code and sorted by timestamp; the result is
 /// ordered by register. Each interval takes the **worse** endpoint quality
 /// ([`QualityFlag::worse_of`]); a refused pair yields an [`Anomaly`] instead.
+/// Readings that repeat an instant count once; two billable ones that disagree
+/// refuse the spans on both sides, whatever the input order.
 ///
 /// ## Example — a six-digit register wrapping
 ///
@@ -457,12 +466,44 @@ fn difference(
     mut ordered: Vec<&MeterReading>,
     config: &LastgangConfig,
 ) -> Lastgang {
-    ordered.sort_by_key(|r| r.at);
+    ordered.sort_by_key(|r| (r.at, r.value));
+    // One reading per instant: a billable one before one that is not, then the
+    // best quality of equal values. Different billable values are a conflict.
+    let mut conflicts = std::collections::BTreeMap::new();
+    let mut readings: Vec<&MeterReading> = Vec::with_capacity(ordered.len());
+    for r in ordered {
+        match readings.last_mut() {
+            Some(last) if last.at == r.at => {
+                match (last.quality.is_billable(), r.quality.is_billable()) {
+                    (true, true) if last.value != r.value => {
+                        // Sorted by value: the first conflict holds the lowest.
+                        conflicts.entry(r.at).or_insert((last.value, r.value)).1 = r.value;
+                    }
+                    (true, false) => continue,
+                    (false, true) => {}
+                    _ if last.quality.worse_of(r.quality) == last.quality => {}
+                    _ => continue,
+                }
+                *last = r;
+            }
+            _ => readings.push(r),
+        }
+    }
+    let ordered = readings;
 
     let capacity = config.capacity();
     let mut intervals = Vec::with_capacity(ordered.len().saturating_sub(1));
     let mut rollovers = Vec::new();
-    let mut anomalies = Vec::new();
+    let mut anomalies: Vec<Anomaly> = conflicts
+        .iter()
+        .map(|(at, (lowest, highest))| Anomaly {
+            from: *at,
+            to: *at,
+            kind: AnomalyKind::ConflictingReadings,
+            previous: *lowest,
+            current: *highest,
+        })
+        .collect();
 
     for pair in ordered.windows(2) {
         let (prev, next) = (pair[0], pair[1]);
@@ -474,8 +515,8 @@ fn difference(
             current: next.value,
         };
 
-        if next.at == prev.at {
-            anomalies.push(anomaly(AnomalyKind::ZeroLengthSpan));
+        if conflicts.contains_key(&prev.at) || conflicts.contains_key(&next.at) {
+            anomalies.push(anomaly(AnomalyKind::ConflictingReadings));
             continue;
         }
         if !prev.quality.is_billable() || !next.quality.is_billable() {
@@ -531,7 +572,7 @@ fn difference(
             });
         }
 
-        // Sorted and equal instants refused above, so `build` cannot fail.
+        // Sorted, one reading per instant, so `build` cannot fail.
         intervals.extend(
             MeterInterval::build(
                 prev.at,
@@ -544,6 +585,7 @@ fn difference(
         );
     }
 
+    anomalies.sort_by_key(|a| (a.from, a.to));
     Lastgang {
         register,
         intervals,
@@ -923,7 +965,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_timestamps_are_a_zero_length_span() {
+    fn two_disagreeing_readings_alone_are_an_anomaly() {
         let at = ts("2026-06-01T00:00Z");
         let readings = vec![
             MeterReading::measured(at, dec!(100)),
@@ -931,7 +973,8 @@ mod tests {
         ];
         let result = to_lastgang(&readings, &LastgangConfig::strom()).remove(0);
         assert!(result.intervals.is_empty());
-        assert_eq!(result.anomalies[0].kind, AnomalyKind::ZeroLengthSpan);
+        assert_eq!(result.anomalies[0].kind, AnomalyKind::ConflictingReadings);
+        assert!(!result.is_clean());
     }
 
     #[test]
@@ -1018,11 +1061,7 @@ mod tests {
             report.findings
         );
 
-        let policy = Policy::metering_code(
-            crate::Sparte::Strom,
-            Bundesland::Be,
-            SubstitutionReason::ImplausibleValue,
-        );
+        let policy = Policy::metering_code(Bundesland::Be, SubstitutionReason::ImplausibleValue);
         let filled = substitute(&series, &report, &policy).unwrap();
         assert_eq!(filled.series.len(), 4);
         assert_eq!(filled.substitutes.len(), 2);
@@ -1290,6 +1329,52 @@ mod channel_and_cadence_tests {
             1,
             "{:?}",
             report.findings
+        );
+    }
+
+    /// Two readings of one instant: equal ones count once, a billable one
+    /// outranks one that is not, disagreeing ones refuse both sides.
+    #[test]
+    fn readings_of_one_instant_never_depend_on_their_order() {
+        let r = |i: i64, v: Decimal, quality: QualityFlag| MeterReading {
+            at: ts("2026-06-01T00:00Z") + SignedDuration::from_mins(15 * i),
+            value: v,
+            quality,
+            obis_code: None,
+        };
+        let m = QualityFlag::Measured;
+        let values = |readings: &[MeterReading]| {
+            let l = to_lastgang(readings, &LastgangConfig::strom()).remove(0);
+            (
+                l.intervals
+                    .iter()
+                    .map(|iv| (iv.value(), iv.quality()))
+                    .collect::<Vec<_>>(),
+                l.anomalies.iter().map(|a| a.kind).collect::<Vec<_>>(),
+            )
+        };
+        let both_orders = |a: MeterReading, b: MeterReading| {
+            let (first, last) = (r(0, dec!(100), m), r(2, dec!(107), m));
+            let one = values(&[first.clone(), a.clone(), b.clone(), last.clone()]);
+            assert_eq!(one, values(&[last, b, a, first]));
+            one
+        };
+        let clean = (vec![(dec!(1), m), (dec!(6), m)], vec![]);
+        assert_eq!(both_orders(r(1, dec!(101), m), r(1, dec!(101), m)), clean);
+        assert_eq!(
+            both_orders(
+                r(1, dec!(101), m),
+                r(1, dec!(101), QualityFlag::Substituted)
+            ),
+            clean
+        );
+        assert_eq!(
+            both_orders(r(1, dec!(101), m), r(1, dec!(9), QualityFlag::Faulty)),
+            clean
+        );
+        assert_eq!(
+            both_orders(r(1, dec!(101), m), r(1, dec!(106), m)),
+            (vec![], vec![AnomalyKind::ConflictingReadings; 3])
         );
     }
 }

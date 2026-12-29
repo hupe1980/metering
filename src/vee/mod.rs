@@ -27,6 +27,7 @@ use rust_decimal::Decimal;
 
 use crate::series::Series;
 use crate::series::interval::{MeterInterval, QualityFlag};
+use crate::series::reading::MeterReading;
 use crate::time::calendar::{DayBoundary, Period, shift_back_days, to_berlin};
 use crate::time::holiday::Bundesland;
 use crate::time::resolution::Resolution;
@@ -72,6 +73,32 @@ fn day_class(date: Date, land: Bundesland) -> DayClass {
     } else {
         DayClass::Werktag
     }
+}
+
+/// Whether `prior` is earlier data of the same channel on the same grid; a
+/// series that names no channel is taken at the caller's word.
+pub(crate) fn continues(series: &Series, prior: &Series) -> bool {
+    series.resolution() == prior.resolution()
+        && series.boundary() == prior.boundary()
+        && match (series.channel(), prior.channel()) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        }
+}
+
+/// Whether the registers `readings` were taken on count what `series` holds;
+/// a side that names no code is taken at the caller's word.
+pub(crate) fn on_register<'a>(
+    series: &Series,
+    readings: impl IntoIterator<Item = &'a MeterReading>,
+) -> bool {
+    let Some(channel) = series.channel() else {
+        return true;
+    };
+    readings
+        .into_iter()
+        .filter_map(|r| r.obis_code)
+        .all(|code| code.counts_with(channel))
 }
 
 /// The series plus optional prior data, looked up as one.
@@ -124,7 +151,8 @@ pub(crate) fn references(
     };
     let class = day_class(day, land);
     let wall = to_berlin(slot).time();
-    let mut back = 1;
+    // Nothing after `before` serves: start there, one day early for a clock change.
+    let mut back = (slot.duration_since(before).as_secs() / 86_400 - 1).max(1);
     while out.len() < n {
         let Some(candidate) = shift_back_days(slot, back) else {
             break;

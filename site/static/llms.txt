@@ -2,17 +2,22 @@
 
 > Rust library for German energy metering. Validate readings, fill gaps with Ersatzwerte, settle shared electricity per quarter-hour and calculate exact heating cost shares. Calendar periods follow Europe/Berlin. Install with `cargo add metering`.
 
+- Output: quantities (kWh, kW, kvarh, m³) and exact fractions; no prices, no EDIFACT messages
+- Pure: no I/O, no clock, no `unsafe`; exact decimal arithmetic
+- Requires Rust 1.88; optional `serde` feature; MIT or Apache-2.0
+
 ## Guides
 
 - [Getting started](https://hupe1980.github.io/metering/docs/getting-started/): install, build a series, validate, substitute, aggregate, convert gas
 - [Time and the calendar](https://hupe1980.github.io/metering/docs/time-and-calendar/): 23-, 24- and 25-hour days, the Gastag, DayBoundary and Period
 - [Series and readings](https://hupe1980.github.io/metering/docs/series-and-readings/): MeterInterval, Series, Zählerstand to Lastgang, resampling
-- [Validation and substitution](https://hupe1980.github.io/metering/docs/validation-and-substitution/): Plausibilisierung (VDE FNN MVP ids), Ersatzwertbildung of Lastgang slots and register readings after the VDE FNN chains (MVE ids) and MeteringCode 2006 with MSCONS codes, a backtest on hidden values, the Eichfrist (MessEV §§ 34, 35, Anlage 7)
-- [Billing quantities](https://hupe1980.github.io/metering/docs/billing-quantities/): Arbeitsmenge, Spitzenleistung, Benutzungsstundenzahl, Zählzeitdefinition (HT/NT registers, holidays, DST), § 14a Modul 3
+- [Validation and substitution](https://hupe1980.github.io/metering/docs/validation-and-substitution/): Plausibilisierung (VDE FNN MVP ids), Ersatzwertbildung of Lastgang slots and register readings after the VDE FNN chains (MVE ids) and MeteringCode 2006 with MSCONS codes, a backtest on hidden values
+- [Eichfrist](https://hupe1980.github.io/metering/docs/eichfrist/): until when a meter's values may be billed: MessEV §§ 34, 35, Anlage 7; MessEG §§ 37, 38
+- [Billing quantities](https://hupe1980.github.io/metering/docs/billing-quantities/): Arbeitsmenge, Spitzenleistung, the AgNes capacity split from 2029, Benutzungsstundenzahl, Zählzeitdefinition (HT/NT registers, holidays, DST), § 14a Modul 3
 - [Allocation](https://hupe1980.github.io/metering/docs/allocation/): UTILTS Berechnungsformel, § 42b community allocation, § 42c multi-plant settlement, supplementary supply, checked restoration of archived allocations and the shared § 42c test months
 - [The whole pipeline](https://hupe1980.github.io/metering/docs/pipeline/): one Liefertag from the Zählerstandsgang to the § 14a register split
 - [Gas, units and load profiles](https://hupe1980.github.io/metering/docs/gas-and-units/): m³ to kWh per DVGW G 685, SLP Strom, SigLinDe
-- [Grid](https://hupe1980.github.io/metering/docs/grid/): dated § 14a EnWG Mindestleistung, § 29 MsbG rollout duty
+- [Grid](https://hupe1980.github.io/metering/docs/grid/): dated § 14a EnWG Mindestleistung, § 29 MsbG rollout duty by day (plants above 7 kW until 31.12.2026, above 2 kW from 01.01.2027)
 - [EEG and EnFG](https://hupe1980.github.io/metering/docs/eeg/): MiSpeL, EnFG § 46 Zeitgleichheit and the ÜNB Sicherheitsaufschläge for estimates
 - [Heat](https://hupe1980.github.io/metering/docs/heat/): Heizkostenabrechnung under HeizkostenV: `cost_shares` for exact §§ 7–8 fractions split into Verbrauchskosten and Grundkosten, `CostShare::of` for an amount rounded once, monthly information, § 9, § 9a and the § 12 3 % reduction rights
 - [Identifiers](https://hupe1980.github.io/metering/docs/identifiers/): MaLo-ID, MeLo-ID, NeLo-ID, LoBü-ID, BDEW-Codenummer, EIC, OBIS
